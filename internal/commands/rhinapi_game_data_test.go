@@ -254,6 +254,8 @@ func TestRhinAPIGameDataEmptyAndOversize(t *testing.T) {
 // failingGameDataMessenger answers one ambiguous send and records every call;
 // the handler must wrap the cause exactly once and never send again.
 type failingGameDataMessenger struct {
+	noopMessenger
+
 	calls int
 	err   error
 }
@@ -262,10 +264,7 @@ func (m *failingGameDataMessenger) ReplyText(_ context.Context, _, _, _, _ strin
 	m.calls++
 	return m.err
 }
-func (m *failingGameDataMessenger) React(context.Context, string, string, string) error { return nil }
-func (m *failingGameDataMessenger) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
+
 func (m *failingGameDataMessenger) Send(context.Context, string, *waE2E.Message) error {
 	m.calls++
 	return m.err

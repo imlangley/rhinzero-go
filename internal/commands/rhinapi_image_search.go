@@ -263,18 +263,18 @@ func carigambarResults(source string, items []carigambarItem, limit int) []searc
 		if !carigambarSafeRating(source, rating) {
 			continue
 		}
-		imageURL := carigambarHTTPURL(carigambarFieldString(f, "image_url"))
+		imageURL := publicURL(carigambarFieldString(f, "image_url"))
 		if imageURL == "" {
-			imageURL = carigambarHTTPURL(carigambarFieldString(f, "thumbnail_url"))
+			imageURL = publicURL(carigambarFieldString(f, "thumbnail_url"))
 		}
 		if imageURL == "" {
-			imageURL = carigambarHTTPURL(item.Poster)
+			imageURL = publicURL(item.Poster)
 		}
 		if imageURL == "" {
 			// url may be the source page: use it only when it is not the same
 			// page the service named in source_url.
-			candidate := carigambarHTTPURL(item.URL)
-			if candidate == "" || candidate == carigambarHTTPURL(carigambarFieldString(f, "source_url")) {
+			candidate := publicURL(item.URL)
+			if candidate == "" || candidate == publicURL(carigambarFieldString(f, "source_url")) {
 				continue
 			}
 			imageURL = candidate
@@ -284,9 +284,9 @@ func carigambarResults(source string, items []carigambarItem, limit int) []searc
 		}
 		seen[imageURL] = struct{}{}
 
-		pageURL := carigambarHTTPURL(carigambarFieldString(f, "source_url"))
+		pageURL := publicURL(carigambarFieldString(f, "source_url"))
 		if pageURL == "" {
-			pageURL = carigambarHTTPURL(item.URL)
+			pageURL = publicURL(item.URL)
 		}
 		title := strings.TrimSpace(item.Title)
 		if title == "" {
@@ -372,22 +372,5 @@ func carigambarFieldTrue(fields map[string]any, key string) bool {
 		return b
 	default:
 		return false
-	}
-}
-
-// carigambarHTTPURL returns only an absolute http(s) URL with a host. Any
-// other scheme, a userinfo or a relative value is rejected before it can
-// reach the guarded image client.
-func carigambarHTTPURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
-		return ""
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		return raw
-	default:
-		return ""
 	}
 }

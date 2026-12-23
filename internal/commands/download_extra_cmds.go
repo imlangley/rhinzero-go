@@ -399,10 +399,10 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
-			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
 		if !urlHostIs(raw, "mediafire.com") || extraURLValid(raw) != nil {
-			return &dispatch.UsageError{Message: "link MediaFire-nya ga valid atau ga aman"}
+			return &dispatch.UsageError{Message: "tautan MediaFire-nya ga valid atau ga aman."}
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
@@ -464,7 +464,7 @@ func spotifyUsageForPrefix(prefix string) string {
 
 // spotifyUnavailableHint is the regular-member copy when the shared RhinAPI
 // client is absent. It names the feature, never the env variable.
-const spotifyUnavailableHint = "unduh lagu spotify-nya belum aktif nih, bilang owner ya buat ngaktifinnya"
+const spotifyUnavailableHint = "unduh lagu spotify-nya" + NotEnabled
 
 // spotifyTrack is the local card/document view built from the canonical
 // download.social data+fields. TrackDuration follows v1's seconds policy using
@@ -563,10 +563,10 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if !strings.Contains(raw, "://") {
-			return &dispatch.UsageError{Message: uiCommand(prefix+"spotify") + " butuh link lagu Spotify, bukan kata kunci; contoh " + uiCommand(prefix+"spotify https://open.spotify.com/track/...")}
+			return &dispatch.UsageError{Message: uiCommand(prefix+"spotify") + " butuh tautan lagu Spotify, bukan kata kunci. contoh: " + uiCommand(prefix+"spotify https://open.spotify.com/track/...")}
 		}
 		if !urlHostIs(raw, "spotify.com") || extraURLValid(raw) != nil {
-			return &dispatch.UsageError{Message: "link Spotify-nya ga valid atau ga aman"}
+			return &dispatch.UsageError{Message: "tautan Spotify-nya ga valid atau ga aman."}
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
@@ -617,7 +617,7 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			if _, err := wa.ValidateInlineAudio(audio, false); err == nil {
 				cc.MarkNoRetry()
 				var sendErr error
-				if url := catalogSafeURL(track.TrackURL); url != "" && e.deps.InteractiveSender != nil {
+				if url := publicURL(track.TrackURL); url != "" && e.deps.InteractiveSender != nil {
 					sendErr = e.deps.resultURLs(ctx, cc, "Spotify", strings.TrimPrefix(info, "*Spotify*\n"), "Buka Lagu", url)
 				} else {
 					sendErr = extraReplyText(ctx, cc, info)
@@ -854,11 +854,7 @@ func formatSpotifyTrack(t *spotifyTrack) string {
 		rows = append(rows, uiFact("rilis", uiDate(v)))
 	}
 	if t.TrackDurationKnown {
-		seconds := int64(t.TrackDuration)
-		if seconds < 0 {
-			seconds = 0
-		}
-		rows = append(rows, uiFact("durasi", fmt.Sprintf("%d:%02d", (seconds%3600)/60, seconds%60)))
+		rows = append(rows, uiFact("durasi", uiClock(int64(t.TrackDuration))))
 	}
 	if v := strings.TrimSpace(spotifyScalar(t.TrackPopularity)); v != "" {
 		rows = append(rows, uiFact("popularitas", v))
@@ -915,7 +911,7 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: downloaderUnavailableMessage}
 		}
 		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
-			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
 		extraReact(ctx, cc, download.ReactPending)
 
@@ -1037,7 +1033,7 @@ func (e *extraDownloader) ytdlPickerCmd() dispatch.HandlerFunc {
 		if !ok {
 			// Never echo the raw string back: a credentialed/unexpected URL
 			// must not be reflected into user-visible text.
-			return &dispatch.UsageError{Message: "link YouTube-nya ga valid atau ga aman"}
+			return &dispatch.UsageError{Message: "tautan YouTube-nya ga valid atau ga aman."}
 		}
 		mode := ytdlModeToken(env.Args)
 		plan, ok := planForYTDLMode(mode)
@@ -1139,7 +1135,7 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		binary, lookErr := extraLookPath(download.YTDLPBinary)
 		if lookErr != nil || binary == "" {
-			return &dispatch.UsageError{Message: "alat unduhnya belum ada di sini nih"}
+			return &dispatch.UsageError{Message: "alat unduhnya belum ada di sini nih."}
 		}
 		version := ""
 		if len(env.Args) > 0 && strings.EqualFold(strings.TrimSpace(env.Args[0]), "version") {

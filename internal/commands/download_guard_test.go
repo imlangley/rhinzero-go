@@ -12,7 +12,7 @@ import (
 func TestDownloadInvalidInputBeforeWork(t *testing.T) {
 	fake := withFakeExec(t)
 	q := download.NewQueue("guard", 1, 1)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 	deps := &Deps{Queue: q, Media: &fakeMedia{}}
 	for _, tc := range []struct {
 		url  string

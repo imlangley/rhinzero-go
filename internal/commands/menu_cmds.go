@@ -44,7 +44,7 @@ var menuMediaTypes = map[string]bool{"default": true, "linkpreview": true, "cata
 func (dp *Deps) menu() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Router == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya belum siap nih, coba lagi bentar ya.")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya"+NotReady)
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		botName := dp.botDisplayName()
@@ -164,7 +164,7 @@ func (dp *Deps) menuAllBody(ctx context.Context, cc *dispatch.CommandContext, pr
 func (dp *Deps) menuAll() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Router == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya belum siap nih, coba lagi bentar ya.")
+			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya"+NotReady)
 		}
 		return dp.menuAllBody(ctx, cc, menuPrefix(cc.Envelope.Prefix))
 	}
@@ -210,9 +210,9 @@ func (dp *Deps) menuWebURL() string {
 const menuFallbackNoticeLead = "- daftar atau tombol ga muncul? ketik "
 
 // menuFallbackNotice is the ASCII escape hatch for devices that do not render
-// native lists or buttons. It names both registered text routes.
+// native lists or buttons. It names the text route.
 func menuFallbackNotice(prefix string) string {
-	return "\n\n" + menuFallbackNoticeLead + uiCommand(prefix+"allmenu") + " atau " + uiCommand(prefix+"menuall")
+	return "\n\n" + menuFallbackNoticeLead + uiCommand(prefix+"allmenu")
 }
 
 // menuHeaderPreparer is the optional media seam the WA adapter implements:
@@ -661,7 +661,7 @@ func menuPickerSections(prefix string, categories []dispatch.CatalogEntry) []int
 		row := menuPickerRow(prefix, cat)
 		sections = append(sections, interactive.ListSection{
 			Title:          menuCategoryDescription(cat.Category),
-			HighlightLabel: fmt.Sprintf("✦ %d Fitur", len(cat.Commands)),
+			HighlightLabel: fmt.Sprintf("%d Fitur", len(cat.Commands)),
 			Rows:           []interactive.ListRow{row},
 		})
 	}

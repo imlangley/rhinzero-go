@@ -17,7 +17,6 @@ func TestRhinAPIEnvironmentNoCrossFallback(t *testing.T) {
 		"XTERM_API_URL":     "https://xterm.example.test",
 		"TERMAI_API_KEY":    "termai-synthetic-key",
 		"TERMAI_API_URL":    "https://termai.example.test",
-		"TERMAI_CDN_KEY":    "cdn-synthetic-key",
 		"RHINAPI_BASE_URL":  "",
 		"RHINAPI_API_KEY":   "",
 	}))

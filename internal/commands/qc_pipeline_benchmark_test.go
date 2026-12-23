@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"image/png"
 	"testing"
 
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -31,7 +33,7 @@ func benchmarkQCPipeline(b *testing.B, imagePath bool) {
 			b.Fatal(err)
 		}
 	} else {
-		pngBytes, err := quote.Render(in)
+		pngBytes, err := renderQuotePNG(in)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -53,7 +55,7 @@ func benchmarkQCPipeline(b *testing.B, imagePath bool) {
 				b.Fatal(err)
 			}
 		} else {
-			pngBytes, err := quote.Render(in)
+			pngBytes, err := renderQuotePNG(in)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -64,4 +66,15 @@ func benchmarkQCPipeline(b *testing.B, imagePath bool) {
 		}
 		qcPipelineSink = out
 	}
+}
+
+// renderQuotePNG is the old PNG route the QC benchmarks compare against.
+func renderQuotePNG(in quote.Input) ([]byte, error) {
+	canvas, err := quote.RenderImage(in)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	err = png.Encode(&buf, canvas)
+	return buf.Bytes(), err
 }

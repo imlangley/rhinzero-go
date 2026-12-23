@@ -31,7 +31,7 @@ func sanitizeContextSnippet(s string, max int) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.TrimSpace(s)
-	return truncateRunes(s, max)
+	return cutBytes(s, max)
 }
 
 // BuildSelfProfileBlock renders the [SELF PROFILE] block for the current

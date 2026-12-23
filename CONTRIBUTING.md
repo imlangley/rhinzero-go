@@ -1,10 +1,10 @@
 # Contributing to rhinzero-go
 
-Thanks for contributing! This repo is a greenfield Go v2 rewrite of Node.js rhinzero, built step-by-step against a fixed blueprint.
+Thanks for contributing! This repo replaces the Node.js rhinzero bot in Go. Check what the old bot did before you change a behavior.
 
 ## Toolchain
 
-- **Go 1.27.4** — set `GOTOOLCHAIN=auto` so `go.mod`'s `go 1.27.4` directive picks the right toolchain automatically.
+- **Go**: the version in `go.mod`. Set `GOTOOLCHAIN=auto` and Go picks it by itself.
 - Production builds use `CGO_ENABLED=0` (SQLite via `modernc.org/sqlite`). Race checks use `CGO_ENABLED=1` on a host with a C compiler; they do not change the production build.
 
 ## Development gates
@@ -31,24 +31,20 @@ CI enforces the same gates. Run focused package checks while a change is in prog
 - Each parallel lane declares its worktree, exact write paths, and validation owner. No other lane, including the coordinator, edits those paths until handoff.
 - A handoff names the commit and changed files, gives focused check evidence, and states remaining limitations. Integrate serially after reading the diff; preserve unpublished work outside the agreed scope.
 
-## Workflow — one PR per blueprint step
+## Workflow
 
-Every change maps to exactly one step in [`plans/rhinzero-go-v2-blueprint.md`](plans/rhinzero-go-v2-blueprint.md):
-
-1. Find your step ID (e.g. `M1.2`, `M2.3`) in the blueprint.
-2. Branch: `feat/m<step>-<slug>` (e.g. `feat/m1-2-config`).
-3. One PR per step. Do not batch multiple blueprint steps into a single PR.
-4. PR title follows Conventional Commits: `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `chore:` — include the step ID when applicable, e.g. `feat(m2.2): static command table with O(1) lookup`.
-5. Include verification evidence: the exact commands you ran and their output.
-
-Do **not** push directly to the default branch. Do not merge your own PR if you are also the implementer.
+1. Keep one change small and complete, with its tests.
+2. Commit messages follow Conventional Commits: `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `chore:`.
+3. The owner may work on `main` directly. Everyone else opens a pull request from a branch.
+4. Say which commands you ran and what they printed.
+5. Commit, push and deploy are separate steps. Each needs the owner's OK.
 
 ## ⚠️ Two AGENTS.md files — do not confuse them
 
 | File | Tracked? | Role |
 |------|----------|------|
 | `/AGENTS.md` (repo root) | **No** — git-ignored | Local operator guide for coding agents. Edit freely, it never ships. |
-| `persona/AGENTS.md` | **Yes** | Live system prompt source. **NEVER edit `persona/**` casually** — those files are the bot's runtime prompt, loaded at process start. Any change there is a behavioral change and must go through its own reviewed blueprint step. |
+| `persona/AGENTS.md` | **Yes** | Live system prompt source. **NEVER edit `persona/**` casually** — those files are the bot's runtime prompt, loaded at process start. Any change there is a behavioral change and must be asked for and reviewed on its own. |
 
 ## Secret & privacy hygiene
 

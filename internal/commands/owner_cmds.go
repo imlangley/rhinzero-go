@@ -391,7 +391,7 @@ func targetFailureText(cmd string, err error, prefixes ...string) string {
 		prefix = menuPrefix(prefixes[0])
 	}
 	if errors.Is(err, errTargetOpaqueLID) {
-		return "target-nya cuma kebaca sebagai LID (tanpa nomor HP), jadi ga bisa dipakai buat command ini.\n" +
+		return "target-nya cuma kebaca sebagai LID (tanpa nomor HP), jadi ga bisa dipakai buat perintah ini.\n" +
 			"tag/reply user dari nomor HP-nya, atau tulis nomornya langsung.\n\n" + ownerTargetUsage(cmd, prefix)
 	}
 	return ownerTargetUsage(cmd, prefix)
@@ -452,7 +452,7 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 		if plan == "owner" {
 			// The owner plan is the unlimited sentinel, not a sellable tier:
 			// assigning it would hand out unlimited credit for free.
-			return replyText(ctx, cc, "plan owner ga bisa di-set lewat command ini \npilihan: "+planKeyList())
+			return replyText(ctx, cc, "plan owner ga bisa di-set lewat perintah ini \npilihan: "+planKeyList())
 		}
 		info, ok := credits.Plans[plan]
 		if !ok {

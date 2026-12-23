@@ -40,7 +40,6 @@ menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 | Media tool gambar/audio / stream event `.vhd` | 16 / 8 MiB | Buffer pemrosesan provider / data event, bukan byte hasil video. |
 | Screenshot thum.io / render emojimix | 8 / 10 MiB | Respons gambar provider yang langsung diteruskan sebagai satu still inline. |
 | Upload multipart | 16 MiB termasuk header dan boundary | Request dirakit sebagai salinan kedua; ukur badan tersandi sebelum alokasi. |
-| Upload R2 | Default 16 MiB, maksimum 32 MiB | `R2_MAX_UPLOAD_MB` membatasi buffer upload di RAM, bukan batas layanan R2. |
 | TTS / gTTS | 15 MiB / 4 MiB per potongan, 16 MiB total | Hasil suara dan penggabungan audio ditampung di RAM. |
 | Audio tersimpan / gambar cache status | 16 MiB masing-masing | Retensi terpisah dari kirim inline. |
 | Pack | Impor WebP 1 MiB, suara 2 MiB, ZIP 128 MiB | Penyimpanan lama dan perakitan arsip dalam memori, bukan izin mengirim stiker melebihi batas. |

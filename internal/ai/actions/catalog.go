@@ -107,7 +107,6 @@ type Descriptor struct {
 	Output        bool
 	OutputCommand string
 	Native        bool
-	NotOffered    bool // inventory-only declaration, not in v1 offered union
 	Eligible      func(ai.ToolContext) bool
 
 	// Consumes/Produces classify the compatible-composition contract. A
@@ -117,9 +116,7 @@ type Descriptor struct {
 	Produces   []string
 	refPayload string // payload field a resolved ref replaces ("url", "args", ...)
 	// offersContinue advertises the optional "continue" opt-in on actions that
-	// can hand a result to a later stage (producer/consumer). Terminal actions
-	// never carry it, so the field description is not repeated across the whole
-	// tool schema.
+	// can hand a result to a later stage (producer/consumer).
 	offersContinue bool
 
 	fields     []Field
@@ -347,8 +344,9 @@ func objectListField(name, desc string, required bool, min, max int, fields ...F
 	return Field{Name: name, Kind: ObjectArray, Description: desc, Required: required, MinItems: min, MaxItems: max, Fields: fields}
 }
 
+// msgField is explained once in the planning prompt's [SHARED TOOL FIELDS].
 func msgField() Field {
-	return boundedText("msg", "short natural acknowledgement or output text", false, 4096)
+	return boundedText("msg", "", false, 4096)
 }
 
 func argsField(required bool, desc string) Field { return text("args", desc, required) }
@@ -882,8 +880,6 @@ func validateURL(raw string) error {
 // ── eligibility ────────────────────────────────────────────────────────────
 
 func always(ai.ToolContext) bool { return true }
-
-func never(ai.ToolContext) bool { return false }
 
 func groupBotAdmin(tc ai.ToolContext) bool { return tc.IsGroup && tc.IsBotAdmin }
 

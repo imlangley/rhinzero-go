@@ -20,7 +20,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 	outputs.SetResume(func(ctx context.Context, cc *dispatch.CommandContext, kind, label, query string) error {
 		env := cc.Envelope
 		if dispatcher == nil || dispatcher.Reply == nil {
-			return &dispatch.UsageError{Message: "pengirim pesan belum siap, coba lagi nanti."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + commands.NotReady}
 		}
 		execute := func(command, args string) error {
 			// The caller propagates res.Err and emits its own truthful failure
@@ -50,11 +50,11 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 			if env.IsGroup && aiNSFWQueryIntent(source, query) {
 				// NSFW is private-only in code: a group picker tap never reaches
 				// the consent step or the provider.
-				return &dispatch.UsageError{Message: "Pencarian NSFW cuma bisa di private chat, bukan di grup."}
+				return &dispatch.UsageError{Message: "pencarian NSFW cuma bisa di private chat, bukan di grup."}
 			}
 			if aiNSFWQueryIntent(source, query) {
 				if deps == nil || deps.Confirms == nil {
-					return &dispatch.UsageError{Message: "Konfirmasi pencarian NSFW belum tersedia, coba lagi nanti."}
+					return &dispatch.UsageError{Message: "konfirmasi pencarian NSFW" + commands.NotReady}
 				}
 				// The picker tap is not consent. Store the confirmed invocation
 				// (count preserved) and let the user-owned Ya/Batal decide; the
@@ -80,13 +80,13 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 			switch platform {
 			case "youtube", "tiktok", "instagram", "facebook", "x", "reddit", "soundcloud", "bandcamp", "mixcloud", "ytmusic", "spotify", "mediafire", "pinterest":
 			default:
-				return &dispatch.UsageError{Message: "platform download-nya ga dikenal."}
+				return &dispatch.UsageError{Message: "platform unduhannya ga dikenal."}
 			}
 			if err := outputs.RememberDownloadPlatform(env, platform); err != nil {
 				return err
 			}
 			dispatch.MarkNoRetry(ctx)
-			if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "oke, kirim link "+platform+"-nya sekarang"); err != nil {
+			if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "oke, kirim tautan "+platform+"-nya sekarang"); err != nil {
 				outputs.ConsumePlatformDownload(env)
 				return err
 			}
@@ -100,7 +100,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 				command = "ytmp3"
 			}
 			if strings.TrimSpace(query) == "" {
-				return &dispatch.UsageError{Message: "link aslinya ga ketemu, kirim ulang link-nya ya."}
+				return &dispatch.UsageError{Message: "tautan aslinya ga ketemu, kirim ulang tautannya ya."}
 			}
 			return execute(command, query)
 		case "cancel":
@@ -112,7 +112,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 		}
 		// Semantic button/list choice: continue as the user's next message.
 		if deps == nil || deps.AI == nil {
-			return &dispatch.UsageError{Message: "AI lagi offline nih, coba lagi nanti ya"}
+			return &dispatch.UsageError{Message: "AI lagi offline nih, coba lagi nanti ya."}
 		}
 		text := strings.TrimSpace(label)
 		text = ai.SanitizeInputText(text, 1000)
@@ -124,7 +124,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 		// a second dispatcher (which would charge again and forbid its actions).
 		route, ok := a.Router.Lookup("rhin")
 		if !ok || route.Spec.Handler == nil {
-			return &dispatch.UsageError{Message: "AI belum siap."}
+			return &dispatch.UsageError{Message: "fitur AI" + commands.NotReady}
 		}
 		cc.Envelope.RawArgs = text
 		defer func() { cc.Envelope = env }()

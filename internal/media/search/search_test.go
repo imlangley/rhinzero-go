@@ -635,3 +635,12 @@ func TestProviderHonorsCanceledContext(t *testing.T) {
 		t.Fatal("canceled context did not surface")
 	}
 }
+
+// SafeFetch is the default FetchFunc for a client with no injected fetcher and
+// no parent HTTP client. It implements NO SSRF policy of its own: GET delegates
+// to ai/tools.SafeFetch and POST to postGuarded, both using the shared
+// ai/tools SSRF plumbing (single URL + redirect guard, shared secured client
+// factory). No pinnedDial/BlockedIP policy is duplicated here.
+func SafeFetch(ctx context.Context, req Request) ([]byte, error) {
+	return fetchWith(ctx, nil, req)
+}

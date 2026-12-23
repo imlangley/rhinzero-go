@@ -39,8 +39,8 @@ func TestUTF16LenMatchesEncode(t *testing.T) {
 	}
 	for _, s := range cases {
 		want := len(utf16.Encode([]rune(s)))
-		if got := utf16Len(s); got != want {
-			t.Errorf("utf16Len(%q) = %d, want %d", s, got, want)
+		if got := UTF16Len(s); got != want {
+			t.Errorf("UTF16Len(%q) = %d, want %d", s, got, want)
 		}
 	}
 	if got := SanitizeInputText("👍"+strings.Repeat("a", 4000), 4000); !strings.Contains(got, "dipotong") {

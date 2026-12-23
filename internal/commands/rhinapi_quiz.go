@@ -22,7 +22,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"golang.org/x/text/unicode/norm"
 )
@@ -145,7 +144,7 @@ func (q *rhinapiQuiz) fetchDefault(ctx context.Context, quizType string) (rhinap
 // bounded fetch and the existing image validator. The URL is validated before
 // any network use; audio is never fetched (see quizPromptText).
 func (q *rhinapiQuiz) fetchImageDefault(ctx context.Context, rawURL string) ([]byte, error) {
-	if !quizSafeURL(rawURL) {
+	if publicURL(rawURL) == "" {
 		return nil, fmt.Errorf("%w: url gambar tidak aman", errQuizMalformed)
 	}
 	data, err := q.fetchImageBytes(ctx, rawURL)
@@ -163,25 +162,6 @@ func (q *rhinapiQuiz) fetchImageBytes(ctx context.Context, rawURL string) ([]byt
 		return httpGetBoundedVia(ctx, q.deps.ProviderHTTPClient, q.deps.ProviderLookup, rawURL, maxSendImageBytes, nil)
 	}
 	return httpGetBoundedVia(ctx, nil, nil, rawURL, maxSendImageBytes, nil)
-}
-
-// quizSafeURL mirrors the service-side safeURL rule locally: absolute
-// http/https, a public host (no localhost/private/credentialed URLs), bounded
-// length. Display-only links get no DNS here; the image fetch revalidates via
-// httpGetBoundedVia with the real public-IP guard.
-func quizSafeURL(raw string) bool {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > rhinapiQuizMaxURL || !utf8.ValidString(raw) {
-		return false
-	}
-	if err := download.ValidatePublicURL(raw); err != nil {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
-		return false
-	}
-	return strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")
 }
 
 // quizNormalizeAnswer is the stable minimal comparison form: NFC, lowercase,
@@ -213,10 +193,10 @@ func quizValidateQuestion(requested string, d rhinapiQuizQuestion) (map[string]s
 	if strings.TrimSpace(d.Question) == "" && strings.TrimSpace(d.ImageURL) == "" && strings.TrimSpace(d.AudioURL) == "" {
 		return nil, fmt.Errorf("%w: soal kosong", errQuizMalformed)
 	}
-	if strings.TrimSpace(d.ImageURL) != "" && !quizSafeURL(d.ImageURL) {
+	if strings.TrimSpace(d.ImageURL) != "" && publicURL(d.ImageURL) == "" {
 		return nil, fmt.Errorf("%w: url gambar tidak aman", errQuizMalformed)
 	}
-	if strings.TrimSpace(d.AudioURL) != "" && !quizSafeURL(d.AudioURL) {
+	if strings.TrimSpace(d.AudioURL) != "" && publicURL(d.AudioURL) == "" {
 		return nil, fmt.Errorf("%w: url audio tidak aman", errQuizMalformed)
 	}
 	if len(d.Answers) == 0 {
@@ -352,13 +332,6 @@ func (s *rhinapiQuizStore) cancel(scope string) bool {
 	}
 	delete(s.rounds, scope)
 	return true
-}
-
-func (s *rhinapiQuizStore) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pruneLocked(time.Now())
-	return len(s.rounds)
 }
 
 const (
@@ -497,7 +470,7 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 		} else {
 			if cc.Reply == nil {
 				q.store.release(scope, round)
-				return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
+				return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 			}
 			if !q.store.live(scope, round) {
 				return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
@@ -597,7 +570,7 @@ func (q *rhinapiQuiz) cancelCmd() dispatch.HandlerFunc {
 // is marked no-retry first so a failed receipt can never replay the turn.
 func (q *rhinapiQuiz) replyOnce(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc == nil || cc.Reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
+		return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 	}
 	cc.MarkNoRetry()
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {

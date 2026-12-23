@@ -121,15 +121,6 @@ type Request struct {
 // every redirect hop as public and MUST bound the body to MaxBytes.
 type FetchFunc func(ctx context.Context, req Request) ([]byte, error)
 
-// SafeFetch is the default FetchFunc for a client with no injected fetcher and
-// no parent HTTP client. It implements NO SSRF policy of its own: GET delegates
-// to ai/tools.SafeFetch and POST to postGuarded, both using the shared
-// ai/tools SSRF plumbing (single URL + redirect guard, shared secured client
-// factory). No pinnedDial/BlockedIP policy is duplicated here.
-func SafeFetch(ctx context.Context, req Request) ([]byte, error) {
-	return fetchWith(ctx, nil, req)
-}
-
 // fetchWith routes one Request through the shared SSRF plumbing, using base
 // (the parent's PublicHTTPClient) when non-nil.
 func fetchWith(ctx context.Context, base *http.Client, req Request) ([]byte, error) {
@@ -330,21 +321,6 @@ func (c *Client) get(ctx context.Context, rawURL string, maxBytes int) ([]byte, 
 		return nil, c.redact(err)
 	}
 	return body, nil
-}
-
-// post performs one bounded guarded POST (trace.moe image search).
-func (c *Client) post(ctx context.Context, rawURL, contentType string, body []byte, maxBytes int) ([]byte, error) {
-	if maxBytes <= 0 {
-		maxBytes = maxJSONBytes
-	}
-	out, err := c.Fetch(ctx, Request{
-		URL: rawURL, Method: http.MethodPost, Body: body,
-		ContentType: contentType, MaxBytes: maxBytes,
-	})
-	if err != nil {
-		return nil, c.redact(err)
-	}
-	return out, nil
 }
 
 // Image downloads one candidate image, bounded by MaxImageBytes.

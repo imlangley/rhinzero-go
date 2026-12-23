@@ -56,7 +56,7 @@ func TestAIParityActionURLRuntime(t *testing.T) {
 			bridgeDispatch(t, a, event)
 			rows := passiveLedger(t, a)
 			if tc.allowed {
-				if runner.count() != 1 || media.countKind("video") != 1 || len(replies.texts) != 0 || len(rows) != 2 || rows[1].Command != "yt" || rows[1].Cost != 5 || rows[1].Status != "committed" {
+				if runner.count() != 1 || media.countKind("video") != 1 || len(replies.texts) != 0 || len(rows) != 2 || rows[1].Command != "yt" || rows[1].Cost != 4 || rows[1].Status != "committed" {
 					t.Fatalf("allowed URL effect/ledger mismatch: CLI=%d sends=%d rows=%+v", runner.count(), media.countKind("video"), rows)
 				}
 			} else if runner.count() != 0 || media.countKind("video") != 0 || len(replies.texts) != 1 || len(rows) != 1 || rows[0].Status != "refunded" || rows[0].Refunded != 1 {

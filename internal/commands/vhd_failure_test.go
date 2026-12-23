@@ -19,7 +19,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
-	"github.com/imlangley/rhinzero-go/internal/media/relay"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -183,14 +182,6 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 
 func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 	boom := errors.New("connection reset by peer")
-	wink := &relay.EnhanceFailure{
-		Note: relay.HumanizeEnhanceError("wink tokens are exhausted"),
-		Err:  errors.New("wink tokens are exhausted"),
-	}
-	streamCut := &relay.EnhanceFailure{
-		Note: relay.HumanizeEnhanceError("stream ended without result"),
-		Err:  errors.New("stream ended without result"),
-	}
 	cases := []struct {
 		name      string
 		status    int
@@ -200,9 +191,7 @@ func TestVideoEnhanceProviderFailureNotes(t *testing.T) {
 		wantCause error
 	}{
 		{"unknown-secret", http.StatusInternalServerError, `{"error":{"code":"upstream_unavailable","message":"decode failed key=fixture-key-LEAK url=https://provider.invalid?key=sk-FIXTURE","retryable":false,"outcome_unknown":true}}`, nil, personaOutageNote, nil},
-		{"wink", 0, "", wink, "kuota edit video", nil},
 		{"cloudflare", 524, `{"status":524,"detail":"cloudflare 524 timeout"}`, nil, "kelamaan", nil},
-		{"stream-cut", 0, "", streamCut, "putus di tengah jalan", nil},
 		{"transport-cause", 0, "", boom, personaOutageNote, boom},
 	}
 	for _, tc := range cases {

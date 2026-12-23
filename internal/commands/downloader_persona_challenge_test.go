@@ -62,8 +62,8 @@ func TestDownloaderFailureNoteUsesPersona(t *testing.T) {
 		want string
 	}{
 		{"rate-limit", fmt.Errorf("%w: HTTP 429", download.ErrRateLimited), personaBusyNote},
-		{"unavailable", fmt.Errorf("%w: deleted", download.ErrUnavailable), "medianya ga bisa gua unduh nih, kayaknya udah ilang/private. coba link lain ya."},
-		{"unsupported", download.ErrUnsupportedURL, "linknya ga kebaca nih, coba link lain ya."},
+		{"unavailable", fmt.Errorf("%w: deleted", download.ErrUnavailable), "medianya ga bisa gua unduh nih, kayaknya udah ilang/private. coba tautan lain ya."},
+		{"unsupported", download.ErrUnsupportedURL, "tautannya ga kebaca nih, coba tautan lain ya."},
 		{"challenge", fmt.Errorf("%w: Sign in to confirm you're not a bot", download.ErrAccessChallenge), "situsnya minta verifikasi login nih, coba lagi nanti ya."},
 		{"api-outage", fmt.Errorf("download: API: %w", &rhinapi.Error{Status: 503, Code: "upstream_unavailable"}), personaOutageNote},
 	}

@@ -21,19 +21,19 @@ import (
 // Action ids. Each is a stable, copy-pasteable command: the checklist id and
 // the 1-based item position are the only variables, never a sender JID.
 func personalShowID(prefix, id string) string {
-	return personalPrefix(prefix) + "checklist show " + id
+	return menuPrefix(prefix) + "checklist show " + id
 }
 
 func personalReminderShowID(prefix, id string) string {
-	return personalPrefix(prefix) + "remind show " + id
+	return menuPrefix(prefix) + "remind show " + id
 }
 
 func personalDoneItemID(prefix, id string, position int) string {
-	return fmt.Sprintf("%schecklist done %s %d", personalPrefix(prefix), id, position)
+	return fmt.Sprintf("%schecklist done %s %d", menuPrefix(prefix), id, position)
 }
 
 func personalDeleteItemID(prefix, id string, position int) string {
-	return fmt.Sprintf("%schecklist deleteitem %s %d", personalPrefix(prefix), id, position)
+	return fmt.Sprintf("%schecklist deleteitem %s %d", menuPrefix(prefix), id, position)
 }
 
 // personalItemPosition parses v1's 1-2 digit item selector ("1".."99").
@@ -244,15 +244,15 @@ func (d *Deps) deliverChecklistDetail(ctx context.Context, cc *dispatch.CommandC
 // series id) are the only variables, never a sender JID, so a tap parses exactly
 // like typed text.
 func personalSnoozeID(prefix, id string, version int64) string {
-	return fmt.Sprintf("%sremind snooze %s %d", personalPrefix(prefix), id, version)
+	return fmt.Sprintf("%sremind snooze %s %d", menuPrefix(prefix), id, version)
 }
 
 func personalDoneVersionID(prefix, id string, version int64) string {
-	return fmt.Sprintf("%sremind done %s %d", personalPrefix(prefix), id, version)
+	return fmt.Sprintf("%sremind done %s %d", menuPrefix(prefix), id, version)
 }
 
 func personalCancelSeriesID(prefix, seriesID string) string {
-	return personalPrefix(prefix) + "remind cancelseries " + seriesID
+	return menuPrefix(prefix) + "remind cancelseries " + seriesID
 }
 
 // formatReminderSeriesCreated is the one-message series receipt body.
@@ -320,7 +320,7 @@ func reminderShowButtons(prefix string, r store.Reminder, series *store.Reminder
 		buttons = append(buttons, interactive.QuickReply{Title: "Selesai", ID: personalDoneVersionID(prefix, r.ReminderID, r.OccurrenceVersion)})
 	}
 	if r.SeriesID == "" && r.Status == store.ReminderPending {
-		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan", ID: personalPrefix(prefix) + "remind delete " + r.ReminderID})
+		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan", ID: menuPrefix(prefix) + "remind delete " + r.ReminderID})
 	}
 	if r.SeriesID != "" && series != nil && series.Status != store.ReminderSeriesCancelled {
 		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan Seri", ID: personalCancelSeriesID(prefix, r.SeriesID)})

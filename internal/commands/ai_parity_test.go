@@ -12,7 +12,6 @@ import (
 	nativewebp "github.com/HugoSmits86/nativewebp"
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/config"
-	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/observability"
@@ -574,18 +573,6 @@ func TestAIParityCurrentAudioTranscript(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("transcribe calls = %d", calls)
-	}
-}
-
-// TestAIParityI2IAliasCost pins the typed alias cost (not flattened).
-func TestAIParityI2IAliasCost(t *testing.T) {
-	for alias, want := range map[string]int{
-		"txt2img": 35, "stablediffusion": 35,
-		"imageedit": 20, "i2i": 40, "img2img": 40, "image2image": 40, "sdimg2img": 40,
-	} {
-		if got := credits.CommandCost(alias).Cost; got != want {
-			t.Fatalf("%s cost = %d, want %d", alias, got, want)
-		}
 	}
 }
 

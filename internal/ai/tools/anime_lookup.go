@@ -894,11 +894,11 @@ func joinAnimeEntries(entries []jikanEntry, max int) string {
 
 func capAnime(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if utf16Len(s) <= max {
+	if ai.UTF16Len(s) <= max {
 		return s
 	}
 	cut := max - 1
-	return strings.TrimRight(truncateRunes(s, cut), " ") + "."
+	return strings.TrimRight(ai.CutUTF16(s, cut), " ") + "."
 }
 
 // jikanURLBridge ports v1 executeJikanUrlFetch: a single api.jikan.moe/v4 URL

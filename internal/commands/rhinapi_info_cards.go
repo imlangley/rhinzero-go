@@ -178,12 +178,12 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 			return "", "", nil, false
 		}
 		link := infoNewsURL(fallback(it.URL, it.Link))
-		image := rhinapiInfoSafeURL(it.ImageURL)
+		image := publicURL(it.ImageURL)
 		if image == "" {
-			image = rhinapiInfoSafeURL(it.Poster)
+			image = publicURL(it.Poster)
 		}
 		if image == "" {
-			image = rhinapiInfoSafeURL(infoItemField(it, "image_url", "image", "thumbnail"))
+			image = publicURL(infoItemField(it, "image_url", "image", "thumbnail"))
 		}
 		card := rhinapiCard{Title: title, Body: infoNewsArticleBody(it), suppressBodyTitle: true}
 		if link != "" {
@@ -225,13 +225,13 @@ func infoRadioChoices(data rhinapiInfoData) []RhinAPIChoice {
 		if tags := infoItemField(it, "tags"); tags != "" {
 			meta = append(meta, uiFact("Genre", tags))
 		}
-		stream := rhinapiInfoSafeURL(it.StreamURL)
+		stream := publicURL(it.StreamURL)
 		if stream == "" {
-			stream = rhinapiInfoSafeURL(infoItemField(it, "stream_url", "stream"))
+			stream = publicURL(infoItemField(it, "stream_url", "stream"))
 		}
-		home := rhinapiInfoSafeURL(it.Homepage)
+		home := publicURL(it.Homepage)
 		if home == "" {
-			home = rhinapiInfoSafeURL(infoItemField(it, "homepage", "situs"))
+			home = publicURL(infoItemField(it, "homepage", "situs"))
 		}
 		links := catalogCTAs(stream, "Putar Radio")
 		if home != stream {

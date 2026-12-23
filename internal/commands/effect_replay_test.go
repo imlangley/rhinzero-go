@@ -10,7 +10,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 func TestKickReceiptFailureDoesNotRepeatMutation(t *testing.T) {
@@ -65,7 +64,9 @@ func TestChecklistReceiptFailurePreservesOneSavedChecklist(t *testing.T) {
 	}
 }
 
-type checklistReceiptMessenger struct{}
+type checklistReceiptMessenger struct {
+	noopMessenger
+}
 
 func (*checklistReceiptMessenger) ReplyText(_ context.Context, chat, _, _, _ string) error {
 	if chat == groupJID {
@@ -73,8 +74,3 @@ func (*checklistReceiptMessenger) ReplyText(_ context.Context, chat, _, _, _ str
 	}
 	return nil
 }
-func (*checklistReceiptMessenger) React(context.Context, string, string, string) error { return nil }
-func (*checklistReceiptMessenger) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (*checklistReceiptMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }

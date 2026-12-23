@@ -203,3 +203,18 @@ func TestPackageHasNoDuplicateSSRFPolicy(t *testing.T) {
 		t.Fatal("derived client must carry the shared factory's redirect guard")
 	}
 }
+
+// post performs one bounded guarded POST (trace.moe image search).
+func (c *Client) post(ctx context.Context, rawURL, contentType string, body []byte, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxJSONBytes
+	}
+	out, err := c.Fetch(ctx, Request{
+		URL: rawURL, Method: http.MethodPost, Body: body,
+		ContentType: contentType, MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return nil, c.redact(err)
+	}
+	return out, nil
+}

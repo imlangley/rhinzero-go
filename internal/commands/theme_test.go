@@ -242,7 +242,7 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 		if sec.Title == row.Title || sec.Title != menuCategoryDescription(categories[i].Category) {
 			t.Fatalf("section title %q not descriptive for row title %q", sec.Title, row.Title)
 		}
-		if want := fmt.Sprintf("✦ %d Fitur", len(categories[i].Commands)); sec.HighlightLabel != want {
+		if want := fmt.Sprintf("%d Fitur", len(categories[i].Commands)); sec.HighlightLabel != want {
 			t.Fatalf("section %q highlight = %q, want its own row badge %q", sec.Title, sec.HighlightLabel, want)
 		}
 		if strings.Contains(row.ID, "--page=") || strings.Contains(row.Title, "Berikutnya") || strings.Contains(row.Title, "Sebelumnya") {

@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -40,6 +41,11 @@ const (
 	DefaultMaxPerChat = 512
 	DefaultMaxChats   = 2048
 	DefaultTTL        = 15 * time.Minute
+
+	// inFlightTTLFactor keeps a frame that is still being handled (or was dropped
+	// without an outcome) longer than a finished one, so a slow job is not started
+	// twice by a redelivery.
+	inFlightTTLFactor = 4
 )
 
 type dedupeEntry struct {
@@ -158,11 +164,18 @@ func (d *Deduper) Prune(now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for chatID, c := range d.chats {
-		for id, e := range c.entries {
-			if now.Sub(e.seen) > d.ttl {
-				delete(c.entries, id)
+		c.order = slices.DeleteFunc(c.order, func(id string) bool {
+			e := c.entries[id]
+			ttl := d.ttl
+			if e.outcome == OutcomeInFlight {
+				ttl *= inFlightTTLFactor
 			}
-		}
+			if now.Sub(e.seen) <= ttl {
+				return false
+			}
+			delete(c.entries, id)
+			return true
+		})
 		if len(c.entries) == 0 {
 			d.removeChat(chatID)
 		}

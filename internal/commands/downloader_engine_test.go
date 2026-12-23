@@ -698,3 +698,13 @@ func TestDownloadModeCacheTTLAndCap(t *testing.T) {
 		t.Fatalf("cache size = %d, cap = %d", c.size(), downloadModeCap)
 	}
 }
+
+// size is a test/telemetry helper; callers never depend on eviction order.
+func (c *downloadModeCache) size() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}

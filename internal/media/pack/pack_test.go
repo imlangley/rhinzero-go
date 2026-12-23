@@ -796,3 +796,7 @@ func TestStickerPackProtoShapeMatchPinnedProto(t *testing.T) {
 		t.Error("StickerPackMessage did not round-trip through the pinned proto")
 	}
 }
+
+func isWebP(b []byte) bool {
+	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
+}

@@ -164,7 +164,7 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 		}
 		target := groupPhotoTarget(cc)
 		if target == "" {
-			return &dispatch.UsageError{Message: "Tag atau reply orangnya dulu ya."}
+			return &dispatch.UsageError{Message: "tag atau balas orangnya dulu ya."}
 		}
 		canonical, _, ok := personalTarget(target)
 		if !ok {
@@ -173,7 +173,7 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 		// Everything below this line may reach the network, so every
 		// configuration gap is answered BEFORE the fetch.
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "media belum siap dikirim, bentar ya."}
+			return &dispatch.UsageError{Message: "media" + NotReady}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
@@ -187,7 +187,7 @@ func (d *Deps) getProfilePhotoCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("getpp: %w", err)
 		}
 		if !ok || len(data) == 0 {
-			return &dispatch.UsageError{Message: "Gabisa, dia ga pakai foto profil."}
+			return &dispatch.UsageError{Message: "gabisa, dia ga pakai foto profil."}
 		}
 		env := cc.Envelope
 		if err := d.Media.SendImage(ctx, env.ChatJID, "", "", data); err != nil {
@@ -209,7 +209,7 @@ func (d *Deps) getGroupProfilePhotoCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "ini cuma buat di grup ya."}
 		}
 		if d.Media == nil {
-			return &dispatch.UsageError{Message: "media belum siap dikirim, bentar ya."}
+			return &dispatch.UsageError{Message: "media" + NotReady}
 		}
 		native := groupNativeOf(d)
 		if native == nil {
@@ -223,7 +223,7 @@ func (d *Deps) getGroupProfilePhotoCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("getppgc: %w", err)
 		}
 		if !ok || len(data) == 0 {
-			return &dispatch.UsageError{Message: "Gabisa, grup ga punya foto profil."}
+			return &dispatch.UsageError{Message: "gabisa, grup ga punya foto profil."}
 		}
 		if err := d.Media.SendImage(ctx, env.ChatJID, "", "", data); err != nil {
 			return fmt.Errorf("getppgc send: %w", err)
@@ -247,7 +247,7 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		}
 		code := m[1]
 		if len(code) > maxInviteCodeLen {
-			return &dispatch.UsageError{Message: "Kode link grup kepanjangan, cek lagi ya."}
+			return &dispatch.UsageError{Message: "kode tautan grup kepanjangan, cek lagi ya."}
 		}
 		// Cancelled / unreplyable / unconfigured are all answered before the
 		// client call.

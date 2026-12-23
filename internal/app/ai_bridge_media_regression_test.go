@@ -1094,7 +1094,7 @@ func TestAIBridgeSSWebSendsScreenshot(t *testing.T) {
 	if images := sent.imageBytes(); len(images) != 1 || !bytes.Equal(images[0], png) {
 		t.Fatalf("sent images = %d", len(images))
 	}
-	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "nih, screenshot dari link lu ya" {
+	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "nih, screenshot dari tautan lu ya" {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {

@@ -1,5 +1,9 @@
 # AI parity inventory — 2026-11-30 (F0 finite source closure)
 
+> Arsip. Keadaan 30 November 2026; beberapa file yang disebut, misalnya
+> `internal/ai/bridge.go`, sudah tidak ada. Daftar alat AI yang berlaku ada di
+> `internal/ai/actions/`.
+
 READ-ONLY source inventory. Heads: Go `ae79aaa58cb0310df2a6dadd0d4e4a8ae9936c1b`, v1 `e368ae356a5617e95df90e0504532b4a91b7ea09`.
 No percentages, no device claims. Every row is a source citation; unknown stays unknown.
 

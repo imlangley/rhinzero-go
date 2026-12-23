@@ -91,7 +91,7 @@ func TestRunDownloadCancellationJoinsCleanup(t *testing.T) {
 			media := &fakeMedia{}
 			deps := newDownloadDeps(t, media)
 			q := download.NewQueue("join", 1, 1)
-			t.Cleanup(q.Close)
+			t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			t.Cleanup(unblock)
@@ -103,7 +103,7 @@ func TestRunDownloadCancellationJoinsCleanup(t *testing.T) {
 			waitDownloadSignal(t, started)
 			closed := make(chan struct{})
 			if shutdown {
-				go func() { q.Close(); close(closed) }()
+				go func() { _ = q.CloseContext(context.Background()); close(closed) }()
 			} else {
 				cancel()
 			}
@@ -156,7 +156,7 @@ func TestRunDownloadCanceledSendWaitsForResult(t *testing.T) {
 			}}
 			deps := newDownloadDeps(t, media)
 			q := download.NewQueue("send-join", 1, 1)
-			t.Cleanup(q.Close)
+			t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			t.Cleanup(unblock)
@@ -208,7 +208,7 @@ func TestRunDownloadPanicCompletesAndWorkerSurvives(t *testing.T) {
 			}
 			deps := newDownloadDeps(t, media)
 			q := download.NewQueue("panic", 1, 1)
-			t.Cleanup(q.Close)
+			t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 			cc, _ := extraCommandContext("play", "", "https://www.youtube.com/watch?v=fixture")
 			result := make(chan error, 1)
 			go func() { result <- deps.runDownload(context.Background(), cc, q, planAudioM4A, "usage") }()
@@ -217,7 +217,7 @@ func TestRunDownloadPanicCompletesAndWorkerSurvives(t *testing.T) {
 			}
 			downloadTempCleaned(t, deps.TempDir)
 			next := make(chan struct{})
-			if err := q.Submit(context.Background(), "https://example.com/next", func(context.Context) error {
+			if err := q.SubmitPriority(context.Background(), "https://example.com/next", download.PriorityNormal, func(context.Context) error {
 				close(next)
 				return nil
 			}); err != nil {
@@ -233,12 +233,12 @@ func TestRunDownloadCanceledQueuedJobCompletesWithoutWork(t *testing.T) {
 	media := &fakeMedia{}
 	deps := newDownloadDeps(t, media)
 	q := download.NewQueue("queued-cancel", 1, 1)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
-	if err := q.Submit(context.Background(), "https://example.com/blocker", func(context.Context) error {
+	if err := q.SubmitPriority(context.Background(), "https://example.com/blocker", download.PriorityNormal, func(context.Context) error {
 		close(started)
 		<-release
 		return nil

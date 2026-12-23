@@ -27,8 +27,10 @@ import (
 	"time"
 )
 
-// Reservation TTL — v1 parity (30 minutes).
-const reservationTTL = 30 * time.Minute
+// reservationTTL only frees credits held by a crashed process. It must stay
+// longer than any command: one ffmpeg conversion alone may run 30 minutes, and
+// an expired reservation cannot be charged any more.
+const reservationTTL = 2 * time.Hour
 
 // ErrInsufficientCredits is returned by ReserveCredits when the combined
 // daily + permanent balance cannot cover the cost.
@@ -63,7 +65,8 @@ func effectivePlanLimit(plan string) int64 {
 // affinityCreditBonus/effectiveDailyAllowance live in affinity.go: one shared
 // policy table backs both billing and the status projection.
 
-var wibZone = time.FixedZone("WIB", 7*60*60)
+// WIB is UTC+7. It has no daylight saving, so a fixed zone is exact.
+var WIB = time.FixedZone("WIB", 7*60*60)
 
 type creditWindow struct {
 	Key     string // "2026-11-11:00" / "2026-11-11:12" — v1 getWibCreditWindow format
@@ -72,13 +75,13 @@ type creditWindow struct {
 
 // wibWindow resolves the 12-hour WIB credit window covering nowMS (v1 parity).
 func wibWindow(nowMS int64) creditWindow {
-	wib := time.UnixMilli(nowMS).In(wibZone)
+	wib := time.UnixMilli(nowMS).In(WIB)
 	windowHour := 0
 	if wib.Hour() >= 12 {
 		windowHour = 12
 	}
 	startMS := time.Date(wib.Year(), wib.Month(), wib.Day(), windowHour, 0, 0, 0,
-		wibZone).UnixMilli()
+		WIB).UnixMilli()
 	return creditWindow{
 		Key:     fmt.Sprintf("%04d-%02d-%02d:%02d", wib.Year(), int(wib.Month()), wib.Day(), windowHour),
 		StartMS: startMS,

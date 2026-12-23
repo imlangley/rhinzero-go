@@ -26,7 +26,7 @@ func TestReminderDeliveryPassesStableIDAcrossRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
-	send := reminderDelivery(func(sendCtx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
+	send := reminderOccurrenceDelivery(func(sendCtx context.Context, to types.JID, msg *waE2E.Message, extra *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
 		if sendCtx == nil || to.String() != owner || msg.GetConversation() != jobs.ReminderMessagePrefix+r.Text || extra == nil {
 			t.Fatal("reminder transport lost context, target or payload")
 		}
@@ -38,12 +38,12 @@ func TestReminderDeliveryPassesStableIDAcrossRetry(t *testing.T) {
 			return wa.SendResult{}, errors.New("send failed")
 		}
 		return wa.SendResult{ID: extra.ID}, nil
-	})
-	first, err := jobs.DispatchDueReminders(ctx, a.Store, send, now)
+	}, ".")
+	first, err := jobs.DispatchDueReminderOccurrences(ctx, a.Store, send, now)
 	if err != nil || first.Failed != 1 || first.Sent != 0 {
 		t.Fatalf("first pass = %+v err=%v", first, err)
 	}
-	second, err := jobs.DispatchDueReminders(ctx, a.Store, send, now.Add(time.Duration(store.ReminderRetryDelayMS+1)*time.Millisecond))
+	second, err := jobs.DispatchDueReminderOccurrences(ctx, a.Store, send, now.Add(time.Duration(store.ReminderRetryDelayMS+1)*time.Millisecond))
 	if err != nil || second.Sent != 1 || len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
 		t.Fatalf("retry = %+v ids=%v err=%v", second, ids, err)
 	}
@@ -51,18 +51,18 @@ func TestReminderDeliveryPassesStableIDAcrossRetry(t *testing.T) {
 
 func TestReminderDeliveryRejectsInvalidAndCanceledTargets(t *testing.T) {
 	calls := 0
-	send := reminderDelivery(func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
+	send := reminderOccurrenceDelivery(func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error) {
 		calls++
 		return wa.SendResult{}, nil
-	})
+	}, ".")
 	for _, target := range []string{"invalid", "120363000000@g.us", "status@broadcast", "@lid"} {
-		if err := send(context.Background(), target, "RMDfixture", "fixture"); err == nil {
+		if err := send(context.Background(), jobs.ReminderDelivery{Reminder: store.Reminder{ChatJID: target}, MessageID: "RMDfixture", Text: "fixture"}); err == nil {
 			t.Fatalf("invalid target accepted: %s", target)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := send(ctx, "6281111111111@s.whatsapp.net", "RMDfixture", "fixture"); !errors.Is(err, context.Canceled) {
+	if err := send(ctx, jobs.ReminderDelivery{Reminder: store.Reminder{ChatJID: "6281111111111@s.whatsapp.net"}, MessageID: "RMDfixture", Text: "fixture"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel = %v", err)
 	}
 	if calls != 0 {

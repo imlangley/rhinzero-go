@@ -50,8 +50,7 @@ func LocationForTimeZone(z string) *time.Location {
 
 // FeatureAction is one toggleable feature from v1 group.js:495-515.
 type FeatureAction struct {
-	Name  string // canonical token used in `.on <name>`
-	Label string // human label (v1 labels map)
+	Name string // canonical token used in `.on <name>`
 	// Pair, when set, is the "turn on also enables" companion token
 	// (v1: `.on welcome` sets welcome AND leave).
 	Pair string
@@ -69,30 +68,30 @@ type FeatureAction struct {
 // (their runtime hooks live outside this lane); the command states that plainly
 // rather than storing a switch nothing reads.
 var FeatureActions = []FeatureAction{
-	{Name: "welcome", Label: "Pesan welcome", Pair: "leave", Wired: true},
-	{Name: "leave", Label: "Pesan leave", Wired: true},
-	{Name: "antilink", Label: "Anti link", Group: true, Wired: true},
-	{Name: "antitagall", Label: "Anti tag all", Group: true, Wired: true},
-	{Name: "mute", Label: "Mute group", Group: true, Wired: true},
-	{Name: "antibot", Label: "Anti bot", Group: true, Wired: true},
-	{Name: "antiimg", Label: "Blokir gambar", Group: true, Wired: true},
-	{Name: "antivid", Label: "Blokir video", Group: true, Wired: true},
-	{Name: "antivoice", Label: "Blokir voice note", Group: true, Wired: true},
-	{Name: "antidoct", Label: "Blokir dokumen", Group: true, Wired: true},
-	{Name: "antistk", Label: "Blokir sticker", Group: true, Wired: true},
-	{Name: "antistkpck", Label: "Blokir sticker pack", Group: true, Wired: true},
-	{Name: "antiaud", Label: "Blokir audio", Group: true, Wired: true},
-	{Name: "onlyadmin", Label: "Khusus admin", Group: true, Wired: true},
-	{Name: "antidelete", Label: "Anti delete", Wired: true},
-	{Name: "antitoxic", Label: "Anti toxic", Group: true, Wired: true},
-	{Name: "autosticker", Label: "Auto sticker", Wired: true},
-	{Name: "autodownload", Label: "Auto download", Wired: true},
-	{Name: "antitagsw", Label: "Anti tag status", Group: true, Wired: true},
+	{Name: "welcome", Pair: "leave", Wired: true},
+	{Name: "leave", Wired: true},
+	{Name: "antilink", Group: true, Wired: true},
+	{Name: "antitagall", Group: true, Wired: true},
+	{Name: "mute", Group: true, Wired: true},
+	{Name: "antibot", Group: true, Wired: true},
+	{Name: "antiimg", Group: true, Wired: true},
+	{Name: "antivid", Group: true, Wired: true},
+	{Name: "antivoice", Group: true, Wired: true},
+	{Name: "antidoct", Group: true, Wired: true},
+	{Name: "antistk", Group: true, Wired: true},
+	{Name: "antistkpck", Group: true, Wired: true},
+	{Name: "antiaud", Group: true, Wired: true},
+	{Name: "onlyadmin", Group: true, Wired: true},
+	{Name: "antidelete", Wired: true},
+	{Name: "antitoxic", Group: true, Wired: true},
+	{Name: "autosticker", Wired: true},
+	{Name: "autodownload", Wired: true},
+	{Name: "antitagsw", Group: true, Wired: true},
 	// ai is the per-group/per-user auto-AI gate the runtime reads through
 	// GroupFeatures.AIInteractiveEnabled (runtime.go resolveGroupAutoAI) and,
 	// in a DM, the sender's own extra_json override. ai_interactive stays a
 	// backward-compatible alias.
-	{Name: "ai", Label: "AI interaktif", Group: true, Wired: true},
+	{Name: "ai", Group: true, Wired: true},
 }
 
 // KnownFeature reports whether token is a valid `.on/.off` action.
@@ -334,35 +333,6 @@ func ShouldModerate(features store.GroupFeatures, msg IncomingMessage) Moderatio
 	return ModerationVerdict{Action: ActionNone}
 }
 
-// FormatDuration renders an elapsed duration the v1 way (Indonesian unit words;
-// locale id.js:507-508 afkBack).
-func FormatDuration(ms int64) string {
-	if ms < 0 {
-		ms = 0
-	}
-	total := ms / 1000
-	h := total / 3600
-	m := (total % 3600) / 60
-	s := total % 60
-	var b strings.Builder
-	if h > 0 {
-		fmt.Fprintf(&b, "%d jam ", h)
-	}
-	if m > 0 {
-		fmt.Fprintf(&b, "%d mnt ", m)
-	}
-	if s > 0 || b.Len() == 0 {
-		fmt.Fprintf(&b, "%d dtk", s)
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// FormatJakartaTime renders a millisecond stamp in v1's schedule zone for AFK
-// notices (v1 dateFormatter default Asia/Jakarta).
-func FormatJakartaTime(ms int64) string {
-	return time.UnixMilli(ms).In(LocationForTimeZone(store.DefaultGroupTimeZone)).Format("2006-01-02 15:04:05")
-}
-
 // containsToxic reports whether text hits the default toxic vocabulary plus a
 // group's own badwords (v1 utils.js:617-626 joins Data.toxicwords and badwords).
 // Only string patterns are modeled; v1's remote Regexp patterns are out of scope.
@@ -480,31 +450,13 @@ func AntitagswVerdict(features store.GroupFeatures, msg IncomingMessage) Moderat
 
 // ── warning decision (v1 utils.js warnGc) ──────────────────────────────────
 
-// WarnDecision is the pure read of a warning increment.
-type WarnDecision struct {
-	Warn bool
-	Kick bool
-	Text string
-	Max  int
-}
-
-// DecideWarn renders the v1 warn/kick text from a verdict (utils.js:810-817).
-func DecideWarn(v store.WarnVerdict, max int, warn, kick string) WarnDecision {
-	if v.Kick {
-		return WarnDecision{Kick: true, Text: kick, Max: max}
-	}
-	text := fmt.Sprintf("*Peringatan ke %d*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
-		v.Count, warn, max)
-	return WarnDecision{Warn: true, Text: text, Max: max}
-}
-
 // ── AFK reason validation (v1 group.js:824-830) ────────────────────────────
 
 // AFK validation results (v1 messages).
 const (
-	afkLinkMsg    = "Alasan tidak boleh menggunakan link/promosi!"
-	afkLengthMsg  = "Alasan tidak boleh lebih dari 100 karakter!"
-	afkMentionMsg = "Ngapain afk alasannya sambil ngetag gitu?!"
+	afkLinkMsg    = "alasannya jangan pake tautan atau promosi ya."
+	afkLengthMsg  = "alasannya kepanjangan, maks 100 karakter ya."
+	afkMentionMsg = "ngapain afk alasannya sambil ngetag gitu?"
 )
 
 // AFKTagLimit is v1's ban-at-N tag ceiling (interactive.js:946 `maxTag = 10`).
@@ -531,7 +483,7 @@ func warnTexts(warnType string) (warn, kick string) {
 		return "bot lain kedeteksi cuy. mute grupnya ato jadiin mode self.",
 			"ditendang gara-gara ga matiin bot, mampus"
 	case "antilink":
-		return "jangan ngirim link gaje di sini ya", "ditendang gara-gara nyebar link"
+		return "jangan ngirim tautan gaje di sini ya", "ditendang gara-gara nyebar tautan"
 	case "antitoxic":
 		return "mulut lu dijaga ya, jangan toxic", "ditendang gara-gara kelewat toxic"
 	case "antitagall":
@@ -539,14 +491,21 @@ func warnTexts(warnType string) (warn, kick string) {
 	case "antitagsw":
 		return "ga usah tag-tag status di grup ini ya", "ditendang gara-gara kepo ngetag status"
 	default: // media family (antiimg/antivid/antistk/antiaud/antivoice/antidoct)
-		return "dilarang kirim " + warnType + " di sini yak", "ditendang gara-gara ngirim " + warnType
+		kind := map[string]string{
+			"antiimg": "gambar", "antivid": "video", "antivoice": "pesan suara", "antidoct": "dokumen",
+			"antistk": "stiker", "antistkpck": "paket stiker", "antiaud": "audio",
+		}[warnType]
+		if kind == "" {
+			kind = "itu"
+		}
+		return "dilarang kirim " + kind + " di sini yak", "ditendang gara-gara ngirim " + kind
 	}
 }
 
 // WarnNoticeText renders the standard warn bubble (v1 utils.js:814-815).
 func WarnNoticeText(warnType string, count int) string {
 	warn, _ := warnTexts(warnType)
-	return fmt.Sprintf("*Peringatan ke %d*\n\n%s\n\n_Jika sudah di beri peringatan %d kali maka akan otomatis dikeluarkan!_",
+	return fmt.Sprintf("*Peringatan ke-%d*\n\n%s\n\n_udah %d peringatan, otomatis gua keluarin dari grup._",
 		count, warn, WarnCeiling(warnType))
 }
 
@@ -558,7 +517,7 @@ func WarnKickText(warnType string) string {
 
 // AFKTaggedText renders v1 afkTagged (locale id.js:505-506).
 func AFKTaggedText(reason, since string, count, max int) string {
-	return fmt.Sprintf("ga usah tag dia, orangnya lagi afk: %s\ndari jam %s\n\nlu udah nge-tag %dx. maksimal %dx dapet ban.",
+	return fmt.Sprintf("ga usah tag dia, orangnya lagi afk: %s\nsejak %s\n\nlu udah nge-tag %d kali. sampai %d kali, lu gua ban.",
 		reason, since, count, max)
 }
 
@@ -578,7 +537,7 @@ func AFKBanText(max int) string {
 }
 
 // AFKBanPMText renders v1 bannedTagAfkPm (locale id.js:504); dur is v1's human
-// duration string ("1 Hari").
+// duration string ("1 hari").
 func AFKBanPMText(dur string, max int) string {
 	return fmt.Sprintf("lu kena ban %s gara-gara maksa nge-tag %dx", dur, max)
 }

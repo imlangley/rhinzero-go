@@ -49,7 +49,7 @@ type Deps struct {
 	DB      *store.DB // shared app-data store (custom commands, audio data)
 	Config  *config.Manager
 	// Env carries the typed environment (provider keys: XTERM_API_KEY,
-	// TENOR_API_KEY, TERMAI_CDN_KEY) for the utility commands.
+	// TENOR_API_KEY) for the utility commands.
 	Env *config.Env
 	// RhinAPI is the one shared RhinAPI gateway client built once at boot from
 	// RHINAPI_BASE_URL/RHINAPI_API_KEY. nil ⇒ lyrics is unconfigured; there is
@@ -412,10 +412,8 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "menu", Aliases: []string{"m", "commands", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
 			Description: "Buka menu utama", Handler: deps.menu()},
-		{Name: "allmenu", Category: "umum", AllowReaction: true,
+		{Name: "allmenu", Aliases: []string{"menuall"}, Category: "umum", AllowReaction: true,
 			Description: "Daftar lengkap semua perintah tanpa tombol", Handler: deps.menuAll()},
-		{Name: "menuall", Category: "umum", AllowReaction: true,
-			Description: "Daftar lengkap tanpa tombol, sama dengan allmenu", Handler: deps.menuAll()},
 		{Name: "setthumb", Aliases: []string{"setvideo"}, Category: "owner", OwnerOnly: true,
 			Description: "Atur gambar menu", Handler: deps.setMenuMedia()},
 		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
@@ -827,7 +825,7 @@ func (dp *Deps) del() dispatch.HandlerFunc {
 		// the single reply and the full refund (shared dispatch.UsageError),
 		// never an own hint + nil.
 		if q == nil || q.StanzaID == "" {
-			return &dispatch.UsageError{Message: "reply pesan bot yang mau lu delete ya"}
+			return &dispatch.UsageError{Message: "balas pesan bot yang mau lu delete ya."}
 		}
 		// Authorize BEFORE any revoke. v1 others.js:947 denies the caller
 		// unless the quoted message is the bot's own (cht.quoted.sender ===
@@ -846,7 +844,7 @@ func (dp *Deps) del() dispatch.HandlerFunc {
 			}
 			if !admin && !sameUserJID(q.Participant, dp.BotJID) {
 				// v1 infos.messages.isAdmin (toolkit/set/locale/id.js).
-				return &dispatch.UsageError{Message: "lu bukan admin grup woy"}
+				return &dispatch.UsageError{Message: "lu bukan admin grup woy."}
 			}
 		}
 		if err := cc.Reply.RevokeMessage(ctx, env.ChatJID, q.Participant, q.StanzaID); err != nil {
@@ -893,11 +891,11 @@ func formatDuration(d time.Duration) string {
 	if d < time.Minute {
 		return "kurang dari 1 menit"
 	}
-	return durationWords(d.Truncate(time.Minute))
+	return DurationWords(d.Truncate(time.Minute))
 }
 
-// durationWords spells a duration in Indonesian and skips the zero parts.
-func durationWords(d time.Duration) string {
+// DurationWords spells a duration in Indonesian and skips the zero parts.
+func DurationWords(d time.Duration) string {
 	parts := make([]string, 0, 4)
 	for _, unit := range []struct {
 		size time.Duration

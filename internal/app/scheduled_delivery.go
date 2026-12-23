@@ -19,7 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// reminderOccurrenceDelivery is the structured counterpart of reminderDelivery.
+// reminderOccurrenceDelivery sends one due reminder over WhatsApp.
 // A legacy one-shot (SeriesID == "") is delivered as the same plain conversation
 // text; a recurring-series occurrence is delivered as a native-flow notification
 // with snooze/done/cancel-series buttons carrying the live command prefix, so a
@@ -77,26 +77,6 @@ func personalReminderPrefix(a *App) string {
 		return "."
 	}
 	return resolveDisplayPrefix(a.ConfigMgr, "")
-}
-
-func reminderDelivery(send func(context.Context, types.JID, *waE2E.Message, *whatsmeow.SendRequestExtra) (wa.SendResult, error)) jobs.SendFunc {
-	return func(ctx context.Context, chat, id, text string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		jid, err := types.ParseJID(chat)
-		if err != nil || jid.User == "" || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
-			return errors.New("app: reminder target is not a personal chat")
-		}
-		if send == nil || id == "" {
-			return errors.New("app: reminder transport or message ID unavailable")
-		}
-		_, err = send(ctx, jid, &waE2E.Message{Conversation: proto.String(text)}, &whatsmeow.SendRequestExtra{ID: id})
-		if err != nil {
-			return fmt.Errorf("app: reminder send: %w", err)
-		}
-		return nil
-	}
 }
 
 func groupScheduleDelivery(transport commands.GroupActionTransport, send func(context.Context, types.JID, string) (wa.SendResult, error)) jobs.GroupScheduleAction {

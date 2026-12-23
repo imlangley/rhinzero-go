@@ -417,9 +417,9 @@ func DownloadPriorityFor(env *config.Env, frame ingest.Envelope) download.Priori
 func DownloadQueueFullMessage(q *download.Queue, err error) string {
 	var full *download.QueueFullError
 	if errors.As(err, &full) {
-		return fmt.Sprintf("antrean download lagi penuh nih (%d/%d). coba lagi beberapa menit ya.", full.Queued, full.Max)
+		return fmt.Sprintf("antrean unduhan lagi penuh nih (%d/%d). coba lagi beberapa menit ya.", full.Queued, full.Max)
 	}
-	return "antrean download-nya lagi penuh, coba lagi beberapa menit ya."
+	return "antrean unduhan lagi penuh, coba lagi beberapa menit ya."
 }
 
 // runDownload is the shared queue front-end: validate URL → ⏳ → queue job
@@ -449,10 +449,10 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		return &dispatch.UsageError{Message: usage}
 	}
 	if err := download.ValidatePublicURL(url); err != nil {
-		return &dispatch.UsageError{Message: "link download-nya ga valid atau ga aman nih."}
+		return &dispatch.UsageError{Message: "tautan unduhannya ga valid atau ga aman nih."}
 	}
 	if (env.Command == "threadsdl" || env.Command == "threaddl") && download.PlanForURL(url).Platform != download.PlatformThreads {
-		return &dispatch.UsageError{Message: "kasih link Threads dari threads.net atau threads.com ya."}
+		return &dispatch.UsageError{Message: "kasih tautan Threads dari threads.net atau threads.com ya."}
 	}
 	if plan.kind == dlAudioDoc {
 		if _, doc := d.Media.(DocumentMessenger); !doc {
@@ -487,7 +487,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	if err := <-done; err != nil {
 		extraReact(ctx, cc, download.ReactError)
 		if errors.Is(err, download.ErrNoResolver) {
-			return &dispatch.UsageError{Message: "link ini belum bisa gua unduh nih. coba link media dari platform lain ya."}
+			return &dispatch.UsageError{Message: "tautan ini belum bisa gua unduh nih. coba tautan media dari platform lain ya."}
 		}
 		if errors.Is(err, rhinapi.ErrNotConfigured) && download.PlanForURL(url).Platform == download.PlatformThreads {
 			return &dispatch.UsageError{Message: "fitur unduh Threads belum nyala nih, bilang owner ya."}
@@ -1572,9 +1572,9 @@ func downloaderFailureNote(err error) error {
 	case errors.Is(err, download.ErrRateLimited):
 		return &dispatch.FailureNote{Note: personaBusyNote, Err: err, ExplainNoop: true}
 	case errors.Is(err, download.ErrUnavailable):
-		return &dispatch.FailureNote{Note: "medianya ga bisa gua unduh nih, kayaknya udah ilang/private. coba link lain ya.", Err: err, ExplainNoop: true}
+		return &dispatch.FailureNote{Note: "medianya ga bisa gua unduh nih, kayaknya udah ilang/private. coba tautan lain ya.", Err: err, ExplainNoop: true}
 	case errors.Is(err, download.ErrUnsupportedURL):
-		return &dispatch.FailureNote{Note: "linknya ga kebaca nih, coba link lain ya.", Err: err, ExplainNoop: true}
+		return &dispatch.FailureNote{Note: "tautannya ga kebaca nih, coba tautan lain ya.", Err: err, ExplainNoop: true}
 	case errors.Is(err, download.ErrAccessChallenge):
 		return &dispatch.FailureNote{Note: "situsnya minta verifikasi login nih, coba lagi nanti ya.", Err: err, ExplainNoop: true}
 	case errors.Is(err, download.ErrDependencyMissing):

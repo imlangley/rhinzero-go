@@ -710,7 +710,7 @@ func TestPixivNsfwMissingConfirmWiringIsUsage(t *testing.T) {
 	media := &fakeMedia{}
 	reg, _ := newSearchHarness(t, client, media) // no Confirms, no InteractiveSender
 	_, err := runSearch(t, reg, media, "pixiv_nsfw", "miku --confirm")
-	wantUsage(t, media, err, "belum bisa dipakai")
+	wantUsage(t, media, err, "belum siap")
 	if client.called("Pixiv:nsfw") {
 		t.Fatal("provider called with no confirmation surface")
 	}

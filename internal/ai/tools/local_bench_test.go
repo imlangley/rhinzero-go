@@ -554,13 +554,6 @@ func TestBenchToolInventory(t *testing.T) {
 		t.Fatalf("inventory counts = %+v, want total 79 (64 bridge + 14 base + 1 lyrics)", inv.Counts)
 	}
 
-	for _, d := range actions.All() {
-		if d.NotOffered {
-			inv.Excluded = append(inv.Excluded, localBenchExcludedTool{
-				Source: d.Source, Reason: "inventory-only declaration; not in the v1 offered union",
-			})
-		}
-	}
 	inv.Excluded = append(inv.Excluded,
 		localBenchExcludedTool{Source: "checklist", Reason: "native fallback omitted because action_checklist bridge is present"},
 		localBenchExcludedTool{Source: "web_crawl", Reason: "no crawl capability; operator excluded crawl"},

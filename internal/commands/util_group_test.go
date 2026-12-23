@@ -64,9 +64,6 @@ func TestJIDUserStripsServer(t *testing.T) {
 	if got := jidUser("no-at"); got != "no-at" {
 		t.Fatalf("jidUser bare = %q", got)
 	}
-	if got := jidUserOr("", "Tak diketahui"); got != "Tak diketahui" {
-		t.Fatalf("jidUserOr empty = %q", got)
-	}
 }
 
 // ── tagall / hidetag via the GroupLister seam ──────────────────────────────
@@ -1151,7 +1148,7 @@ func TestViewOnceMentionRequiredBeforeDownload(t *testing.T) {
 	env := viewOnceEnvelope(ingest.MediaImage)
 	env.Quoted.Participant = ""
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-	if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); hint.Message != "tag atau bales pesannya, atau masukin nomornya langsung" {
+	if hint := requireUsage(t, u.viewOnceCmd()(context.Background(), cc)); hint.Message != "tag atau bales pesannya, atau masukin nomornya langsung." {
 		t.Fatalf("hint = %q", hint.Message)
 	}
 	if downloads != 0 {

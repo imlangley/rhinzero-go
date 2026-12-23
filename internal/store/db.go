@@ -75,6 +75,9 @@ func openSQLite(path string, immediate bool) (*sql.DB, error) {
 	dsn := path + "?" + dsnPragmas
 	if immediate {
 		dsn += "&_txlock=immediate"
+	} else {
+		// In the DSN so every pooled reader gets it, not only the first one.
+		dsn += "&_pragma=query_only(1)"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -121,12 +124,6 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		if err != nil {
 			writer.Close()
 			return nil, err
-		}
-		// query_only keeps the reader pool from ever taking the write lock.
-		if _, err := reader.Exec("PRAGMA query_only(ON)"); err != nil {
-			writer.Close()
-			reader.Close()
-			return nil, fmt.Errorf("store: set query_only: %w", err)
 		}
 		reader.SetMaxOpenConns(readers)
 		reader.SetMaxIdleConns(readers)

@@ -698,7 +698,7 @@ func (m *rhinapiNewMedia) textEffectCmd(style string, usage func(prefix string) 
 			return err
 		}
 		theme, text, err := parseThemeTextArgs(cc.Envelope.RawArgs, 512, 100)
-		if err != nil || catalogSafeURL(theme) == "" || !strings.HasPrefix(strings.ToLower(theme), "https://") {
+		if err != nil || !isHTTPSURL(theme) {
 			return &dispatch.UsageError{Message: usageText}
 		}
 		cc.MarkNoRetry()

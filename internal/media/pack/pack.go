@@ -854,10 +854,6 @@ func isHash(s string) bool {
 	return true
 }
 
-func isWebP(b []byte) bool {
-	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
-}
-
 // validateSticker rejects a sticker that is not a real, fully-framed WebP before
 // it is persisted. The RIFF structure is walked first to bound the container; a
 // still sticker is then decoded under the byte and dimension limits (which also

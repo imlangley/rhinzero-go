@@ -74,7 +74,7 @@ type DependencyProbe struct {
 // DefaultOptionalDeps matches v1's optional media/download tooling.
 func DefaultOptionalDeps() []DependencyProbe {
 	return []DependencyProbe{
-		{Name: "ffmpeg", VersionArg: "--version"},
+		{Name: "ffmpeg", VersionArg: "-version"},
 		{Name: "yt-dlp", VersionArg: "--version"},
 		{Name: "gallery-dl", VersionArg: "--version"},
 	}

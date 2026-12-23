@@ -36,7 +36,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // usageHarness wires a fully real pipeline: temp store, real credits service,
@@ -55,6 +54,8 @@ type usageHarness struct {
 // countingMessenger records terminal user text replies (the dispatcher's usage
 // / refund lines); it satisfies dispatch.ReplyMessenger.
 type countingMessenger struct {
+	noopMessenger
+
 	replies atomic.Int64
 	texts   []string
 }
@@ -64,11 +65,6 @@ func (m *countingMessenger) ReplyText(_ context.Context, _, _, _, text string) e
 	m.texts = append(m.texts, text)
 	return nil
 }
-func (m *countingMessenger) React(context.Context, string, string, string) error { return nil }
-func (m *countingMessenger) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (m *countingMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 // countingMedia satisfies MediaMessenger and counts each media verb, so "no
 // provider/send work" is proven by zero observed sends rather than by reading
@@ -148,8 +144,8 @@ func newUsageHarness(t *testing.T) *usageHarness {
 	// Close the ORIGINAL queue handles: a case may nil Deps.Queue to exercise
 	// the offline path, and the cleanup must not follow that mutation.
 	t.Cleanup(func() {
-		ytQueue.Close()
-		galQueue.Close()
+		_ = ytQueue.CloseContext(context.Background())
+		_ = galQueue.CloseContext(context.Background())
 	})
 	reg := dispatch.NewRegistry()
 	if err := RegisterAll(reg, deps); err != nil {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
+	"github.com/imlangley/rhinzero-go/internal/netguard"
 )
 
 // ErrPrivateAddress is returned for URLs that are not public (loopback,
@@ -26,56 +27,6 @@ var ErrPrivateAddress = errors.New("tools: URL blocked (non-public address or cr
 // MaxRedirectHops bounds redirect following with re-validation per hop
 // (v1 fetchSafety follows redirects too; 5 hops matches the task spec).
 const MaxRedirectHops = 5
-
-// reservedCIDRs are non-global-unicast ranges the stdlib does not name
-// directly: this-network, IETF protocol assignments, documentation
-// (TEST-NET), CGNAT, benchmark, and future-use space.
-var reservedCIDRs = func() []*net.IPNet {
-	var out []*net.IPNet
-	for _, s := range []string{
-		"0.0.0.0/8",       // "this network" (RFC 1122)
-		"100.64.0.0/10",   // CGNAT (RFC 6598)
-		"192.0.0.0/24",    // IETF protocol assignments
-		"192.0.2.0/24",    // TEST-NET-1
-		"198.18.0.0/15",   // benchmark (RFC 2544)
-		"198.51.100.0/24", // TEST-NET-2
-		"203.0.113.0/24",  // TEST-NET-3
-		"240.0.0.0/4",     // reserved / future use
-		"2001:db8::/32",   // documentation
-	} {
-		if _, n, err := net.ParseCIDR(s); err == nil {
-			out = append(out, n)
-		}
-	}
-	return out
-}()
-
-// BlockedIP reports whether ip is not a globally reachable unicast address:
-// loopback, unspecified, link-local (incl. 169.254.169.254), multicast,
-// broadcast, RFC1918/ULA, IPv4-mapped IPv6 versions of any of those, plus the
-// reserved ranges above.
-func BlockedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	// stdlib covers loopback, unspecified, link-local, multicast, broadcast
-	// (255.255.255.255) and IPv4-mapped forms via To4 above.
-	if !ip.IsGlobalUnicast() {
-		return true
-	}
-	if ip.IsPrivate() { // RFC1918 / unique-local fc00::/7
-		return true
-	}
-	for _, n := range reservedCIDRs {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
 
 // LookupFunc resolves a provider host into addresses for the SSRF guards. A
 // nil LookupFunc means the system resolver. An injected lookup only changes how
@@ -155,7 +106,7 @@ func ValidatePublicURL(ctx context.Context, rawURL string, lookupIP func(context
 		return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if BlockedIP(ip) {
+		if netguard.BlockedIP(ip) {
 			return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
 		}
 		return u, nil
@@ -171,7 +122,7 @@ func ValidatePublicURL(ctx context.Context, rawURL string, lookupIP func(context
 		return nil, fmt.Errorf("tools: resolve %q: no addresses: %w", host, ErrPrivateAddress)
 	}
 	for _, ip := range ips {
-		if BlockedIP(ip) {
+		if netguard.BlockedIP(ip) {
 			return nil, fmt.Errorf("tools: %q resolves to blocked address: %w", host, ErrPrivateAddress)
 		}
 	}
@@ -197,7 +148,7 @@ func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]ne
 			// dial so a custom caller cannot skip the literal-IP guard.
 			host = addr
 			if ip := net.ParseIP(host); ip != nil {
-				if BlockedIP(ip) {
+				if netguard.BlockedIP(ip) {
 					return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
 				}
 				return d.DialContext(ctx, network, addr)
@@ -205,7 +156,7 @@ func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]ne
 			return nil, err
 		}
 		if ip := net.ParseIP(host); ip != nil {
-			if BlockedIP(ip) {
+			if netguard.BlockedIP(ip) {
 				return nil, fmt.Errorf("tools: %q blocked: %w", host, ErrPrivateAddress)
 			}
 			return d.DialContext(ctx, network, addr)
@@ -218,7 +169,7 @@ func pinnedDialContext(d dialContext, lookup func(context.Context, string) ([]ne
 			return nil, fmt.Errorf("tools: %q: no addresses: %w", host, ErrPrivateAddress)
 		}
 		for _, ip := range ips {
-			if BlockedIP(ip) {
+			if netguard.BlockedIP(ip) {
 				return nil, fmt.Errorf("tools: %q resolves to blocked address: %w", host, ErrPrivateAddress)
 			}
 		}

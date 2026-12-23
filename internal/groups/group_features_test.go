@@ -83,17 +83,6 @@ func TestShouldModeratePerGroupBadword(t *testing.T) {
 	}
 }
 
-func TestDecideWarnText(t *testing.T) {
-	d := DecideWarn(store.WarnVerdict{Count: 2}, 3, "jangan toxic", "bye")
-	if d.Kick || !d.Warn || d.Text == "" {
-		t.Fatalf("warn decision = %+v", d)
-	}
-	d = DecideWarn(store.WarnVerdict{Kick: true, Count: 4}, 3, "x", "keluar")
-	if !d.Kick || d.Text != "keluar" {
-		t.Fatalf("kick decision = %+v", d)
-	}
-}
-
 func TestValidateAFKReason(t *testing.T) {
 	if err := ValidateAFKReason("tidur", nil, nil); err != nil {
 		t.Fatalf("valid reason rejected: %v", err)

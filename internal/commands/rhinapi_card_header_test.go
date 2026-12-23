@@ -114,3 +114,11 @@ func TestRhinapiHeaderLongTitleStaysReadable(t *testing.T) {
 		t.Fatalf("long-title header not deterministic: err=%v", err)
 	}
 }
+
+// rhinapiCardHeaderJPEG renders a tall themed banner with the outer heading as
+// kicker and the section title as the main visual. Result facts stay copyable
+// in the card body.
+func rhinapiCardHeaderJPEG(theme, title string, brand ...string) ([]byte, error) {
+	data, _, err := rhinapiCardPanelJPEG(theme, title, brand, "")
+	return data, err
+}

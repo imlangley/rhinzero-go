@@ -340,7 +340,7 @@ func normalizeWebFetchArgs(rawArgs json.RawMessage, max int) (webFetchOpts, erro
 	if strings.EqualFold(strings.TrimSpace(args.ExtractDepth), "advanced") {
 		opts.ExtractDepth = "advanced"
 	}
-	opts.Query = truncateRunes(strings.Join(strings.Fields(args.Query), " "), webFetchQueryChars)
+	opts.Query = ai.CutUTF16(strings.Join(strings.Fields(args.Query), " "), webFetchQueryChars)
 	if f, ok := flexibleNumber(args.ChunksPerSource); ok {
 		opts.ChunksPerSource = clampFloatToInt(f, 1, 5)
 	}
@@ -641,7 +641,7 @@ func (c *Catalog) joinFetchBlocks(blocks []string, verified []string, read []boo
 	}
 	reserve := 0
 	if summary != "" {
-		reserve = utf16Len(summary) + 2
+		reserve = ai.UTF16Len(summary) + 2
 	}
 	per := (budget - reserve - 2*(len(blocks)-1)) / len(blocks)
 	if per > c.webFetchPageBudget() {
@@ -710,16 +710,6 @@ func fetchGatewayRecoverable(ctx context.Context, status int, err error) bool {
 		return true // no HTTP response arrived: transport failure
 	}
 	return status >= 500 && status <= 599
-}
-
-// fetchDirectHTMLFallback keeps the historical string form for focused tests;
-// the cache path uses fetchDirectHTMLPage.
-func (c *Catalog) fetchDirectHTMLFallback(ctx context.Context, safeURL string) (string, error) {
-	page, err := c.fetchDirectHTMLPage(ctx, safeURL)
-	if err != nil {
-		return "", err
-	}
-	return formatFetchPage(page, c.webFetchResultBudget(false), false), nil
 }
 
 func (c *Catalog) fetchDirectHTMLPage(ctx context.Context, safeURL string) (fetchPage, error) {
@@ -814,14 +804,14 @@ func capFetchContent(s string, max int) string {
 // marker when the budget cannot hold the long one). Any positive budget is
 // honored, so registry.ExecuteCall never truncates web_fetch output again.
 func fitContentToBudget(s string, budget int) string {
-	if budget <= 0 || utf16Len(s) <= budget {
+	if budget <= 0 || ai.UTF16Len(s) <= budget {
 		return s
 	}
-	if budget <= utf16Len(fetchTruncMarker) {
+	if budget <= ai.UTF16Len(fetchTruncMarker) {
 		if budget >= len(fetchShortMarker) {
 			return fetchShortMarker
 		}
 		return fetchShortMarker[:budget]
 	}
-	return truncateRunes(s, budget-utf16Len(fetchTruncMarker)) + fetchTruncMarker
+	return ai.CutUTF16(s, budget-ai.UTF16Len(fetchTruncMarker)) + fetchTruncMarker
 }

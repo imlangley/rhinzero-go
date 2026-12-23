@@ -119,7 +119,14 @@ const toolPlanPolicy = `[TOOL PLAN POLICY]
 - Reuse the exact artifact handle returned by a producer; never invent an ID, re-analyze an image from memory, or claim hidden vision.
 - Before a slow tool, write ONE short natural waiting line in your persona, not a template. Never say it succeeded or finished or that a confirmation-required action already ran; no second waiting line on handoff.
 - Never claim success before the actual tool result confirms it.
-- These rules apply to every action.`
+- These rules apply to every action.
+
+[SHARED TOOL FIELDS]
+- msg: short natural acknowledgement, or the text an output tool shows.
+- args: extra command arguments the user actually gave; leave empty when there are none.
+- ref: trusted reference "item:N" (earlier displayed item), "quote", "prev", or "artifact:<id>" exposed by an earlier stage of THIS turn. It replaces the media/URL/text input, so a search result can feed a sticker/meme/edit without re-sending it.
+- stage_only: true prepares the result for a later tool without sending it; omitted/false delivers it.
+- continue: true opens one more round after this successful action; false ends the turn; omitted, a produced image/video opens one automatic round so you can use its artifact handle.`
 
 // Compose assembles the message list for one of the four prompt paths.
 // Every path carries the anti-dismissal honesty rule by construction: the

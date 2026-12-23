@@ -133,8 +133,8 @@ func TestStartStopIdempotent(t *testing.T) {
 	defer cancel()
 	j.Start(ctx)
 	j.Start(ctx) // second start is a no-op
-	j.Stop()
-	j.Stop() // second stop is a no-op
+	_ = j.StopContext(context.Background())
+	_ = j.StopContext(context.Background()) // second stop is a no-op
 
 	// After Stop, sweeps must not increase.
 	fs.mu.Lock()
@@ -209,17 +209,4 @@ func TestMemoryTickGatedByDelta(t *testing.T) {
 	if int(line["heap_mib"].(float64)) != 130 {
 		t.Fatalf("heap_mib = %v, want 130", line["heap_mib"])
 	}
-}
-
-func TestApplyMemoryLimit(t *testing.T) {
-	got := ApplyMemoryLimit(0)
-	if got != DefaultMemLimitBytes {
-		t.Fatalf("default limit = %d, want %d", got, DefaultMemLimitBytes)
-	}
-	got = ApplyMemoryLimit(64 << 20)
-	if got != 64<<20 {
-		t.Fatalf("explicit limit = %d, want %d", got, 64<<20)
-	}
-	// Restore the default so other tests in the process are unaffected.
-	ApplyMemoryLimit(DefaultMemLimitBytes)
 }

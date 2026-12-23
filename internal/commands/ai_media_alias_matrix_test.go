@@ -47,13 +47,11 @@ func TestAIParityMediaAliasDispatchMatrix(t *testing.T) {
 		cost            int64
 	}{
 		{"remini hd", "image", ingest.MediaImage, 8},
-		{"removebg", "image", ingest.MediaImage, 8},
-		{"rbg rmbg", "image", ingest.MediaImage, 1},
+		{"removebg rbg rmbg", "image", ingest.MediaImage, 8},
 		{"objectdetection", "image", ingest.MediaImage, 5},
 		{"img2prompt tomprompt imgtoprompt imagetoprompt image2prompt", "text", ingest.MediaImage, 1},
 		{"transcribe audio2text audio2txt", "text", ingest.MediaAudio, 5},
-		{"whatmusic", "text", ingest.MediaAudio, 5},
-		{"musixsearch searchmusic searchsong musicrecognition", "text", ingest.MediaAudio, 1},
+		{"whatmusic musixsearch searchmusic searchsong musicrecognition", "text", ingest.MediaAudio, 5},
 		{"vhd videoenhance videohd enhancevideo vidhd hdvid hdvideo videoenhancer upscalevideo videoupscale jernihkanvideo jernihinvideo", "video", ingest.MediaVideo, 20},
 	} {
 		for _, alias := range strings.Fields(tc.aliases) {

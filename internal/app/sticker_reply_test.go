@@ -119,13 +119,13 @@ func TestStickerReplySaturatedOrdinaryBusyNoEffect(t *testing.T) {
 	started := make(chan struct{}, schedOrdinaryWorkers)
 	block := func(context.Context) { started <- struct{}{}; <-release }
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		a.sched.submitOrdinary(block)
+		a.sched.enqueue(a.sched.ordinary, block)
 	}
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		<-started
 	}
 	for i := 0; i < schedOrdinaryCap; i++ {
-		a.sched.submitOrdinary(func(context.Context) {})
+		a.sched.enqueue(a.sched.ordinary, func(context.Context) {})
 	}
 
 	chat := "6282223334444@s.whatsapp.net"

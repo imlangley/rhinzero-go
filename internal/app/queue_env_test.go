@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/imlangley/rhinzero-go/internal/download"
 	"path/filepath"
 	"testing"
 )
@@ -20,7 +21,7 @@ func TestBootUsesDownloaderQueueLimits(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := a.YTQueue.Submit(context.Background(), "https://example.com/a", func(context.Context) error {
+	if err := a.YTQueue.SubmitPriority(context.Background(), "https://example.com/a", download.PriorityNormal, func(context.Context) error {
 		close(started)
 		<-release
 		return nil
@@ -29,7 +30,7 @@ func TestBootUsesDownloaderQueueLimits(t *testing.T) {
 	}
 	<-started
 	for range 3 {
-		if err := a.YTQueue.Submit(context.Background(), "https://example.com/b", func(ctx context.Context) error { return ctx.Err() }); err != nil {
+		if err := a.YTQueue.SubmitPriority(context.Background(), "https://example.com/b", download.PriorityNormal, func(ctx context.Context) error { return ctx.Err() }); err != nil {
 			t.Fatal(err)
 		}
 	}

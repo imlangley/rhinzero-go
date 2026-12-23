@@ -211,7 +211,7 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	if len(group) != 1 {
 		t.Fatalf("group feedback = %v, want exactly one message", group)
 	}
-	if !strings.Contains(group[0].Text, "coba command-nya dari DM gua") {
+	if !strings.Contains(group[0].Text, "coba perintahnya dari DM gua") {
 		t.Fatalf("group hint not truthful: %q", group[0].Text)
 	}
 	if strings.Contains(group[0].Text, "kredit") || !strings.Contains(group[0].Text, "detail personal") {

@@ -410,7 +410,7 @@ func (c *customCommands) setCmdCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: commandUsage("Jadikan stiker atau media sebagai perintah.", menuPrefix(cc.Envelope.Prefix)+"setcmd <perintah> (balas media)")}
 		}
 		if c.deps.Router == nil {
-			return &dispatch.UsageError{Message: "daftar perintahnya belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "daftar perintahnya" + NotReady}
 		}
 		if _, ok := c.deps.Router.Lookup(command); !ok {
 			return &dispatch.UsageError{Message: fmt.Sprintf("gua ga kenal perintah *%s* nih.", command)}

@@ -128,7 +128,7 @@ func TestMenuPickerFullListWithoutPagination(t *testing.T) {
 			t.Fatalf("duplicate visible menu category %q", row.Title)
 		}
 		labels[row.Title] = true
-		wantHighlight := fmt.Sprintf("✦ %d Fitur", len(categories[i].Commands))
+		wantHighlight := fmt.Sprintf("%d Fitur", len(categories[i].Commands))
 		if sec.HighlightLabel != wantHighlight {
 			t.Fatalf("section %q highlight = %q, want row-owned badge %q", sec.Title, sec.HighlightLabel, wantHighlight)
 		}
@@ -257,8 +257,8 @@ func TestMenuGameGamesMergedPresentationAndSelectors(t *testing.T) {
 			if len(sec.Rows) != 1 || sec.Rows[0].Title != "Permainan" || sec.Rows[0].ID != "!menu game" {
 				t.Fatalf("Permainan section = %+v, want one row !menu game", sec.Rows)
 			}
-			if sec.HighlightLabel != "✦ 3 Fitur" {
-				t.Fatalf("Permainan highlight = %q, want merged count ✦ 3 Fitur", sec.HighlightLabel)
+			if sec.HighlightLabel != "3 Fitur" {
+				t.Fatalf("Permainan highlight = %q, want merged count 3 Fitur", sec.HighlightLabel)
 			}
 		}
 	}

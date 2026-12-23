@@ -31,6 +31,10 @@ type NestedInvocation struct {
 	Command string
 	RawArgs string
 	Args    []string
+	// MentionedJIDs replaces the frame's mention and quote with targets the
+	// runtime already resolved, for commands that read their target from them.
+	// A confirm tap carries no mention and quotes the bot's own question.
+	MentionedJIDs []string
 }
 
 // NestedResult is the truthful child outcome for the parent terminal tool.
@@ -180,6 +184,9 @@ func nestedEnvelope(parent ingest.Envelope, inv NestedInvocation) (ingest.Envelo
 	env.Command = cmd
 	env.RawArgs = inv.RawArgs
 	env.Args = args
+	if len(inv.MentionedJIDs) > 0 {
+		env.MentionedJIDs, env.Quoted, env.QuotedParticipantAlt = inv.MentionedJIDs, nil, ""
+	}
 	prefix := parent.Prefix
 	if prefix == "" {
 		prefix = "."

@@ -34,9 +34,9 @@ func runSendBoundary(t *testing.T, w *waAdapter, send func(context.Context) erro
 	var noRetry bool
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "menu",
-		Handler: func(hctx context.Context, _ *dispatch.CommandContext) error {
+		Handler: func(hctx context.Context, cc *dispatch.CommandContext) error {
 			err := send(hctx)
-			noRetry = dispatch.NoRetryRequested(hctx)
+			noRetry = cc.NoRetry()
 			return err
 		},
 	}); err != nil {

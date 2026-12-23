@@ -14,6 +14,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -276,7 +277,7 @@ func TestLifecycleGateRespectsCallerDeadline(t *testing.T) {
 func TestShutdownQueueTimeoutKeepsResourcesOpen(t *testing.T) {
 	a, _ := e2eApp(t)
 	started, release := make(chan struct{}), make(chan struct{})
-	if err := a.YTQueue.Submit(context.Background(), "https://example.com/f", func(context.Context) error {
+	if err := a.YTQueue.SubmitPriority(context.Background(), "https://example.com/f", download.PriorityNormal, func(context.Context) error {
 		close(started)
 		<-release
 		return nil
@@ -317,7 +318,7 @@ func TestBootIdempotent(t *testing.T) {
 	if a.HTTPServer == nil || a.Store == nil || a.Janitor == nil {
 		t.Fatal("boot did not wire all subsystems")
 	}
-	if a.Dispatcher == nil || a.Router == nil || a.Router.Len() == 0 {
+	if a.Dispatcher == nil || a.Router == nil || len(a.Router.Routes()) == 0 {
 		t.Fatal("boot did not wire the command dispatcher")
 	}
 }
@@ -380,7 +381,7 @@ func e2eApp(t *testing.T) (*App, *captureReply) {
 	}
 	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
 
-	if a.Dispatcher == nil || a.Router == nil || a.Router.Len() == 0 {
+	if a.Dispatcher == nil || a.Router == nil || len(a.Router.Routes()) == 0 {
 		t.Fatal("Boot did not wire the dispatcher/router")
 	}
 	if a.YTQueue == nil || a.GalleryQueue == nil {

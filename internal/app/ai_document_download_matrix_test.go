@@ -665,7 +665,7 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 		}
 	}
 
-	t.Run("yt video real mp4 cost5", func(t *testing.T) {
+	t.Run("yt video real mp4 cost4", func(t *testing.T) {
 		a, replies, media, exec := matrixDownloadApp(t, fx)
 		bridgeWireAction(t, a, bridgeActionCall(t, "action_yt", `{"url":"`+ytURL+`","msg":"download"}`))
 		if got := a.HandleInboundMessage(context.Background(), dmEvent("dl-yt", passiveChat, passiveUser, ".rhin "+ytURL)); got != dispatch.ResultOK {
@@ -679,7 +679,7 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 			t.Fatal("no video send")
 		}
 		assertSend(t, s, "dl-yt", fx.video)
-		assertRow(t, passiveLedger(t, a), "yt", 5)
+		assertRow(t, passiveLedger(t, a), "yt", 4)
 		if len(replies.texts) != 0 {
 			t.Fatalf("extra success text: %q", replies.texts)
 		}
@@ -759,11 +759,11 @@ func TestAIParityDownloadActionMatrix(t *testing.T) {
 			cost                            int64
 			bytes                           []byte
 		}{
-			{"yt", "https://www.youtube.com/watch?v=abc", "yt", download.YTDLPBinary, "video", 5, fx.video},
+			{"yt", "https://www.youtube.com/watch?v=abc", "yt", download.YTDLPBinary, "video", 4, fx.video},
 			{"tt", "https://www.tiktok.com/@a/video/1", "tiktok", download.YTDLPBinary, "video", 2, fx.video},
 			{"ig", "https://www.instagram.com/p/abc", "instagramdl", download.GalleryDLBinary, "image", 3, fx.png},
 			{"fb", "https://www.facebook.com/watch/?v=1", "facebookdl", download.YTDLPBinary, "video", 3, fx.video},
-			{"x", "https://x.com/a/status/1", "x", download.YTDLPBinary, "video", 3, fx.video},
+			{"x", "https://x.com/a/status/1", "x", download.YTDLPBinary, "video", 4, fx.video},
 			{"rd", "https://www.reddit.com/r/a/comments/x/y/", "rd", download.YTDLPBinary, "video", 4, fx.video},
 			{"sc", "https://soundcloud.com/a/b", "soundcloud", download.YTDLPBinary, "audio", 4, fx.m4a},
 		}

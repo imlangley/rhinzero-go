@@ -497,3 +497,30 @@ func TestBuildYTDLPArgsJSRuntime(t *testing.T) {
 		}
 	}
 }
+
+// Submit validates the URL (SSRF: only public http/https targets are allowed,
+// v1 getPublicHttpUrl) and enqueues fn at PriorityNormal. When the pending list
+// is at maxQueue, ErrQueueFull is returned immediately.
+//
+// fn runs with a context derived from ctx (its values are retained and its
+// cancellation propagates) plus queue-shutdown cancellation. A ctx that is
+// already canceled is rejected up front so no work is ever started for it.
+func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Context) error) error {
+	return q.SubmitPriority(ctx, rawURL, PriorityNormal, fn)
+}
+
+// Close shuts the queue down: further submits are rejected, queued and
+// in-flight job contexts are canceled, workers exit, and Close joins them
+// before returning. Idempotent and safe to call concurrently.
+//
+// Callers must not call Close from inside a job (it waits on that job).
+func (q *Queue) Close() { _ = q.CloseContext(context.Background()) }
+
+// Run returns only the first file of one gallery-dl download.
+func (GalleryDLRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir string, opts GalleryDLOptions) (string, error) {
+	paths, err := (GalleryDLRunner{}).RunAll(ctx, exec, input, tempDir, opts)
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}

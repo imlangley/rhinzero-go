@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/observability"
 )
 
 func listSegments(t *testing.T, dir string) []string {
@@ -47,7 +49,7 @@ func TestAppendReadChronological(t *testing.T) {
 	}
 	ctx := context.Background()
 	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	chat, user, bot := HashID("chat1"), HashID("user1"), HashID("bot")
+	chat, user, bot := observability.HashSender("chat1"), observability.HashSender("user1"), observability.HashSender("bot")
 	if err := rec.Append(ctx, Event{Time: base, Type: "inbound", Chat: chat, Sender: user, RequestID: "m1", Command: ".ss", Content: &Content{Text: "hello"}}); err != nil {
 		t.Fatal(err)
 	}

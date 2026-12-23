@@ -5,10 +5,12 @@ package composer
 // rather than a tool list, so it must not name actions and must stay small.
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/actions"
 )
 
 // Synthetic planning cases (guidance only; no provider call and no measured
@@ -230,5 +232,25 @@ func TestImageQueryPlannerPinstickerIsOneCall(t *testing.T) {
 	// The separate-consumer rule must survive for non-pinsticker chains.
 	if !strings.Contains(block, "buatin stiker meme X") || !strings.Contains(block, "once per returned") {
 		t.Errorf("planner dropped the separate-consumer rule:\n%s", block)
+	}
+}
+
+// A tool field without its own description must be explained once in the shared
+// block, else the model sees a bare name.
+func TestSharedToolFieldsAreExplained(t *testing.T) {
+	for _, d := range actions.All() {
+		var schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(d.Parameters, &schema); err != nil {
+			t.Fatalf("%s schema: %v", d.Source, err)
+		}
+		for name, field := range schema.Properties {
+			if field.Description == "" && !strings.Contains(toolPlanPolicy, "\n- "+name+": ") {
+				t.Errorf("%s.%s has no description anywhere", d.Source, name)
+			}
+		}
 	}
 }

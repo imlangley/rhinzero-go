@@ -10,6 +10,10 @@
     "public": true,
     "offline": null,
     "gcurl": [],
+    "call": { "block": false, "reject": false },
+    "reactsw": { "on": false, "emojis": [] },
+    "batch_style": "carousel",
+    "private_auto_ai_guard": null,
     "ai_interactive": {
       "group": true,
       "private": true,

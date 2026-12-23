@@ -95,7 +95,7 @@ func TestRhinAPILyricsManualAliasesResolveAndCost(t *testing.T) {
 		if !ok || route.Name() != "lyrics" {
 			t.Errorf("alias %q lookup = (%v, %v), want lyrics route", alias, route, ok)
 		}
-		spec := credits.CommandCost(alias)
+		spec := credits.CommandCost(route.Name())
 		if spec.Cost != 1 || spec.Category != "utility" {
 			t.Errorf("CommandCost(%q) = %+v, want cost 1 utility", alias, spec)
 		}

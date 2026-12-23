@@ -78,18 +78,6 @@ func (e *SizeError) Hint() string {
 	return "file ini kegedean buat gua proses. coba kompres atau kirim versi yang lebih kecil ya."
 }
 
-func LimitLabel(n int64) string {
-	for _, unit := range []struct {
-		size int64
-		name string
-	}{{1_000_000_000, "GB"}, {1_000_000, "MB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
-		if n > 0 && n%unit.size == 0 {
-			return fmt.Sprintf("%d %s / %d byte", n/unit.size, unit.name, n)
-		}
-	}
-	return fmt.Sprintf("%d byte", n)
-}
-
 // Share one slot with the downloader, including nested AI commands.
 var downloadRAM = make(chan struct{}, 1)
 

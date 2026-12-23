@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/diagnostics"
+
+	"github.com/imlangley/rhinzero-go/internal/observability"
 )
 
 func TestRunRequiresDir(t *testing.T) {
@@ -59,8 +61,8 @@ func TestRunPrintsEventsAndCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	chat := diagnostics.HashID("c")
-	if err := rec.Append(ctx, diagnostics.Event{Time: time.Now().UTC(), Type: "inbound", Chat: chat, Sender: diagnostics.HashID("u"), RequestID: "m1", Content: &diagnostics.Content{Text: "hi"}}); err != nil {
+	chat := observability.HashSender("c")
+	if err := rec.Append(ctx, diagnostics.Event{Time: time.Now().UTC(), Type: "inbound", Chat: chat, Sender: observability.HashSender("u"), RequestID: "m1", Content: &diagnostics.Content{Text: "hi"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.Append(ctx, diagnostics.Event{Time: time.Now().UTC(), Type: "outbound", Chat: chat, RequestID: "m1", MessageID: "s1", Outcome: "sent"}); err != nil {

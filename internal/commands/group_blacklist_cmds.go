@@ -37,7 +37,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 			return &dispatch.UsageError{Message: usage}
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan grup belum siap."}
+			return &dispatch.UsageError{Message: "pengaturan grup" + NotReady}
 		}
 		if d.GroupLister == nil {
 			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
@@ -45,7 +45,7 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 		// Adding needs the owner verifier to exclude configured owners; with it
 		// unavailable we fail closed (never silently add an owner).
 		if !remove && isOwnerJID == nil {
-			return &dispatch.UsageError{Message: "verifikasi owner belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "verifikasi owner" + NotReady}
 		}
 		// Trust comes from live group metadata. The route guard lets an owner
 		// bypass BotAdminRequired, but a delete cannot happen without bot admin,

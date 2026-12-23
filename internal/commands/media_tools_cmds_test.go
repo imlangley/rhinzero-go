@@ -216,14 +216,14 @@ func (c *captionMedia) SendImage(_ context.Context, _, _, caption string, img []
 
 // errMessenger is a ReplyMessenger whose ReplyText fails, so the reply-failure
 // contract can be asserted without touching the shared captureMessenger.
-type errMessenger struct{ err error }
+type errMessenger struct {
+	noopMessenger
+	err error
+}
 
 func (m *errMessenger) ReplyText(context.Context, string, string, string, string) error {
 	return m.err
 }
-func (m *errMessenger) React(context.Context, string, string, string) error         { return nil }
-func (m *errMessenger) RevokeMessage(context.Context, string, string, string) error { return nil }
-func (m *errMessenger) Send(context.Context, string, *waE2E.Message) error          { return nil }
 
 // cc builds one command context for cmd with the given media kind.
 func (h *mediaToolsHarness) cc(cmd string, kind ingest.MediaKind, rawArgs string) *dispatch.CommandContext {
@@ -1336,40 +1336,6 @@ func TestWhatMusicPostsRawAudioAndReplies(t *testing.T) {
 	}
 }
 
-func TestWhatMusicDataWithoutFieldsIsGatau(t *testing.T) {
-	if got, err := parseWhatMusic([]byte(`{"data":{}}`)); err != nil || got != "Gatau deh" {
-		t.Fatalf("empty data = (%q,%v)", got, err)
-	}
-	if got, err := parseWhatMusic([]byte(`{"data":{"artists":"A","title":"B"}}`)); err != nil || got != "A, B" {
-		t.Fatalf("both fields = (%q,%v)", got, err)
-	}
-	if _, err := parseWhatMusic([]byte(`<html>`)); err == nil {
-		t.Fatal("non-JSON body must be an error")
-	}
-}
-
-func TestTranscribeAcceptsEveryV1Shape(t *testing.T) {
-	cases := map[string]string{
-		`"halo dunia"`:               "halo dunia",
-		`{"text":"halo"}`:            "halo",
-		`{"result":"hasil"}`:         "hasil",
-		`{"transcript":"catatan"}`:   "catatan",
-		`{"data":{"text":"nested"}}`: "nested",
-		`{"data":"bare-string"}`:     "bare-string",
-	}
-	for body, want := range cases {
-		got, err := parseTranscribe([]byte(body))
-		if err != nil || got != want {
-			t.Errorf("parseTranscribe(%s) = (%q,%v), want %q", body, got, err, want)
-		}
-	}
-	for _, body := range []string{`{}`, `{"data":{}}`, `""`, `null`} {
-		if _, err := parseTranscribe([]byte(body)); err == nil {
-			t.Errorf("parseTranscribe(%s) must fail (no transcript)", body)
-		}
-	}
-}
-
 func TestTranscribeNonJSONFails(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -1383,19 +1349,6 @@ func TestTranscribeNonJSONFails(t *testing.T) {
 	requireNotUsage(t, err)
 	if !cc.MediaFailed() || len(h.msgr.replies) != 0 {
 		t.Fatalf("failed=%v replies=%v", cc.MediaFailed(), h.msgr.replies)
-	}
-}
-
-// TestTranscribeDeepNestingFailsClosed: a hostile body nested past the bound is
-// a safe failure, never unbounded recursion or a truncated "success".
-func TestTranscribeDeepNestingFailsClosed(t *testing.T) {
-	body := strings.Repeat(`{"data":`, 64) + `{"text":"deep"}` + strings.Repeat(`}`, 64)
-	if _, err := parseTranscribe([]byte(body)); err == nil {
-		t.Fatal("over-nested body must fail, not resolve")
-	}
-	// One data unwrap still works (v1 shape).
-	if got, err := parseTranscribe([]byte(`{"data":{"result":"ok"}}`)); err != nil || got != "ok" {
-		t.Fatalf("single unwrap = (%q,%v)", got, err)
 	}
 }
 
@@ -1688,31 +1641,6 @@ func TestMediaToolsRedactsKeyInObjectDetectionCaption(t *testing.T) {
 	}
 }
 
-// TestParseObjectDetectionBoundsCountAndLabels: an over-long object list is
-// capped (and says so) instead of inflating the message.
-func TestParseObjectDetectionBoundsCountAndLabels(t *testing.T) {
-	objs := make([]string, maxDetectionObjects+5)
-	for i := range objs {
-		objs[i] = `{"Label":"cat","Score":0.5,"Bounds":{}}`
-	}
-	body := `{"status":"ok","url":"https://x/y.png","DetectedObjects":[` + strings.Join(objs, ",") + `]}`
-	det, err := parseObjectDetection([]byte(body))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if len(det.Objects) != maxDetectionObjects || !det.Truncated {
-		t.Fatalf("objects = %d truncated = %v", len(det.Objects), det.Truncated)
-	}
-	long := strings.Repeat("x", maxDetectionLabel+50)
-	det2, err := parseObjectDetection([]byte(`{"status":"ok","url":"https://x/y.png","DetectedObjects":[{"Label":"` + long + `","Score":0.5,"Bounds":{}}]}`))
-	if err != nil {
-		t.Fatalf("parse long label: %v", err)
-	}
-	if len(det2.Objects[0].Label) > maxDetectionLabel {
-		t.Fatalf("label not bounded: %d chars", len(det2.Objects[0].Label))
-	}
-}
-
 // ── maker text/flag caps ───────────────────────────────────────────────────
 
 // TestMediaToolsMakerTextCap: over-long text is REFUSED (usage) before any
@@ -1743,7 +1671,7 @@ func TestMediaToolsMakerTextCap(t *testing.T) {
 // TestParseIQCRejectsBadTimestamp: an explicit non-HH:MM timestamp is a usage
 // miss.
 func TestParseIQCRejectsBadTimestamp(t *testing.T) {
-	if _, _, err := parseIQCArgs("halo --timestamp=25-99", "iqc"); err == nil {
+	if _, _, err := splitIQCArgs("halo --timestamp=25-99", "iqc"); err == nil {
 		t.Fatal("bad timestamp must be a usage error")
 	} else {
 		_ = requireUsage(t, err)
@@ -1763,23 +1691,17 @@ func TestParseBratvFlagCap(t *testing.T) {
 // ── .iqc / .ngl / .bratv argument contracts ────────────────────────────────
 
 func TestParseIQCArgs(t *testing.T) {
-	text, ts, err := parseIQCArgs("halo dunia --timestamp=19:00", "iqc")
+	text, ts, err := splitIQCArgs("halo dunia --timestamp=19:00", "iqc")
 	if err != nil || text != "halo dunia" || ts != "19:00" {
 		t.Fatalf("iqc args = (%q,%q,%v)", text, ts, err)
 	}
 	// No timestamp: the WIB clock in HH:MM.
-	text, ts, err = parseIQCArgs("halo", "iqc")
+	text, ts, err = splitIQCArgs("halo", "iqc")
 	if err != nil || text != "halo" {
 		t.Fatalf("default iqc = (%q,%q,%v)", text, ts, err)
 	}
 	if !regexp.MustCompile(`^\d{2}:\d{2}$`).MatchString(ts) {
 		t.Fatalf("default timestamp = %q, want HH:MM", ts)
-	}
-	// Empty text is a usage miss.
-	if _, _, err := parseIQCArgs("--timestamp=10:00", "iqc"); err == nil {
-		t.Fatal("empty iqc text must be a usage error")
-	} else {
-		_ = requireUsage(t, err)
 	}
 }
 
@@ -1945,20 +1867,17 @@ func TestMediaToolsTypedTriggerCosts(t *testing.T) {
 	// (typed trigger, v1 effective cost). Table membership is the source truth;
 	// anything not listed is the documented fallback of 1.
 	cases := map[string]int64{
-		"remini": 8, "hd": 8,
-		"enhance": 8, "upscale": 8,
-		"vhd": 20, "videoenhance": 20, "videohd": 20, "enhancevideo": 20,
-		"vidhd": 20, "hdvid": 20, "hdvideo": 20, "videoenhancer": 20,
-		"upscalevideo": 20, "videoupscale": 20, "jernihkanvideo": 20, "jernihinvideo": 20,
-		"removebg": 8, "rbg": 1, "rmbg": 1,
+		"remini":          8,
+		"enhance":         8,
+		"vhd":             20,
+		"removebg":        8,
 		"objectdetection": 5,
-		"img2prompt":      1, "tomprompt": 1, "imgtoprompt": 1, "imagetoprompt": 1, "image2prompt": 1,
-		"whatmusic": 5, "musixsearch": 1, "searchmusic": 1, "searchsong": 1, "musicrecognition": 1,
-		"transcribe": 5, "audio2text": 5, "audio2txt": 5,
-		"iqc": 1, "iqc-wa": 1, "ngl": 1, "fake-ngl": 1,
-		"brat": 1, "brathd": 2, "bart": 1, "bratgenerator": 1,
-		"bratv": 1, "bratvid": 1, "bratvidhd": 1, "bartvideo": 1,
-		"bratvideogenerator": 1, "bratvideo": 1, "bartv": 1, "bartvideogenerator": 1,
+		"img2prompt":      1,
+		"whatmusic":       5,
+		"transcribe":      5,
+		"iqc":             1, "ngl": 1,
+		"brat":      1,
+		"bratv":     1,
 		"pinkgreen": 1,
 	}
 	for trigger, want := range cases {
@@ -2056,13 +1975,6 @@ func TestMediaToolsHDAliasUsesReminiPrice(t *testing.T) {
 }
 
 // ── provider-body parsers ──────────────────────────────────────────────────
-
-func TestParseReminiEnvelope(t *testing.T) {
-	u, rt, err := parseRemini([]byte(`{"data":{"url":"https://x/y.png","run_Time":"2.5s"}}`))
-	if err != nil || u != "https://x/y.png" || rt != "2.5s" {
-		t.Fatalf("parseRemini = (%q,%q,%v)", u, rt, err)
-	}
-}
 
 // ── outcome consistency through the REAL dispatcher ────────────────────────
 

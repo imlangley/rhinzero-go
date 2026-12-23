@@ -46,7 +46,7 @@ import (
 // so the dispatcher owns the single send + full refund.
 // packNotReady is the operator-facing empty-state copy when the pack store is
 // not wired. It carries no user-fixable step, so it stays a bare status.
-const packNotReady = "pack belum aktif, coba lagi nanti"
+const packNotReady = "paket stiker" + NotReady
 
 // packEmptyHint tells the user how to seed the chat's pool. The hint is a
 // function so the command prefix matches the invoking one, not a hardcoded dot.
@@ -291,7 +291,7 @@ func buildPackPicker(prefix string, packs []pack.PackInfo, body string) *waE2E.M
 	headings, leftovers := listFactHeadings("Paket", facts)
 	for i, p := range packs {
 		title, full := listRowTitleDescription(p.Name)
-		sections = append(sections, interactive.ListSection{Title: headings[i], HighlightLabel: fmt.Sprintf("✦ %d Stiker", p.Total), Rows: []interactive.ListRow{{
+		sections = append(sections, interactive.ListSection{Title: headings[i], HighlightLabel: fmt.Sprintf("%d Stiker", p.Total), Rows: []interactive.ListRow{{
 			Title: title, Description: listDescription(full, leftovers[i]),
 			RowID: fmt.Sprintf("%spack send %d", prefix, p.Number),
 		}}})

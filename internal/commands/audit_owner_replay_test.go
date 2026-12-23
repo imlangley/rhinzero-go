@@ -17,11 +17,12 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // auditMessenger records successful replies and can fail a chosen attempt.
 type auditMessenger struct {
+	noopMessenger
+
 	mu             sync.Mutex
 	remainingFails int
 	fail           func(chat, text string) error
@@ -43,12 +44,6 @@ func (m *auditMessenger) ReplyText(_ context.Context, chat, _, _, text string) e
 		}
 	}
 	m.replies = append(m.replies, sentText{ChatJID: chat, Text: text})
-	return nil
-}
-
-func (m *auditMessenger) React(context.Context, string, string, string) error { return nil }
-func (m *auditMessenger) Send(context.Context, string, *waE2E.Message) error  { return nil }
-func (m *auditMessenger) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
 

@@ -187,9 +187,6 @@ func TestNotWebPRejected(t *testing.T) {
 	if _, err := ExtractMetadata([]byte("nope")); err == nil {
 		t.Fatal("expected error on non-WebP input")
 	}
-	if ok, err := HasEXIF([]byte("nope")); err == nil || ok {
-		t.Fatalf("expected error on non-WebP input, got ok=%v err=%v", ok, err)
-	}
 }
 
 // A VP8X-less WebP must gain one with correct canvas dims + EXIF/alpha flags.

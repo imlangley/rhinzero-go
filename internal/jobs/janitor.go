@@ -6,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
-	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -22,10 +21,6 @@ const DefaultMemLogInterval = 30 * time.Minute
 // DefaultMemLogMinDeltaMB is the heap delta that forces a memory log line
 // between interval ticks (v1 MEMORY_LOG_MIN_DELTA_MB default 25).
 const DefaultMemLogMinDeltaMB = 25
-
-// DefaultMemLimitBytes is the GOMEMLIMIT default: 120 MiB = 80% of the 150 MB
-// hard budget (Blueprint §7b).
-const DefaultMemLimitBytes int64 = 120 << 20
 
 // CleanupFn is one registered periodic cleanup callback (dedupe/session caches).
 type CleanupFn func(ctx context.Context)
@@ -118,9 +113,6 @@ func (j *Janitor) Start(ctx context.Context) {
 
 	go j.loop(runCtx, done)
 }
-
-// Stop cancels the loop and waits for goroutine exit (shutdown step 2).
-func (j *Janitor) Stop() { _ = j.StopContext(context.Background()) }
 
 // StopContext cancels the loop and joins it within ctx. A timeout retains the
 // completion signal so a later stop cannot mistake a live callback for done.
@@ -271,15 +263,4 @@ func (m *memLogger) tick(ctx context.Context, log *slog.Logger, force bool) {
 	log.Info("memory_tick",
 		"heap_mib", heapMiB, "sys_mib", rssMiB,
 		"delta_mib", delta, "goroutines", runtime.NumGoroutine())
-}
-
-// ApplyMemoryLimit sets the Go soft memory limit. limitBytes <= 0 (or when the
-// GOMEMLIMIT env is unset by the caller) defaults to 120 MiB — 80% of the
-// 150 MB hard budget. Returns the limit actually applied.
-func ApplyMemoryLimit(limitBytes int64) int64 {
-	if limitBytes <= 0 {
-		limitBytes = DefaultMemLimitBytes
-	}
-	debug.SetMemoryLimit(limitBytes)
-	return limitBytes
 }

@@ -31,7 +31,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ── fake media stack ───────────────────────────────────────────────────────
@@ -41,6 +40,8 @@ import (
 // explicit audio MIME) are added only by converterMediaFake, so plainMediaFake
 // genuinely lacks them.
 type baseMediaFake struct {
+	noopMessenger
+
 	reply  []string
 	images [][]byte
 	videos [][]byte
@@ -57,9 +58,8 @@ func (f *baseMediaFake) React(_ context.Context, _, _, emoji string) error {
 	f.reacts = append(f.reacts, emoji)
 	return nil
 }
-func (f *baseMediaFake) RevokeMessage(context.Context, string, string, string) error { return nil }
-func (f *baseMediaFake) Send(context.Context, string, *waE2E.Message) error          { return nil }
-func (f *baseMediaFake) SendSticker(context.Context, string, string, []byte) error   { return nil }
+
+func (f *baseMediaFake) SendSticker(context.Context, string, string, []byte) error { return nil }
 func (f *baseMediaFake) SendImage(_ context.Context, _, _, _ string, img []byte) error {
 	f.images = append(f.images, img)
 	return nil

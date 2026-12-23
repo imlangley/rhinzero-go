@@ -1032,12 +1032,11 @@ func ctxWithEnv(t *testing.T, env ingest.Envelope) context.Context {
 
 // noopReply satisfies dispatch.ReplyMessenger for the capture dispatch; menu is
 // zero-cost and always passes, so no reply fires.
-type noopReply struct{}
+type noopReply struct {
+	noopMessenger
+}
 
 func (noopReply) ReplyText(context.Context, string, string, string, string) error { return nil }
-func (noopReply) React(context.Context, string, string, string) error             { return nil }
-func (noopReply) RevokeMessage(context.Context, string, string, string) error     { return nil }
-func (noopReply) Send(context.Context, string, *waE2E.Message) error              { return nil }
 
 // TestQuoteSeamEndToEnd drives the REAL dispatcher so the ctx quote seam
 // (dispatch.withReplyEnvelope is unexported) is proven installed and consumed:
@@ -1135,9 +1134,9 @@ func TestSendAlbumRecordsOnlyDeliveredEffect(t *testing.T) {
 			reg := dispatch.NewRegistry()
 			var noRetry bool
 			if err := reg.Register(dispatch.RouteSpec{
-				Name: "menu", Handler: func(hctx context.Context, _ *dispatch.CommandContext) error {
+				Name: "menu", Handler: func(hctx context.Context, cc *dispatch.CommandContext) error {
 					_, _ = w.SendAlbum(hctx, to, sources)
-					noRetry = dispatch.NoRetryRequested(hctx)
+					noRetry = cc.NoRetry()
 					return nil // Only acknowledged delivery is effect evidence here.
 				},
 			}); err != nil {

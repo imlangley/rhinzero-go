@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -398,11 +399,11 @@ func TestGttsMP3PayloadAcceptsFixture(t *testing.T) {
 
 func TestGttsChunkBoundaryExcludesJoiningSpace(t *testing.T) {
 	joined := gttsChunks(strings.Repeat("a", 150)+" "+strings.Repeat("b", 49), gttsMaxChars)
-	if len(joined) != 1 || utf16Length(joined[0]) != 200 {
+	if len(joined) != 1 || ai.UTF16Len(joined[0]) != 200 {
 		t.Fatalf("sum 199 joined chunks=%d lengths=%v, want 1 chunk of 200 units", len(joined), chunkLengths(joined))
 	}
 	split := gttsChunks(strings.Repeat("a", 150)+" "+strings.Repeat("b", 50), gttsMaxChars)
-	if len(split) != 2 || utf16Length(split[0]) != 150 || utf16Length(split[1]) != 50 {
+	if len(split) != 2 || ai.UTF16Len(split[0]) != 150 || ai.UTF16Len(split[1]) != 50 {
 		t.Fatalf("sum 200 chunks=%d lengths=%v, want 150/50", len(split), chunkLengths(split))
 	}
 }
@@ -417,12 +418,12 @@ func TestGttsHardSplitAstralEmoji(t *testing.T) {
 	}
 	total := 0
 	for i, c := range chunks {
-		if utf16Length(c) >= gttsMaxChars {
-			t.Fatalf("chunk %d has %d units, want <200", i, utf16Length(c))
+		if ai.UTF16Len(c) >= gttsMaxChars {
+			t.Fatalf("chunk %d has %d units, want <200", i, ai.UTF16Len(c))
 		}
 		emoji := strings.Count(c, "😀")
-		if emoji*2 != utf16Length(c) {
-			t.Fatalf("chunk %d split a surrogate pair: emoji=%d units=%d", i, emoji, utf16Length(c))
+		if emoji*2 != ai.UTF16Len(c) {
+			t.Fatalf("chunk %d split a surrogate pair: emoji=%d units=%d", i, emoji, ai.UTF16Len(c))
 		}
 		total += emoji
 	}
@@ -434,7 +435,7 @@ func TestGttsHardSplitAstralEmoji(t *testing.T) {
 func chunkLengths(chunks []string) []int {
 	out := make([]int, len(chunks))
 	for i, c := range chunks {
-		out[i] = utf16Length(c)
+		out[i] = ai.UTF16Len(c)
 	}
 	return out
 }

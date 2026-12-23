@@ -143,12 +143,6 @@ func (w *waAdapter) finishGroupCallLocked(call *groupListCall, groups []commands
 	close(call.done)
 }
 
-func (w *waAdapter) cachedGroups() ([]commands.GroupSummary, bool) {
-	w.groupListMu.Lock()
-	defer w.groupListMu.Unlock()
-	return w.cachedGroupsLocked()
-}
-
 func (w *waAdapter) cachedGroupsLocked() ([]commands.GroupSummary, bool) {
 	if w.groupListAt.IsZero() || time.Since(w.groupListAt) > groupListCacheTTL {
 		return nil, false
@@ -189,13 +183,12 @@ func groupDetailFromInfo(gi *types.GroupInfo, botJID, viewerJID string) commands
 		if p.IsAdmin || p.IsSuperAdmin {
 			rec.Admins = append(rec.Admins, p.JID.String())
 		}
-		if p.JID.String() == botJID {
-			rec.IsBotAdmin = p.IsAdmin || p.IsSuperAdmin
-		}
-		if viewerJID != "" && p.JID.String() == viewerJID {
-			rec.IsUserAdmin = p.IsAdmin || p.IsSuperAdmin
-		}
 	}
+	// A LID-addressed group lists members by LID while the bot knows itself by
+	// phone number, so every identity of each admin counts.
+	admins := adminIdentities(gi)
+	_, rec.IsBotAdmin = admins[parseJID(botJID).ToNonAD()]
+	_, rec.IsUserAdmin = admins[parseJID(viewerJID).ToNonAD()]
 	return rec
 }
 
@@ -204,7 +197,7 @@ func groupDetailFromInfo(gi *types.GroupInfo, botJID, viewerJID string) commands
 // the group IQ (no local metadata cache), so the disappearing timer (SECONDS)
 // and parsed join-approval state are live values, not stale defaults.
 func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (commands.GroupDetail, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	gi, err := w.groupInfo(ctx, parseJID(groupJID))
 	if err != nil {
 		return commands.GroupDetail{}, fmt.Errorf("wa adapter: group info: %w", err)
 	}
@@ -216,7 +209,7 @@ func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (
 // bounded). Every live consumer (.tagall/.hidetag/.blacklist/AI roster/join
 // notice) needs the sendable form, not the raw stanza JID.
 func (w *waAdapter) GroupMembers(ctx context.Context, groupJID string) ([]string, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	gi, err := w.groupInfo(ctx, parseJID(groupJID))
 	if err != nil {
 		return nil, fmt.Errorf("wa adapter: group members: %w", err)
 	}
@@ -310,7 +303,7 @@ func (w *waAdapter) fillRosterAlts(ctx context.Context, roster []commands.GroupM
 // GroupMemberNames returns one bounded roster with optional display names
 // (whatsmeow GroupParticipant.DisplayName).
 func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]commands.GroupMemberName, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	gi, err := w.groupInfo(ctx, parseJID(groupJID))
 	if err != nil {
 		return nil, fmt.Errorf("wa adapter: group member names: %w", err)
 	}
@@ -320,7 +313,7 @@ func (w *waAdapter) GroupMemberNames(ctx context.Context, groupJID string) ([]co
 // GroupSnapshot returns one group's detail plus roster from ONE GetGroupInfo
 // IQ, so the AI tools never pay two metadata round-trips for one answer.
 func (w *waAdapter) GroupSnapshot(ctx context.Context, groupJID, viewerJID string) (commands.GroupSnapshot, error) {
-	gi, err := w.client.GetGroupInfo(ctx, parseJID(groupJID))
+	gi, err := w.groupInfo(ctx, parseJID(groupJID))
 	if err != nil {
 		return commands.GroupSnapshot{}, fmt.Errorf("wa adapter: group snapshot: %w", err)
 	}

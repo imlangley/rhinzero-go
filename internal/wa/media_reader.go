@@ -87,6 +87,8 @@ func (s *Sender) prepareDocumentReader(ctx context.Context, spec MediaSpec, src 
 		}
 		upload = client.UploadReader
 	}
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout(size))
+	defer cancel()
 	bounded := &boundedSizeReader{ctx: ctx, r: src, size: size, remaining: size}
 	resp, err := upload(ctx, bounded, nil, whatsmeow.MediaDocument)
 	if err != nil {

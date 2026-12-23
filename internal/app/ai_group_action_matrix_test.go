@@ -10,7 +10,6 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -122,16 +121,13 @@ func (l *matrixGroupLister) SendMentions(ctx context.Context, _, _, _, text stri
 
 var errMatrixReply = errors.New("ambiguous send")
 
-type matrixFailReply struct{}
+type matrixFailReply struct {
+	noopMessenger
+}
 
 func (matrixFailReply) ReplyText(context.Context, string, string, string, string) error {
 	return errMatrixReply
 }
-func (matrixFailReply) React(context.Context, string, string, string) error { return nil }
-func (matrixFailReply) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (matrixFailReply) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 const (
 	matrixChat   = "120363021212121299@g.us"

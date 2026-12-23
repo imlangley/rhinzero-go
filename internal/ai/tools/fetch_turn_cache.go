@@ -14,6 +14,8 @@ import (
 	"crypto/sha256"
 	"net/url"
 	"strings"
+
+	"github.com/imlangley/rhinzero-go/internal/ai"
 )
 
 const (
@@ -153,7 +155,7 @@ func (s *TurnState) putFetchPage(page fetchPage, perEntry, aggregate int) {
 	if strings.TrimSpace(content) == "" {
 		return
 	}
-	title := truncateRunes(page.Title, maxFetchTitleRunes)
+	title := ai.CutUTF16(page.Title, maxFetchTitleRunes)
 	bytes := len(content) + len(title) + len(page.URL)
 	if aggregate > 0 && s.fetchCacheBytes+bytes > aggregate {
 		return

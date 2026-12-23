@@ -275,8 +275,8 @@ func TestSearchCandidateHintsReservedUnderBudget(t *testing.T) {
 		})
 	}
 	out := formatSearchContext(results, "q")
-	if utf16Len(out) > searchContextBudget {
-		t.Fatalf("over budget: %d", utf16Len(out))
+	if ai.UTF16Len(out) > searchContextBudget {
+		t.Fatalf("over budget: %d", ai.UTF16Len(out))
 	}
 	if strings.Count(out, "Candidate pages to read (HINTS ONLY") != 1 {
 		t.Fatalf("candidate hint header missing")

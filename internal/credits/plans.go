@@ -4,6 +4,8 @@ package credits
 import (
 	"fmt"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
 // Plan is one v1 CREDIT_PLANS entry. Owner is unlimited (creditLimit ∞ in v1).
@@ -67,13 +69,10 @@ type WindowInfo struct {
 	NextResetLabel string        // "00:00 WIB" / "12:00 WIB"
 }
 
-// wibZone is fixed UTC+7 — WIB has no DST, so a fixed zone is exact.
-var wibZone = time.FixedZone("WIB", 7*60*60)
-
 // WIBWindow resolves the 12-hour WIB window covering now (UTC+7 math, v1
 // parity: window hour is 0 or 12 local).
 func WIBWindow(now time.Time) WindowInfo {
-	wib := now.In(wibZone)
+	wib := now.In(store.WIB)
 	windowHour := 0
 	if wib.Hour() >= 12 {
 		windowHour = 12
@@ -82,7 +81,7 @@ func WIBWindow(now time.Time) WindowInfo {
 	if windowHour == 12 {
 		nextHour = 0
 	}
-	start := time.Date(wib.Year(), wib.Month(), wib.Day(), windowHour, 0, 0, 0, wibZone)
+	start := time.Date(wib.Year(), wib.Month(), wib.Day(), windowHour, 0, 0, 0, store.WIB)
 	resetAt := start.Add(12 * time.Hour)
 	return WindowInfo{
 		Key:            fmt.Sprintf("%04d-%02d-%02d:%02d", wib.Year(), int(wib.Month()), wib.Day(), windowHour),

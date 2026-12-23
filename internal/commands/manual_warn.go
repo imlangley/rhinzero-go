@@ -34,7 +34,7 @@ type warnGroupState struct {
 // different group is refused, never trusted.
 func (d *Deps) warnGroupState(ctx context.Context, chatJID string) (warnGroupState, error) {
 	if d == nil || d.GroupLister == nil {
-		return warnGroupState{}, &dispatch.UsageError{Message: "metadata grup belum siap, bentar ya."}
+		return warnGroupState{}, &dispatch.UsageError{Message: "metadata grup" + NotReady}
 	}
 	if snap, ok := d.GroupLister.(GroupSnapshotter); ok {
 		s, err := snap.GroupSnapshot(ctx, chatJID, "")
@@ -105,7 +105,7 @@ func warnSameMember(a, b GroupMemberName) bool {
 // warnTargetHint is the command-specific target hint; unwarn/reset never tell
 // the admin to add another .warn.
 func warnTargetHint(prefix, example string) string {
-	return "reply pesan orangnya atau tag satu member dulu ya. contoh: " + uiCommand(menuPrefix(prefix)+example)
+	return "balas pesan orangnya atau tag satu member dulu ya. contoh: " + uiCommand(menuPrefix(prefix)+example)
 }
 
 // warnQuoteTarget resolves the replied participant, failing closed when the
@@ -116,7 +116,7 @@ func warnQuoteTarget(env ingest.Envelope, st warnGroupState) (GroupMemberName, b
 	}
 	m, ok := warnMatchMember(st.members, env.QuotedParticipantAlt, env.Quoted.Participant)
 	if !ok {
-		return GroupMemberName{}, false, &dispatch.UsageError{Message: "target yang lu reply bukan member grup ini sekarang."}
+		return GroupMemberName{}, false, &dispatch.UsageError{Message: "target yang lu balas bukan member grup ini sekarang."}
 	}
 	return m, true, nil
 }
@@ -159,7 +159,7 @@ func warnResolveTarget(env ingest.Envelope, st warnGroupState, hint string) (Gro
 	switch {
 	case hasQuote && hasMention:
 		if !warnSameMember(quote, mention) {
-			return GroupMemberName{}, &dispatch.UsageError{Message: "target di reply sama yang di-tag beda. satu aja ya."}
+			return GroupMemberName{}, &dispatch.UsageError{Message: "target yang dibalas sama yang di-tag beda. satu aja ya."}
 		}
 		return quote, nil
 	case hasQuote:
@@ -266,7 +266,7 @@ func (d *Deps) warnCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "database" + NotReady}
 		}
 		if err := warnActorGuard(cc, true); err != nil {
 			return err
@@ -371,7 +371,7 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "database" + NotReady}
 		}
 		if err := warnActorGuard(cc, false); err != nil {
 			return err
@@ -435,7 +435,7 @@ func (d *Deps) warnAdjustCmd(clear bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "database" + NotReady}
 		}
 		if err := warnActorGuard(cc, false); err != nil {
 			return err

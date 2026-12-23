@@ -104,7 +104,7 @@ func (c *Confirms) Offer(ctx context.Context, _ dispatch.ReplyMessenger, env ing
 		return err
 	}
 	if c == nil || c.deps == nil || c.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "tombol konfirmasinya belum siap nih."}
+		return &dispatch.UsageError{Message: "tombol konfirmasinya" + NotReady}
 	}
 	prompt = strings.TrimSpace(prompt)
 	confirmLabel = strings.TrimSpace(confirmLabel)

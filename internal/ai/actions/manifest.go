@@ -8,8 +8,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
 
-// buildCatalog is the finite v1 union: 7 URL rules, 22 runtime tools,
-// 39 static tools, imageedit, videoenhance and docask. It is not the offered
+// buildCatalog is the finite v1 union (7 URL rules, 22 runtime tools, 39 static
+// tools, imageedit, videoenhance and docask) plus the group/media and RhinAPI
+// actions. It is not the offered
 // per-turn set; Eligible + the parent callback decide that. Vimeo, Dailymotion
 // and Twitch URL rules were removed with their downloader support (operator
 // request 2026-12-04).
@@ -60,21 +61,21 @@ func buildCatalog() []Descriptor {
 			msgField(), argsField(true, "clean Pinterest query")),
 		action("textdoc", "textdoc", "Turn user-provided text into a PDF document.", always, argsFrom("args"),
 			msgField(), argsField(true, "source text for the document")),
-		declaredAction("getchid", "getchid", "Read a WhatsApp channel id from a channel link in the message.", urlFromArgs(),
+		action("getchid", "getchid", "Read a WhatsApp channel id from a channel link in the message.", hasURLOrRef, urlFromArgs(),
 			msgField(), argsField(true, "WhatsApp channel link from the message")),
-		declaredAction("hextorgba", "hextorgba", "Convert a HEX color to RGBA.", argsFrom("args"),
+		action("hextorgba", "hextorgba", "Convert a HEX color to RGBA.", always, argsFrom("args"),
 			msgField(), argsField(true, "HEX color")),
-		declaredAction("rgbatohex", "rgbatohex", "Convert an RGB/RGBA color to HEX.", argsFrom("args"),
+		action("rgbatohex", "rgbatohex", "Convert an RGB/RGBA color to HEX.", always, argsFrom("args"),
 			msgField(), argsField(true, "RGB/RGBA color")),
-		declaredAction("profile", "profile", "Show the sender's own usage profile.", fixedArgs(""),
+		action("profile", "profile", "Show the sender's own usage profile.", always, fixedArgs(""),
 			msgField(), argsField(false, "")),
-		declaredAction("stats", "stats", "Show bot statistics.", fixedArgs(""),
+		action("stats", "stats", "Show bot statistics.", always, fixedArgs(""),
 			msgField(), argsField(false, "")),
-		declaredAction("reactionmenu", "reactionmenu", "Show reaction shortcut menu.", fixedArgs(""),
+		action("reactionmenu", "reactionmenu", "Show reaction shortcut menu.", always, fixedArgs(""),
 			msgField(), argsField(false, "")),
-		declaredAction("infogc", "infogc", "Show info for the current group.", fixedArgs(""),
+		action("infogc", "infogc", "Show info for the current group.", inGroup, fixedArgs(""),
 			msgField(), argsField(false, "")),
-		declaredAction("afk", "afk", "Mark the sender AFK with an optional reason.", argsFrom("args"),
+		action("afk", "afk", "Mark the sender AFK with an optional reason.", inGroup, argsFrom("args"),
 			msgField(), argsField(false, "optional AFK reason")),
 
 		// ── imageedit / videoenhance / docask (3) ─────────────────────────
@@ -202,6 +203,7 @@ func buildCatalog() []Descriptor {
 		action("resetlink", "group", "Reset the group invite link; admin/owner and bot admin only.", groupManager, fixedArgs("resetlink"),
 			msgField()),
 	}
+	list = append(list, groupMediaActions()...)
 	list = append(list, rhinapiActions()...)
 	applyActionRefs(list)
 	for i := range list {
@@ -246,12 +248,6 @@ func platformListFields() []Field {
 
 func action(source, command, desc string, eligible func(ai.ToolContext) bool, m mapFn, fields ...Field) Descriptor {
 	return Descriptor{Source: source, Command: command, Description: desc, Eligible: eligible, fields: fields, mapArgs: m}
-}
-
-// declaredAction keeps a v1 declaration in the inventory but never offers it:
-// these runtime rows were not part of buildAiAgentCommands' effective union.
-func declaredAction(source, command, desc string, m mapFn, fields ...Field) Descriptor {
-	return Descriptor{Source: source, Command: command, Description: desc, Eligible: never, NotOffered: true, fields: fields, mapArgs: m}
 }
 
 func actionWithCommand(source, desc string, eligible func(ai.ToolContext) bool, commandFor func(map[string]any) string, m mapFn, fields ...Field) Descriptor {
@@ -311,7 +307,10 @@ func schemaField(f Field) map[string]any {
 	case Object:
 		typ = "object"
 	}
-	out := map[string]any{"type": typ, "description": f.Description}
+	out := map[string]any{"type": typ}
+	if f.Description != "" {
+		out["description"] = f.Description
+	}
 	if len(f.Enum) > 0 {
 		out["enum"] = f.Enum
 	}
@@ -414,6 +413,16 @@ var actionRefSpecs = map[string]actionRefSpec{
 	"docinfo":         {consumes: []string{"document"}, produces: []string{"text"}},
 	"pdftext":         {consumes: []string{"document"}, produces: []string{"text"}},
 	"docask":          {consumes: []string{"document"}, produces: []string{"text"}},
+	"enhance":         {consumes: []string{"image"}, produces: []string{"image"}},
+	"triggered":       {consumes: []string{"image"}, produces: []string{"sticker"}},
+	"swm":             {consumes: []string{"image", "sticker", "video"}, produces: []string{"sticker"}},
+	"brat":            {consumes: []string{"text"}, produces: []string{"sticker"}, payload: "text"},
+	"bratv":           {consumes: []string{"text"}, produces: []string{"sticker"}, payload: "text"},
+	"gtts":            {consumes: []string{"text"}, produces: []string{"audio"}, payload: "text"},
+	"elevenlabs":      {consumes: []string{"text"}, produces: []string{"audio"}, payload: "text"},
+	"mediafire":       {consumes: []string{"url"}, produces: []string{"document"}, payload: "url"},
+	"spotify":         {consumes: []string{"url"}, produces: []string{"audio"}, payload: "url"},
+	"gitclone":        {consumes: []string{"url"}, produces: []string{"document"}, payload: "url"},
 	// Image/video search galleries: each delivered item is captured at its own
 	// outbound ACK as a distinct media artifact, so a compatible consumer can
 	// take one actual item (never the shared query page).
@@ -442,7 +451,8 @@ type actionRefSpec struct {
 // optional at the schema level
 // so the model can offer EITHER a payload OR a trusted ref; Build still enforces
 // that at least one is present. It runs before schema rendering so the offered
-// schema advertises the fields.
+// schema advertises the fields. Their meaning is told once, in the planning
+// prompt's [SHARED TOOL FIELDS], instead of in every tool schema.
 func applyActionRefs(list []Descriptor) {
 	for i := range list {
 		d := &list[i]
@@ -452,10 +462,7 @@ func applyActionRefs(list []Descriptor) {
 			d.Produces = spec.produces
 			d.refPayload = spec.payload
 			if len(spec.consumes) > 0 {
-				d.fields = append(d.fields, Field{
-					Name: "ref", Kind: String, Required: false, MaxLen: 64,
-					Description: `trusted reference: "item:N" for an earlier displayed item, "quote", "prev", or "artifact:<id>" exposed by an earlier stage of THIS turn. A ref replaces the media/URL/text input, so a search result can feed a sticker/meme/edit without re-sending it.`,
-				})
+				d.fields = append(d.fields, Field{Name: "ref", Kind: String, MaxLen: 64})
 			}
 			if spec.payload != "" {
 				d.fields = relaxRequired(d.fields, spec.payload)
@@ -464,20 +471,13 @@ func applyActionRefs(list []Descriptor) {
 		// Only a producer has a result to prepare for a later tool; a mutation,
 		// output or non-producer action has nothing to stage.
 		if len(spec.produces) > 0 {
-			d.fields = append(d.fields, Field{
-				Name: "stage_only", Kind: Bool, Required: false,
-				Description: "true prepares this result internally for a later tool without sending it; use for intermediate inputs only; omit/false delivers requested output",
-			})
+			d.fields = append(d.fields, Field{Name: "stage_only", Kind: Bool})
 		}
 		// Only actions that can hand a result to a later stage advertise the
-		// opt-in: adding the field to every terminal action would repeat its
-		// description across the whole tool schema for no usable follow-up.
+		// opt-in: a terminal action has no usable follow-up.
 		if len(spec.produces) > 0 || len(spec.consumes) > 0 {
 			d.offersContinue = true
-			d.fields = append(d.fields, Field{
-				Name: "continue", Kind: Bool, Required: false,
-				Description: "true opens one more round after this successful action (for example to use its result); false ends the turn after it; omit it and an action that produced image/video opens one automatic handoff round so you can use the exposed artifact handle.",
-			})
+			d.fields = append(d.fields, Field{Name: "continue", Kind: Bool})
 		}
 	}
 }

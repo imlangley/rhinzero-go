@@ -35,6 +35,8 @@ func (s *pickerTestSender) SendInteractive(ctx context.Context, chat string, msg
 }
 
 type pickerTestMessenger struct {
+	noopMessenger
+
 	replies []string
 	native  []*waE2E.Message
 }
@@ -44,12 +46,6 @@ func (m *pickerTestMessenger) ReplyText(ctx context.Context, _, _, _, text strin
 		return err
 	}
 	m.replies = append(m.replies, text)
-	return nil
-}
-
-func (m *pickerTestMessenger) React(context.Context, string, string, string) error { return nil }
-
-func (m *pickerTestMessenger) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
 

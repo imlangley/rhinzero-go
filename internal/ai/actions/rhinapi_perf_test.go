@@ -123,15 +123,14 @@ func BenchmarkRhinAPIPerfActionBuild(b *testing.B) {
 	}
 }
 
-// BenchmarkRhinAPIPerfManifestWrappers individually exercises all 117 offered
-// manifest wrappers (64 legacy + 53 RhinAPI) through their real Build and
-// ToolSpec name wrapper. Native memory_save and 8 inventory-only declarations
-// are intentionally excluded by the offered list.
+// BenchmarkRhinAPIPerfManifestWrappers individually exercises all 145 offered
+// manifest wrappers (92 bot + 53 RhinAPI) through their real Build and ToolSpec
+// name wrapper. Native memory_save is excluded by the offered list.
 func BenchmarkRhinAPIPerfManifestWrappers(b *testing.B) {
 	offered := localBenchOfferedDescriptors()
 	fixtures := localBenchActionFixtures()
-	if len(offered) != 117 || len(fixtures) != 117 {
-		b.Fatalf("offered=%d fixtures=%d, want 117/117", len(offered), len(fixtures))
+	if len(offered) != 145 || len(fixtures) != 145 {
+		b.Fatalf("offered=%d fixtures=%d, want 145/145", len(offered), len(fixtures))
 	}
 	for _, d := range offered {
 		d := d

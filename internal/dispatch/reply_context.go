@@ -77,12 +77,6 @@ func MarkNoRetry(ctx context.Context) {
 	}
 }
 
-// NoRetryRequested reports whether MarkNoRetry was recorded for this frame.
-func NoRetryRequested(ctx context.Context) bool {
-	cc, ok := ctx.Value(commandContextKey{}).(*CommandContext)
-	return ok && cc.NoRetry()
-}
-
 // SuppressFailureFeedback hides the dispatcher's generic failure/refund bubble
 // for a nested child whose outcome the trusted caller reports itself. The
 // financial result and error stay truthful; only the duplicate bubble is cut.

@@ -25,10 +25,10 @@ func TestSchedulerControlSaturationServesBusyWithoutBlocking(t *testing.T) {
 	}()
 
 	started := make(chan struct{})
-	s.submitControl(func(context.Context) { close(started); <-release })
+	s.enqueue(s.control, func(context.Context) { close(started); <-release })
 	<-started
 	for i := 0; i < schedControlCap; i++ {
-		s.submitControl(func(context.Context) {})
+		s.enqueue(s.control, func(context.Context) {})
 	}
 
 	busyRan := make(chan struct{})

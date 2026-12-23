@@ -81,10 +81,10 @@ func TestSearchLyricsUTF16Budget(t *testing.T) {
 		return strings.Repeat("漢", 9000), nil
 	}})
 	res, _ := c.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{Name: "search_lyrics", Arguments: json.RawMessage(`{"title":"x"}`)})
-	if res.IsError || utf16Len(res.Content) > lyricsOutputMax {
-		t.Fatalf("lyrics CJK budget = %d units (err=%v)", utf16Len(res.Content), res.IsError)
+	if res.IsError || ai.UTF16Len(res.Content) > lyricsOutputMax {
+		t.Fatalf("lyrics CJK budget = %d units (err=%v)", ai.UTF16Len(res.Content), res.IsError)
 	}
-	if utf16Len(res.Content) < lyricsOutputMax-10 {
-		t.Fatalf("lyrics CJK cut by bytes: %d units", utf16Len(res.Content))
+	if ai.UTF16Len(res.Content) < lyricsOutputMax-10 {
+		t.Fatalf("lyrics CJK cut by bytes: %d units", ai.UTF16Len(res.Content))
 	}
 }

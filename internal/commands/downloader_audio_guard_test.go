@@ -39,7 +39,7 @@ func TestRunDownloadUnknownHostIsNoWork(t *testing.T) {
 	media := &fakeMedia{}
 	d := newDownloadDeps(t, media)
 	q := download.NewQueue("unsupported", 1, 1)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 	cc, _ := extraCommandContext("ytmp4", "", "https://example.com/media")
 	err := d.runDownload(context.Background(), cc, q, planVideo, "usage")
 	var usage *dispatch.UsageError

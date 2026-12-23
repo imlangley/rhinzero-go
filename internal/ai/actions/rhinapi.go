@@ -6,16 +6,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 )
 
-// rhinapiExpectedCommands is the finite route inventory exposed to the model.
-// Aliases share their canonical command and are intentionally not duplicated.
-var rhinapiExpectedCommands = map[string]string{
-	"rhinapi_stalk": "stalk", "rhinapi_cari": "cari", "rhinapi_carivideo": "carivideo", "rhinapi_kbbi": "kbbi", "rhinapi_carigambar": "carigambar",
-	"rhinapi_catalog_anime": "anime", "rhinapi_catalog_komik": "komik", "rhinapi_catalog_film": "film", "rhinapi_catalog_drama": "drama",
-	"rhinapi_mlbbapi": "mlbb", "rhinapi_gameapi": "kataloggame", "rhinapi_kuis": "kuis", "rhinapi_jawab": "jawab", "rhinapi_batalkuis": "batalkuis",
-	"rhinapi_info_cuaca": "cuaca", "rhinapi_info_gempa": "gempa", "rhinapi_info_libur": "libur", "rhinapi_info_krl": "krl", "rhinapi_info_tv": "tv", "rhinapi_info_berita": "berita", "rhinapi_info_shalat": "shalat", "rhinapi_info_quran": "quran", "rhinapi_info_hadis": "hadis", "rhinapi_info_kitab": "kitab", "rhinapi_info_islami": "islami", "rhinapi_info_lokasi": "lokasi", "rhinapi_info_bola": "bola", "rhinapi_info_kripto": "kripto", "rhinapi_info_primbon": "primbon", "rhinapi_info_radio": "radio", "rhinapi_info_random": "random", "rhinapi_info_whois": "whois", "rhinapi_info_aksara": "aksara", "rhinapi_info_qr": "qr",
-	"rhinapi_media_ocr": "ocr", "rhinapi_media_describe": "deskripsikan", "rhinapi_media_translate": "terjemahkan", "rhinapi_media_detect_text": "deteksi", "rhinapi_media_colorize": "colorize", "rhinapi_media_unblur": "unblur", "rhinapi_media_clay": "clay", "rhinapi_media_zombie": "zombie", "rhinapi_media_baby": "baby", "rhinapi_media_editfilter": "editfilter", "rhinapi_media_compress_video": "kompresvideo", "rhinapi_media_subtitle_youtube": "subtitleyt", "rhinapi_media_canvas": "canvas", "rhinapi_media_igqc": "igqc", "rhinapi_media_ttqc": "ttqc", "rhinapi_media_textpro": "textpro", "rhinapi_media_photooxy": "photooxy", "rhinapi_media_ephoto360": "ephoto360", "rhinapi_threads": "threadsdl",
-}
-
 func rhinapiActions() []Descriptor {
 	const qmax = 200
 	query := queryArgs()

@@ -22,7 +22,6 @@ import (
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -315,25 +314,18 @@ func TestStickerFollowUpRealPoolGroupHit(t *testing.T) {
 }
 
 // TestStickerRuntimeImportedLegacyPool covers the real opt-in legacy path with
-// a synthetic staging copy imported into the boot cache: enabled entries are
+// a synthetic shared collection in the boot cache: enabled entries are
 // served from a chat with no private capture, disabled entries stay preserved
 // but are never candidates, and the reply uses the imported bytes.
 func TestStickerRuntimeImportedLegacyPool(t *testing.T) {
 	a, sender, _ := stickerApp(t)
 	a.followUp.store = nil
 	enabledA, enabledB, disabled := runtimeWebP(t, 21), runtimeWebP(t, 22), runtimeWebP(t, 23)
-	src := writeLegacyStaging(t, []legacyStagingItem{
-		{webp: enabledA, active: true},
-		{webp: enabledB, active: true},
-		{webp: disabled, active: true, disabled: true},
+	writeLegacyCollection(t, filepath.Join(a.Env.AuthDir, "sticker-pack"), []legacyStagingItem{
+		{webp: enabledA},
+		{webp: enabledB},
+		{webp: disabled, disabled: true},
 	})
-	target := filepath.Join(a.Env.AuthDir, "sticker-pack")
-	rep, err := pack.ImportLegacy(context.Background(), pack.LegacyImportOptions{
-		SourceDir: src, TargetDir: target, Apply: true, AllowSharedLegacy: true,
-	})
-	if err != nil || !rep.Applied || rep.Candidates != 3 || rep.Imported != 3 || rep.ImportedDisabled != 1 {
-		t.Fatalf("legacy import = %+v (err %v), want 3 imported with 1 disabled (Imported counts disabled)", rep, err)
-	}
 
 	chat := "6287777777777@s.whatsapp.net"
 	cands, err := a.packCache.FollowUpCandidates(context.Background(), chat, stickerFollowUpCandidateLimit)
@@ -369,7 +361,6 @@ func TestStickerRuntimeImportedLegacyPool(t *testing.T) {
 
 type legacyStagingItem struct {
 	webp     []byte
-	active   bool
 	disabled bool
 }
 
@@ -378,47 +369,33 @@ func sha256HexOf(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// writeLegacyStaging writes the minimal v1 staging copy ImportLegacy validates:
-// index.json + packs.json with exactly one explicit default pack + files/.
-func writeLegacyStaging(t *testing.T, items []legacyStagingItem) string {
+// writeLegacyCollection writes the shared collection the v1 import left on disk.
+func writeLegacyCollection(t *testing.T, store string, items []legacyStagingItem) {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "files"), 0o700); err != nil {
+	dir := filepath.Join(store, "_legacy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var index []map[string]any
-	var packItems []map[string]any
+	var entries []map[string]any
 	for _, item := range items {
 		hash := sha256HexOf(item.webp)
-		if err := os.WriteFile(filepath.Join(root, "files", hash+".webp"), item.webp, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, hash+".webp"), item.webp, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		index = append(index, map[string]any{
-			"hash": hash, "file": "files/" + hash + ".webp", "path": "files/" + hash + ".webp",
-			"active": item.active, "disabled": item.disabled,
-		})
-		packItems = append(packItems, map[string]any{
-			"hash": hash, "emoji": "🦏", "isAnimated": false, "active": item.active, "disabled": item.disabled,
-		})
+		entries = append(entries, map[string]any{"hash": hash, "emoji": "🦏", "disabled": item.disabled})
 	}
-	writeLegacyJSON(t, filepath.Join(root, "index.json"), map[string]any{"stickers": index})
-	writeLegacyJSON(t, filepath.Join(root, "packs.json"), map[string]any{"packs": []any{map[string]any{
-		"id": "rhinzu-default-pack", "uuid": "11111111-2222-3333-4444-555555555555",
-		"name": "legacy test", "publisher": "rinz", "isDefault": true, "items": packItems,
-	}}})
-	return root
-}
-
-func writeLegacyJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	raw, err := json.Marshal(v)
+	raw, err := json.Marshal(map[string]any{
+		"version": 1, "source_pack_uuid": "11111111-2222-3333-4444-555555555555",
+		"name": "legacy test", "publisher": "rinz", "items": entries,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestStickerFollowUpRealPoolMissKeepsTextOnly(t *testing.T) {
 	a, _ := e2eApp(t)
 	sender := &stickerReplyCapture{}

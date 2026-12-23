@@ -87,7 +87,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if a == nil || a.deps == nil || a.deps.DB == nil {
-			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
+			return &dispatch.UsageError{Message: "tempat nyimpen audionya" + NotReady}
 		}
 		args := cc.Envelope.Args
 		if len(args) < 2 || !strings.EqualFold(args[0], "audio") {
@@ -123,7 +123,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 			}
 			if !strings.HasPrefix(strings.ToLower(mime), "audio/") && !audioDataIsMP3(data) {
 				cc.MarkMediaFailed()
-				return &dispatch.UsageError{Message: "reply-nya harus audio ya, mp3/opus"}
+				return &dispatch.UsageError{Message: "yang dibalas harus audio ya, mp3/opus."}
 			}
 			mp3, err := a.convertMP3(ctx, data)
 			if err != nil {
@@ -151,7 +151,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 				cc.MarkMediaFailed()
 				return errors.New("setdata audio upload: layanan upload tidak menjamin link permanen")
 			}
-			if !isHTTPSPublicURL(res.URL) {
+			if !isHTTPSURL(res.URL) {
 				cc.MarkMediaFailed()
 				return errors.New("setdata audio upload: layanan tidak mengembalikan URL HTTPS publik")
 			}
@@ -166,14 +166,14 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 				cc.MarkMediaFailed()
 				return fmt.Errorf("setdata audio upload URL: %w", err)
 			}
-			return &dispatch.UsageError{Message: "link audionya ga valid ya, kasih link publik yang bener"}
+			return &dispatch.UsageError{Message: "tautan audionya ga valid ya, kasih tautan publik yang bener."}
 		}
 		if err := a.deps.DB.AppendAudioURL(ctx, list, audioURL); err != nil {
 			switch {
 			case errors.Is(err, store.ErrAudioListFull):
 				return &dispatch.UsageError{Message: fmt.Sprintf("daftar audio %s udah penuh nih (maks %d ya)", list, store.MaxAudioListEntries)}
 			case errors.Is(err, store.ErrAudioURLInvalid), errors.Is(err, store.ErrAudioListInvalid):
-				return &dispatch.UsageError{Message: "link audionya ga valid ya, kasih link publik yang bener"}
+				return &dispatch.UsageError{Message: "tautan audionya ga valid ya, kasih tautan publik yang bener."}
 			}
 			return fmt.Errorf("setdata audio: %w", err)
 		}
@@ -222,7 +222,7 @@ func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if a == nil || a.deps == nil || a.deps.DB == nil {
-			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
+			return &dispatch.UsageError{Message: "tempat nyimpen audionya" + NotReady}
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		list, err := audioListArgs(cc, commandUsage("Lihat audio sambutan atau perpisahan.", prefix+"getdata audio welcome", prefix+"getdata audio leave"))
@@ -246,7 +246,7 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if a == nil || a.deps == nil || a.deps.DB == nil {
-			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
+			return &dispatch.UsageError{Message: "tempat nyimpen audionya" + NotReady}
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		list, err := audioListArgs(cc, commandUsage("Hapus audio sambutan atau perpisahan.", prefix+"deldata audio welcome <nomor>", prefix+"deldata audio leave <nomor>"))
@@ -268,7 +268,7 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		}
 		target := strings.TrimSpace(strings.Join(args[2:], " "))
 		if target == "" {
-			return &dispatch.UsageError{Message: "link audionya ga valid ya"}
+			return &dispatch.UsageError{Message: "tautan audionya ga valid ya."}
 		}
 		var removed int64
 		if strings.EqualFold(target, "all") {

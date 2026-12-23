@@ -364,7 +364,7 @@ func TestWebFetchDirectFallbackPreservesCancelCause(t *testing.T) {
 	c, _ := newFetchCatalog(t, func(w http.ResponseWriter, r *http.Request) {})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.fetchDirectHTMLFallback(ctx, "https://a.example/one")
+	_, err := c.fetchDirectHTMLPage(ctx, "https://a.example/one")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("direct fallback cause = %v, want context.Canceled", err)
 	}
@@ -432,8 +432,8 @@ func TestWebFetchResultBudgetKeepsSourcesAndMarker(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("budget fetch = %+v, err %v", res, err)
 	}
-	if utf16Len(res.Content) > 2*webFetchDefaultContext {
-		t.Fatalf("result %d exceeds fetch batch budget %d", utf16Len(res.Content), 2*webFetchDefaultContext)
+	if ai.UTF16Len(res.Content) > 2*webFetchDefaultContext {
+		t.Fatalf("result %d exceeds fetch batch budget %d", ai.UTF16Len(res.Content), 2*webFetchDefaultContext)
 	}
 	for _, u := range []string{"https://a.example/1", "https://a.example/2", "https://a.example/3"} {
 		if strings.Count(res.Content, "[url="+u+"]") != 1 {
@@ -458,7 +458,7 @@ func TestWebFetchUsesDedicatedContextBudget(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("fetch = %+v, err %v", res, err)
 	}
-	if got := utf16Len(res.Content); got > budget || got <= DefaultResultBudget {
+	if got := ai.UTF16Len(res.Content); got > budget || got <= DefaultResultBudget {
 		t.Fatalf("fetch result units=%d, want >%d and <=%d", got, DefaultResultBudget, budget)
 	}
 
@@ -469,8 +469,8 @@ func TestWebFetchUsesDedicatedContextBudget(t *testing.T) {
 		},
 	}}, CatalogOptions{ResultBudget: DefaultResultBudget, WebFetchContextBudget: budget})
 	result, err := other.ExecuteCall(context.Background(), ai.ToolContext{}, NewTurnState(), ai.ToolCall{Name: "other"})
-	if err != nil || utf16Len(result.Content) > DefaultResultBudget {
-		t.Fatalf("non-fetch result units=%d err=%v, want <=%d", utf16Len(result.Content), err, DefaultResultBudget)
+	if err != nil || ai.UTF16Len(result.Content) > DefaultResultBudget {
+		t.Fatalf("non-fetch result units=%d err=%v, want <=%d", ai.UTF16Len(result.Content), err, DefaultResultBudget)
 	}
 }
 

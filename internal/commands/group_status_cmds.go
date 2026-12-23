@@ -100,7 +100,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			var ok bool
 			mediaKind, ok = statusMediaKind(kind)
 			if !ok {
-				return &dispatch.UsageError{Message: "kirim atau reply foto/video/stiker/audio buat status grup ya."}
+				return &dispatch.UsageError{Message: "kirim atau balas foto/video/stiker/audio buat status grup ya."}
 			}
 		}
 		// Refuse view-once/ephemeral BEFORE any download/publish. The SELECTED
@@ -169,7 +169,7 @@ func (d *Deps) groupStatusCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: broadcastMediaUnavail}
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "status grup belum siap, balasan belum nyala."}
+			return &dispatch.UsageError{Message: "status grup" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

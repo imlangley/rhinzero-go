@@ -204,6 +204,3 @@ func (r *Router) Categories() []CatalogEntry { return r.catalog }
 
 // Routes returns every registered route in registration order.
 func (r *Router) Routes() []CompiledRoute { return r.routes }
-
-// Len returns the number of registered canonical commands.
-func (r *Router) Len() int { return len(r.routes) }

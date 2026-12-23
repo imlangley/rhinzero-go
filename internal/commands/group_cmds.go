@@ -207,7 +207,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			return d.resultURLs(ctx, cc, "Undangan Grup", "Buka undangan untuk melihat grup.", "Buka Undangan", link)
 		default:
 			return &dispatch.UsageError{Message: uiJoin(
-				uiCard("Grup", uiItem("resetlink · buat link baru"), uiItem("open · buka grup"), uiItem("close · tutup grup"), uiItem("linkgc · lihat link")),
+				uiCard("Grup", uiItem("resetlink · buat tautan baru"), uiItem("open · buka grup"), uiItem("close · tutup grup"), uiItem("linkgc · lihat tautan")),
 				uiNote("Contoh: "+uiCommand(prefix(env)+"group linkgc")),
 			)}
 		}
@@ -240,7 +240,7 @@ func (d *Deps) setGroupProfilePhotoCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "fitur foto profil grup belum nyala, bentar ya."}
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "balasan belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "balasan" + NotReady}
 		}
 		usage := uiJoin("Ganti foto profil grup.", mediaUsage("gambar", menuPrefix(cc.Envelope.Prefix)+"setppgc"))
 		if err := ctx.Err(); err != nil {
@@ -616,7 +616,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 		case "add", "del", "delete":
 			if len(values) == 0 {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"Linknya mana?\n\n"+antilinkUsage(prefix))
+					"Tautannya mana?\n\n"+antilinkUsage(prefix))
 			}
 			items, err := boundedListValues("link", values)
 			if err != nil {
@@ -982,7 +982,7 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 			}
 			if len(added) == 0 && len(skipped) == 0 {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"command *"+strings.Join(already, ", ")+"* udah diblokir di grup ini.")
+					"perintah *"+strings.Join(already, ", ")+"* udah diblokir di grup ini.")
 			}
 			if len(added) > 0 {
 				g.BannedCmdsJSON = groups.SetBannedCmds(next)
@@ -1039,7 +1039,7 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 			parts = append(parts, uiItem(uiCommand(strings.Join(notfound, ", "))+" ga ada di daftar blokir!"))
 		}
 		if len(parts) == 0 {
-			parts = append(parts, "ga ada command yang bisa gua buka blokirnya!")
+			parts = append(parts, "ga ada perintah yang bisa gua buka blokirnya!")
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, strings.Join(parts, "\n"))
 	}
@@ -1176,7 +1176,7 @@ func (d *Deps) tagAllCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan grup belum siap."}
+			return &dispatch.UsageError{Message: "pengaturan grup" + NotReady}
 		}
 		features, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
@@ -1419,7 +1419,7 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 		cc.MarkEffect()
 		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("grup ini bakal %s dalam %s ya.", label, durationWords(time.Duration(ms)*time.Millisecond)))
+			fmt.Sprintf("grup ini bakal %s dalam %s ya.", label, DurationWords(time.Duration(ms)*time.Millisecond)))
 	}
 }
 
@@ -1795,7 +1795,7 @@ func scheduleCountdownHM(now, end time.Time) (int, int) {
 }
 
 func scheduleCountdown(now, end time.Time) string {
-	return durationWords(max(time.Duration(0), end.Sub(now)))
+	return DurationWords(max(time.Duration(0), end.Sub(now)))
 }
 
 // ── .afk — away marker (v1 group.js:818). ──────────────────────────────────
@@ -1946,13 +1946,6 @@ func jidUser(jid string) string {
 		return p.User
 	}
 	return jid
-}
-
-func jidUserOr(jid, fallback string) string {
-	if jid == "" {
-		return fallback
-	}
-	return jidUser(jid)
 }
 
 func subjectOr(s, fallback string) string {

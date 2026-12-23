@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/imlangley/rhinzero-go/internal/health"
+	"github.com/imlangley/rhinzero-go/internal/netguard"
 )
 
 // Reaction emoji lifecycle reported back to the requesting chat
@@ -182,17 +182,6 @@ func (q *Queue) runJob(j *job) {
 	_ = j.run(j.ctx)
 }
 
-// Submit validates the URL (SSRF: only public http/https targets are allowed,
-// v1 getPublicHttpUrl) and enqueues fn at PriorityNormal. When the pending list
-// is at maxQueue, ErrQueueFull is returned immediately.
-//
-// fn runs with a context derived from ctx (its values are retained and its
-// cancellation propagates) plus queue-shutdown cancellation. A ctx that is
-// already canceled is rejected up front so no work is ever started for it.
-func (q *Queue) Submit(ctx context.Context, rawURL string, fn func(context.Context) error) error {
-	return q.SubmitPriority(ctx, rawURL, PriorityNormal, fn)
-}
-
 // SubmitPriority behaves like Submit with an explicit priority. Higher
 // priorities are picked first; equal priorities keep enqueue order.
 func (q *Queue) SubmitPriority(ctx context.Context, rawURL string, priority Priority, fn func(context.Context) error) error {
@@ -264,13 +253,6 @@ func (q *Queue) cancelLive() {
 	q.liveMu.Unlock()
 }
 
-// Close shuts the queue down: further submits are rejected, queued and
-// in-flight job contexts are canceled, workers exit, and Close joins them
-// before returning. Idempotent and safe to call concurrently.
-//
-// Callers must not call Close from inside a job (it waits on that job).
-func (q *Queue) Close() { _ = q.CloseContext(context.Background()) }
-
 // CloseContext cancels work and joins workers within ctx. Repeating it after a
 // timeout waits for the same completion, never closes resources under live jobs.
 func (q *Queue) CloseContext(ctx context.Context) error {
@@ -336,22 +318,8 @@ func ValidatePublicURL(raw string) error {
 	if host == "" {
 		return fmt.Errorf("%w: missing host", ErrURLRejected)
 	}
-	if isPrivateHost(host) {
+	if netguard.PrivateHost(host) {
 		return fmt.Errorf("%w: private host %s", ErrURLRejected, host)
 	}
 	return nil
-}
-
-func isPrivateHost(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "localhost" {
-		return true
-	}
-	// Only literal IPs and obvious local suffixes are judged here; hostname
-	// DNS re-resolution at fetch time is the fetch layer's job (v1 fetchGuards
-	// also re-verifies resolved records before each request).
-	if ip := net.ParseIP(host); ip != nil {
-		return !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
-	}
-	return strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
 }

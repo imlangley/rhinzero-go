@@ -120,7 +120,7 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"whois live", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","status":["client delete prohibited","client transfer prohibited","client update prohibited"],"nameservers":["elliott.ns.cloudflare.com","hera.ns.cloudflare.com"]}`,
 			[]string{"*Status*: client delete prohibited", "*Status*: client transfer prohibited", "*Status*: client update prohibited", "*Nameserver*: elliott.ns.cloudflare.com", "*Nameserver*: hera.ns.cloudflare.com"}, []string{"request", "provider:", "*Status*: client delete prohibitedclient"}},
 		{"aksara", []string{"l2j", "aku"}, `{"direction":"latin-jawa","text":"ꦲꦏꦸ"}`,
-			[]string{"*Arah*: Latin → Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
+			[]string{"*Arah*: Latin ke Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
 		{"random meal", []string{"meal"}, `{"source":"meal","title":"Paella","text":"Langkah memasak.","url":"https://example.com/meal","fields":{"idmeal":"53151","strcategory":"Seafood","strcountry":"Spain","strarea":"Spanish","stryoutube":"https://youtube.com/watch?v=x","strtags":"unknown"}}`,
 			[]string{"Paella", "*Kategori*: Seafood", "*Negara*: Spain", "*Daerah*: Spanish", "https://example.com/meal", "https://youtube.com/watch?v=x"}, []string{"idmeal", "strcategory:", "request", "provider:"}},
 		{"random anime-quote", []string{"anime-quote"}, `{"source":"anime-quote","title":"Fairy Tail","artist":"Makarov","text":"Kutipan"}`,

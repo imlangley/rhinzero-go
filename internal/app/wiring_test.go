@@ -11,6 +11,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
@@ -41,7 +42,7 @@ func TestAbortReactionStampsFailureEmoji(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wa.New: %v", err)
 	}
-	defer svc.Disconnect()
+	defer func() { _ = svc.DisconnectContext(context.Background()) }()
 	w := &waAdapter{sender: svc.Sender(), sendProto: svc.Sender().SendProto}
 
 	// Reaction frame with a target: the ❌ stamp is attempted (headless it
@@ -77,7 +78,7 @@ func TestAttachWiresDispatcherSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wa.New: %v", err)
 	}
-	defer svc.Disconnect()
+	defer func() { _ = svc.DisconnectContext(context.Background()) }()
 	attachWhatsAppRuntime(a, svc)
 
 	d := a.Dispatcher
@@ -133,7 +134,7 @@ func TestShutdownClosesDownloadQueues(t *testing.T) {
 		t.Fatal("Shutdown left a download queue open (worker goroutines leak)")
 	}
 	// Closed queues reject new work instead of panicking on a closed channel.
-	if err := a.YTQueue.Submit(context.Background(), "https://example.com/v", func(context.Context) error { return nil }); err == nil {
+	if err := a.YTQueue.SubmitPriority(context.Background(), "https://example.com/v", download.PriorityNormal, func(context.Context) error { return nil }); err == nil {
 		t.Fatal("Submit on closed queue succeeded")
 	}
 }

@@ -142,7 +142,7 @@ func BoundPages(pages []Page, max int) (kept []Page, cov Coverage) {
 				if room < 0 {
 					room = 0
 				}
-				kept = append(kept, Page{Num: p.Num, Text: truncateRunes(pageText, room)})
+				kept = append(kept, Page{Num: p.Num, Text: media.CutRunes(pageText, room)})
 				cov = Coverage{End: p.Num, Partial: true, Stopped: true}
 				return kept, cov
 			}
@@ -343,7 +343,7 @@ var (
 func SanitizeMeta(value, fallback string) string {
 	s := unsafeMetaRe.ReplaceAllString(controlMetaRe.ReplaceAllString(value, ""), "_")
 	s = strings.TrimSpace(s)
-	s = truncateRunes(s, MaxMetaChars)
+	s = media.CutRunes(s, MaxMetaChars)
 	if s == "" {
 		return fallback
 	}
@@ -404,7 +404,7 @@ func BuildPageMarkedText(pages []Page, fallbackText string) (string, bool) {
 	if len(pages) == 0 {
 		text := NormalizeText(fallbackText)
 		if runeLen(text) > MaxTextChars {
-			return truncateRunes(text, MaxTextChars), true
+			return media.CutRunes(text, MaxTextChars), true
 		}
 		return text, false
 	}
@@ -423,7 +423,7 @@ func BuildPageMarkedText(pages []Page, fallbackText string) (string, bool) {
 		}
 		if used+separator+runeLen(block) > MaxTextChars {
 			if len(parts) == 0 {
-				parts = append(parts, truncateRunes(block, MaxTextChars))
+				parts = append(parts, media.CutRunes(block, MaxTextChars))
 			}
 			truncated = true
 			break
@@ -436,7 +436,7 @@ func BuildPageMarkedText(pages []Page, fallbackText string) (string, bool) {
 
 // ContextText is v1 getDocumentContextText: the AI-visible slice (30k).
 func ContextText(text string) string {
-	return truncateRunes(text, MaxContextChars)
+	return media.CutRunes(text, MaxContextChars)
 }
 
 func FormatDocumentInfo(name, mime string, _ int, isPDF bool) string {
@@ -497,7 +497,7 @@ func ValidateQuestion(question string) (string, error) {
 		return "", ErrQuestionTooLong
 	}
 	clean := wsRunRe.ReplaceAllString(questionCtlRe.ReplaceAllString(crlfRe.ReplaceAllString(raw, "\n"), ""), " ")
-	clean = strings.TrimSpace(truncateRunes(clean, MaxQuestionChars))
+	clean = strings.TrimSpace(media.CutRunes(clean, MaxQuestionChars))
 	if clean == "" {
 		return "", ErrQuestionEmpty
 	}
@@ -618,18 +618,6 @@ func (r Result) SourceLabel() string {
 		label += fmt.Sprintf("; konteks dipotong ke %d karakter", MaxContextChars)
 	}
 	return label
-}
-
-// truncateRunes caps s at n runes (never splits a multi-byte rune).
-func truncateRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }
 
 // runeLen is the rune count used for every user-facing budget.

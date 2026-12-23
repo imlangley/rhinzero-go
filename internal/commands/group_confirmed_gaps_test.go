@@ -116,7 +116,7 @@ func TestUnbanCmdReportsUnblockedAndNotFound(t *testing.T) {
 	if out := h.reply("unbancmd", "nope"); !strings.Contains(out, "`nope` ga ada di daftar blokir!") {
 		t.Fatalf("not-found-only reply = %q", out)
 	}
-	if out := h.reply("unbancmd", "."); !strings.Contains(out, "ga ada command yang bisa gua buka blokirnya!") {
+	if out := h.reply("unbancmd", "."); !strings.Contains(out, "ga ada perintah yang bisa gua buka blokirnya!") {
 		t.Fatalf("no-target reply = %q", out)
 	}
 	if after := gapSettings(t, h); after != before {

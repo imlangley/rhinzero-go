@@ -18,6 +18,8 @@ import (
 )
 
 type relayCapture struct {
+	noopMessenger
+
 	replies   []string
 	replyChat []string
 	sentChat  []string
@@ -30,10 +32,6 @@ func (m *relayCapture) ReplyText(_ context.Context, chat, _, _, text string) err
 	m.replyChat = append(m.replyChat, chat)
 	return nil
 }
-
-func (m *relayCapture) React(context.Context, string, string, string) error { return nil }
-
-func (m *relayCapture) RevokeMessage(context.Context, string, string, string) error { return nil }
 
 func (m *relayCapture) Send(_ context.Context, chat string, msg *waE2E.Message) error {
 	if m.failSend {

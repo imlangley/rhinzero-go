@@ -11,8 +11,6 @@ package diagnostics
 
 import (
 	"time"
-
-	"github.com/imlangley/rhinzero-go/internal/observability"
 )
 
 const (
@@ -124,10 +122,4 @@ type Coverage struct {
 	From        time.Time     `json:"from,omitempty"` // retained range start (query-independent)
 	To          time.Time     `json:"to,omitempty"`   // retained range end (query-independent)
 	Gaps        []string      `json:"gaps,omitempty"`
-}
-
-// HashID derives a stable, privacy-safe identifier from a JID or phone number.
-// It reuses the observability helper so diagnostics and runtime logs agree.
-func HashID(jidOrPhone string) string {
-	return observability.HashSender(jidOrPhone)
 }

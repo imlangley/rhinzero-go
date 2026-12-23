@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -347,10 +346,10 @@ func gameDataPages(heading string, resp gameDataResponse, provider, fieldKey str
 			title = fmt.Sprintf("Hasil %d", i+1)
 		}
 		detail := &RhinAPIDetail{Body: gameDataItemRow(i+1, item, allowed)}
-		if gameDataPublicURL(item.URL) {
+		if isHTTPSURL(item.URL) {
 			detail.CTAs = catalogCTAs(item.URL, "Buka Detail")
 		}
-		if item.Poster != item.URL && gameDataPublicURL(item.Poster) {
+		if item.Poster != item.URL && isHTTPSURL(item.Poster) {
 			detail.CTAs = append(detail.CTAs, catalogCTAs(item.Poster, "Lihat Gambar")...)
 		}
 		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
@@ -551,25 +550,4 @@ func gameDataClean(s string, max int) string {
 		return s
 	}
 	return clampRunes(s, max)
-}
-
-func gameDataPublicURL(raw string) bool {
-	if !isHTTPSPublicURL(raw) {
-		return false
-	}
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return false
-		}
-	}
-	return true
 }

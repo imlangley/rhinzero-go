@@ -79,14 +79,6 @@ func rhinapiHeaderPaletteFor(theme string) rhinapiHeaderPalette {
 	return rhinapiHeaderPalettes[int(h.Sum32())%len(rhinapiHeaderPalettes)]
 }
 
-// rhinapiCardHeaderJPEG renders a tall themed banner with the outer heading as
-// kicker and the section title as the main visual. Result facts stay copyable
-// in the card body.
-func rhinapiCardHeaderJPEG(theme, title string, brand ...string) ([]byte, error) {
-	data, _, err := rhinapiCardPanelJPEG(theme, title, brand, "")
-	return data, err
-}
-
 // rhinapiCardHighlights picks up to three short numeric facts for the panel.
 // The complete facts always stay in the card body.
 func rhinapiCardHighlights(facts string) [][2]string {

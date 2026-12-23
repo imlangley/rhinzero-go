@@ -53,7 +53,7 @@ func queueFullMessage(t *testing.T, name string) string {
 }
 
 func TestQueueFullMessagesFollowV1(t *testing.T) {
-	const want = "antrean download lagi penuh nih (1/1). coba lagi beberapa menit ya."
+	const want = "antrean unduhan lagi penuh nih (1/1). coba lagi beberapa menit ya."
 	for _, name := range []string{"yt-dlp", "gallery-dl"} {
 		if got := queueFullMessage(t, name); got != want {
 			t.Fatalf("%s full message = %q, want %q", name, got, want)

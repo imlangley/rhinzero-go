@@ -57,7 +57,7 @@ func BenchmarkRhinAPIPerfDispatchRouteOnly(b *testing.B) {
 	}
 
 	b.Run("free_menu_cost_guard", func(b *testing.B) {
-		base := routeCostSpec(&route.Spec, "rhinapi_menu")
+		base := credits.CommandCost(route.Spec.Name)
 		if !freeMenuArgsMatch(&route.Spec, "  MeNu  ", nil) {
 			b.Fatal("free menu word did not match")
 		}
@@ -72,7 +72,7 @@ func BenchmarkRhinAPIPerfDispatchRouteOnly(b *testing.B) {
 			if !ok {
 				b.Fatal("lookup missed")
 			}
-			spec := routeCostSpec(&found.Spec, "rhinapi_menu")
+			spec := credits.CommandCost(found.Spec.Name)
 			if freeMenuArgsMatch(&found.Spec, "  MeNu  ", nil) {
 				spec = credits.CommandCost("")
 			}
@@ -83,7 +83,7 @@ func BenchmarkRhinAPIPerfDispatchRouteOnly(b *testing.B) {
 	})
 
 	b.Run("paid_fetch_cost_guard", func(b *testing.B) {
-		base := routeCostSpec(&route.Spec, "rhinapi_menu")
+		base := credits.CommandCost(route.Spec.Name)
 		if base.Cost <= 0 || freeMenuArgsMatch(&route.Spec, "list anime", []string{"list", "anime"}) {
 			b.Fatalf("paid fetch fixture base=%+v", base)
 		}
@@ -94,7 +94,7 @@ func BenchmarkRhinAPIPerfDispatchRouteOnly(b *testing.B) {
 			if !ok {
 				b.Fatal("lookup missed")
 			}
-			spec := routeCostSpec(&found.Spec, "rhinapi_menu")
+			spec := credits.CommandCost(found.Spec.Name)
 			if freeMenuArgsMatch(&found.Spec, "list anime", []string{"list", "anime"}) {
 				b.Fatal("paid fetch matched the free menu guard")
 			}

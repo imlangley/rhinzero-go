@@ -398,3 +398,9 @@ func TestPruneInspectorSharesGroupListCache(t *testing.T) {
 		t.Fatalf("server fetches = %d, want 1 (janitor must share the cache)", got)
 	}
 }
+
+func (w *waAdapter) cachedGroups() ([]commands.GroupSummary, bool) {
+	w.groupListMu.Lock()
+	defer w.groupListMu.Unlock()
+	return w.cachedGroupsLocked()
+}

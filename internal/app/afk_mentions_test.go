@@ -10,7 +10,6 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 func afkWiring(deps *commands.Deps) *pendingWiring { return &pendingWiring{cmdDeps: deps} }
@@ -30,7 +29,7 @@ func TestSendAFKBackNativeMention(t *testing.T) {
 		t.Fatalf("mentions = %v", lister.sent)
 	}
 	out := lister.texts[0]
-	for _, want := range []string{"Budi (@6287898081972)", "11 mnt 49 dtk"} {
+	for _, want := range []string{"Budi (@6287898081972)", "11 menit 49 detik"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("afk-back text missing %q: %q", want, out)
 		}
@@ -88,7 +87,10 @@ func TestSendAFKBackPlainFallback(t *testing.T) {
 }
 
 // afkPlainMedia is the minimal Media + ReplyMessenger seam for the fallback.
-type afkPlainMedia struct{ texts []string }
+type afkPlainMedia struct {
+	noopMessenger
+	texts []string
+}
 
 func (m *afkPlainMedia) SendSticker(context.Context, string, string, []byte) error { return nil }
 func (m *afkPlainMedia) SendImage(context.Context, string, string, string, []byte) error {
@@ -102,11 +104,6 @@ func (m *afkPlainMedia) ReplyText(_ context.Context, _, _, _, text string) error
 	m.texts = append(m.texts, text)
 	return nil
 }
-func (m *afkPlainMedia) React(context.Context, string, string, string) error { return nil }
-func (m *afkPlainMedia) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (m *afkPlainMedia) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 type afkErrLister struct {
 	calls int

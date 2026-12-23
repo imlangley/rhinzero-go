@@ -1227,8 +1227,8 @@ func TestAIParityContextLongCJKStillValidJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
-	if utf16Len(res.Content) > chatToolOutputMax {
-		t.Fatalf("budget overrun: %d", utf16Len(res.Content))
+	if ai.UTF16Len(res.Content) > chatToolOutputMax {
+		t.Fatalf("budget overrun: %d", ai.UTF16Len(res.Content))
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {

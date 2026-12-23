@@ -60,7 +60,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "pengaturan belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "pengaturan" + NotReady}
 		}
 		// v1: `let [act, input] = cht.q.split("|")`. The action is case-sensitive
 		// in v1; keep it verbatim but trimmed.

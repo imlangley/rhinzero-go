@@ -13,7 +13,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // ── harness ────────────────────────────────────────────────────────────────
@@ -27,17 +26,13 @@ type sentText struct {
 // personalMessenger captures (chat, text) pairs so tests can assert both the
 // reply body and where it was delivered.
 type personalMessenger struct {
+	noopMessenger
+
 	sent []sentText
 }
 
 func (m *personalMessenger) ReplyText(_ context.Context, chatJID, _, _, text string) error {
 	m.sent = append(m.sent, sentText{ChatJID: chatJID, Text: text})
-	return nil
-}
-
-func (m *personalMessenger) React(context.Context, string, string, string) error { return nil }
-func (m *personalMessenger) Send(context.Context, string, *waE2E.Message) error  { return nil }
-func (m *personalMessenger) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
 
@@ -262,33 +257,6 @@ func TestRemindAddArgumentErrors(t *testing.T) {
 func TestRemindAddRejectsOverlongText(t *testing.T) {
 	h := newPersonalHarness(t)
 	requirePersonalUsage(t, h.call("remind", "add 10 menit|"+strings.Repeat("a", 501), false, userJID), "kepanjangan")
-}
-
-func TestParsePersonalDurationV1Parity(t *testing.T) {
-	cases := []struct {
-		in   string
-		want int64
-		ok   bool
-	}{
-		{"10 menit", 10 * 60 * 1000, true},
-		{"2 jam", 2 * 60 * 60 * 1000, true},
-		{"1 hari", 24 * 60 * 60 * 1000, true},
-		{"30 detik", 30 * 1000, true},
-		{"1 minggu", 7 * 24 * 60 * 60 * 1000, true},
-		{"1 bulan", 30 * 24 * 60 * 60 * 1000, true},
-		{"1 tahun", 365 * 24 * 60 * 60 * 1000, true},
-		{"1 jam 30 menit", 90 * 60 * 1000, true},
-		{"1mo", 30 * 24 * 60 * 60 * 1000, true}, // "mo" must win over "m"
-		{"nanti", 0, false},
-		{"0 menit", 0, false},
-		{"", 0, false},
-	}
-	for _, tc := range cases {
-		got, ok := parsePersonalDuration(tc.in)
-		if ok != tc.ok || got != tc.want {
-			t.Fatalf("parsePersonalDuration(%q) = %d,%v want %d,%v", tc.in, got, ok, tc.want, tc.ok)
-		}
-	}
 }
 
 // ── .remind list / done / delete ───────────────────────────────────────────

@@ -149,7 +149,7 @@ func TestBenchQCMatrix(t *testing.T) {
 
 	for run := 0; run < runs; run++ {
 		start := time.Now()
-		pngBytes, err := quote.Render(in)
+		pngBytes, err := renderQuotePNG(in)
 		renderPNG := time.Since(start)
 		if err == nil {
 			emit(soundRow{Scenario: "qc", Fixture: "quote", Pipeline: "go-render-png", Run: run,

@@ -3,141 +3,54 @@ package pack
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	"google.golang.org/protobuf/proto"
 )
 
-// ── v1-shaped source fixture ───────────────────────────────────────────────
-
 type legacyFixtureItem struct {
-	WebP         []byte
-	Emoji        string
-	Animated     bool
-	Active       *bool // nil = active
-	Disabled     bool
-	HasAudio     bool
-	Audio        []byte
-	AudioMS      uint32
-	R2Only       bool
-	SkipFile     bool
-	IndexMissing bool
-	DeclaredHash string
-	Path         string
-}
-
-func legacyWaveform() string {
-	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 64))
-}
-
-func writeLegacySource(t *testing.T, items []legacyFixtureItem) string {
-	t.Helper()
-	root := t.TempDir()
-	files := filepath.Join(root, "files")
-	if err := os.MkdirAll(files, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var index []map[string]any
-	var packItems []map[string]any
-	sounds := map[string]any{}
-	for _, item := range items {
-		hash := item.DeclaredHash
-		if hash == "" {
-			hash = sha256Hex(item.WebP)
-		}
-		rel := item.Path
-		if rel == "" {
-			rel = "files/" + hash + ".webp"
-		}
-		if !item.SkipFile && !item.R2Only && item.WebP != nil {
-			if err := os.WriteFile(filepath.Join(files, hash+".webp"), item.WebP, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if !item.IndexMissing {
-			entry := map[string]any{
-				"hash": hash, "file": rel, "path": rel,
-			}
-			if item.Active != nil {
-				entry["active"] = *item.Active
-			} else {
-				entry["active"] = true
-			}
-			if item.Disabled {
-				entry["disabled"] = true
-			}
-			if item.HasAudio {
-				entry["hasAudio"] = true
-				entry["audioFile"] = "files/" + hash + ".audio.ogg"
-			}
-			if item.R2Only {
-				entry["r2Key"] = "stickers/" + hash + ".webp"
-			}
-			index = append(index, entry)
-		}
-		packItems = append(packItems, map[string]any{
-			"hash": hash, "emoji": item.Emoji, "isAnimated": item.Animated,
-			"active":   item.Active == nil || *item.Active,
-			"disabled": item.Disabled,
-		})
-		if item.HasAudio && item.Audio != nil {
-			audioRel := "files/" + hash + ".audio.ogg"
-			if err := os.WriteFile(filepath.Join(files, hash+".audio.ogg"), item.Audio, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			ms := item.AudioMS
-			if ms == 0 {
-				ms = 1200
-			}
-			sounds[hash] = map[string]any{
-				"file": audioRel, "durationMS": ms, "waveform": legacyWaveform(),
-			}
-		}
-	}
-	writeFixtureJSON(t, filepath.Join(root, "index.json"), map[string]any{"stickers": index})
-	writeFixtureJSON(t, filepath.Join(root, "packs.json"), map[string]any{"packs": []any{map[string]any{
-		"id": "rhinzu-default-pack", "uuid": testLegacyUUID, "name": "legacy pack", "publisher": "rinz",
-		"isDefault": true, "items": packItems,
-	}}})
-	if len(sounds) > 0 {
-		writeFixtureJSON(t, filepath.Join(root, legacySoundFile), sounds)
-	}
-	return root
+	WebP     []byte
+	Emoji    string
+	Disabled bool
+	Audio    []byte
+	AudioMS  uint32
 }
 
 const testLegacyUUID = "11111111-2222-3333-4444-555555555555"
 
-func writeFixtureJSON(t *testing.T, path string, v any) {
+// importFixture writes the shared collection exactly as the v1 import left it on
+// disk: one manifest plus content-addressed blobs.
+func importFixture(t *testing.T, items []legacyFixtureItem) string {
 	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func importFixture(t *testing.T, items []legacyFixtureItem) (string, LegacyImportReport) {
-	t.Helper()
-	src := writeLegacySource(t, items)
 	dir := t.TempDir()
-	rep, err := ImportLegacy(context.Background(), LegacyImportOptions{
-		SourceDir: src, TargetDir: dir, Apply: true, AllowSharedLegacy: true,
-	})
+	root := filepath.Join(dir, legacyDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := legacyManifest{Version: legacyManifestVer, SourcePackUUID: testLegacyUUID, Name: "legacy pack", Publisher: "rinz"}
+	for _, item := range items {
+		entry := legacyItem{Hash: sha256Hex(item.WebP), Emoji: item.Emoji, Animated: isAnimatedWebP(item.WebP), Disabled: item.Disabled}
+		write(blobName(legacyDir, entry.Hash), item.WebP)
+		if item.Audio != nil {
+			entry.Sound = SoundKey(item.WebP, item.Audio)
+			write(soundName(legacyDir, entry.Sound), encodeSoundBlob(item.WebP,
+				SoundSticker{Audio: item.Audio, DurationMS: item.AudioMS, Waveform: bytes.Repeat([]byte{7}, 64)}))
+		}
+		m.Items = append(m.Items, entry)
+	}
+	raw, err := json.Marshal(m)
 	if err != nil {
-		t.Fatalf("import: %v", err)
+		t.Fatal(err)
 	}
-	if !rep.Applied {
-		t.Fatalf("import did not apply: %+v", rep)
-	}
-	return dir, rep
+	write(legacyDir+"/"+legacyManifestName, raw)
+	return dir
 }
 
 func openStoreAt(t *testing.T, dir string) *Store {
@@ -183,7 +96,7 @@ func TestLegacyAbsentKeepsBehavior(t *testing.T) {
 
 func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
 	legacyA, legacyB := variantSticker(t, 21), variantSticker(t, 22)
-	dir, _ := importFixture(t, []legacyFixtureItem{
+	dir := importFixture(t, []legacyFixtureItem{
 		{WebP: legacyA, Emoji: "😂"},
 		{WebP: legacyB},
 	})
@@ -285,9 +198,9 @@ func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
 func TestLegacyOrderIdentityAndReopen(t *testing.T) {
 	first, second := variantSticker(t, 31), variantSticker(t, 32)
 	animated := fixtureSticker(t, "fixtures-animated.webp")
-	dir, _ := importFixture(t, []legacyFixtureItem{
-		{WebP: first, Emoji: "📌", Animated: false},
-		{WebP: animated, Emoji: "🔊", Animated: true},
+	dir := importFixture(t, []legacyFixtureItem{
+		{WebP: first, Emoji: "📌"},
+		{WebP: animated, Emoji: "🔊"},
 		{WebP: second, Emoji: "🦏"},
 	})
 	s := openStoreAt(t, dir)
@@ -328,7 +241,7 @@ func TestLegacyOrderIdentityAndReopen(t *testing.T) {
 
 func TestLegacyDedupesIdenticalPrivateCapture(t *testing.T) {
 	legacy := variantSticker(t, 91)
-	dir, _ := importFixture(t, []legacyFixtureItem{{WebP: legacy}})
+	dir := importFixture(t, []legacyFixtureItem{{WebP: legacy}})
 	s := openStoreAt(t, dir)
 	ctx := context.Background()
 	if err := s.Capture(ctx, chatA, legacy); err != nil {
@@ -356,12 +269,9 @@ func TestLegacySoundAssociation(t *testing.T) {
 	opus := append([]byte("OggS\x00\x02"), bytes.Repeat([]byte{0}, 8)...)
 	opus = append(opus, []byte("OpusHead")...)
 	opus = append(opus, bytes.Repeat([]byte{1}, 16)...)
-	dir, rep := importFixture(t, []legacyFixtureItem{
-		{WebP: webp, Emoji: "🔊", HasAudio: true, Audio: opus, AudioMS: 1400},
+	dir := importFixture(t, []legacyFixtureItem{
+		{WebP: webp, Emoji: "🔊", Audio: opus, AudioMS: 1400},
 	})
-	if rep.SoundImported != 1 || rep.SoundPending != 0 {
-		t.Fatalf("sound report = %+v", rep)
-	}
 	s := openStoreAt(t, dir)
 	ctx := context.Background()
 	key := SoundKey(webp, opus)
@@ -386,189 +296,6 @@ func TestLegacySoundAssociation(t *testing.T) {
 }
 
 // ── importer validity ──────────────────────────────────────────────────────
-
-func TestLegacyImportExcludesInvalidEntries(t *testing.T) {
-	good := variantSticker(t, 50)
-	invalidWebP := []byte("definitely not a webp")
-	cases := []struct {
-		name         string
-		item         legacyFixtureItem
-		wantImported int
-		check        func(*testing.T, LegacyImportReport)
-	}{
-		{name: "inactive", item: legacyFixtureItem{WebP: variantSticker(t, 51), Active: proto.Bool(false)}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
-			if r.ImportedDisabled != 1 {
-				t.Fatalf("preserved inactive = %d", r.ImportedDisabled)
-			}
-		}},
-		{name: "disabled", item: legacyFixtureItem{WebP: variantSticker(t, 52), Disabled: true}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
-			if r.ImportedDisabled != 1 {
-				t.Fatalf("preserved disabled = %d", r.ImportedDisabled)
-			}
-		}},
-		{name: "disabled-r2-pending", item: legacyFixtureItem{WebP: variantSticker(t, 60), Disabled: true, R2Only: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.DisabledMissing != 1 || r.R2Pending != 1 {
-				t.Fatalf("disabled missing = %d r2_pending = %d", r.DisabledMissing, r.R2Pending)
-			}
-		}},
-		{name: "inactive-missing-file", item: legacyFixtureItem{WebP: variantSticker(t, 63), Active: proto.Bool(false), SkipFile: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.DisabledMissing != 1 || r.MissingFile != 1 {
-				t.Fatalf("disabled missing = %d missing_file = %d", r.DisabledMissing, r.MissingFile)
-			}
-		}},
-		{name: "r2-pending", item: legacyFixtureItem{WebP: variantSticker(t, 53), R2Only: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.R2Pending != 1 {
-				t.Fatalf("r2 = %d", r.R2Pending)
-			}
-		}},
-		{name: "missing-file", item: legacyFixtureItem{WebP: variantSticker(t, 54), SkipFile: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.MissingFile != 1 {
-				t.Fatalf("missing = %d", r.MissingFile)
-			}
-		}},
-		{name: "missing-index", item: legacyFixtureItem{WebP: variantSticker(t, 55), IndexMissing: true}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.MissingIndex != 1 {
-				t.Fatalf("index = %d", r.MissingIndex)
-			}
-		}},
-		{name: "invalid-webp", item: legacyFixtureItem{WebP: invalidWebP}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.InvalidWebP != 1 {
-				t.Fatalf("invalid webp = %d", r.InvalidWebP)
-			}
-		}},
-		{name: "hash-mismatch", item: legacyFixtureItem{WebP: variantSticker(t, 56), DeclaredHash: strings.Repeat("a", 64)}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.HashMismatch != 1 {
-				t.Fatalf("mismatch = %d", r.HashMismatch)
-			}
-		}},
-		{name: "path-traversal", item: legacyFixtureItem{WebP: variantSticker(t, 57), Path: "../escaped.webp"}, wantImported: 1, check: func(t *testing.T, r LegacyImportReport) {
-			if r.MissingFile != 1 {
-				t.Fatalf("traversal = %d", r.MissingFile)
-			}
-		}},
-		{name: "sound-pending", item: legacyFixtureItem{WebP: variantSticker(t, 58), HasAudio: true}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
-			if r.SoundPending != 1 || r.SoundImported != 0 {
-				t.Fatalf("pending = %d imported = %d", r.SoundPending, r.SoundImported)
-			}
-		}},
-		{name: "sound-invalid", item: legacyFixtureItem{WebP: variantSticker(t, 59), HasAudio: true, Audio: []byte("not-opus")}, wantImported: 2, check: func(t *testing.T, r LegacyImportReport) {
-			if r.SoundInvalid != 1 {
-				t.Fatalf("invalid sound = %d", r.SoundInvalid)
-			}
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			src := writeLegacySource(t, []legacyFixtureItem{{WebP: good}, tc.item})
-			dir := t.TempDir()
-			rep, err := ImportLegacy(context.Background(), LegacyImportOptions{
-				SourceDir: src, TargetDir: dir, Apply: true, AllowSharedLegacy: true,
-			})
-			if err != nil {
-				t.Fatalf("import: %v", err)
-			}
-			if rep.Imported != tc.wantImported {
-				t.Fatalf("imported = %d, want %d", rep.Imported, tc.wantImported)
-			}
-			tc.check(t, rep)
-		})
-	}
-}
-
-func TestLegacyImportDryRunDoesNotWrite(t *testing.T) {
-	src := writeLegacySource(t, []legacyFixtureItem{{WebP: variantSticker(t, 61)}})
-	dir := t.TempDir()
-	rep, err := ImportLegacy(context.Background(), LegacyImportOptions{SourceDir: src, TargetDir: dir})
-	if err != nil {
-		t.Fatalf("dry run: %v", err)
-	}
-	if !rep.DryRun || rep.Applied || rep.Imported != 1 {
-		t.Fatalf("report = %+v", rep)
-	}
-	if _, err := os.Stat(filepath.Join(dir, legacyDir)); !os.IsNotExist(err) {
-		t.Fatalf("dry run wrote legacy scope: %v", err)
-	}
-}
-
-func TestLegacyImportCancellationAndOverflow(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	src := writeLegacySource(t, []legacyFixtureItem{{WebP: variantSticker(t, 62)}})
-	dir := t.TempDir()
-	if _, err := ImportLegacy(ctx, LegacyImportOptions{SourceDir: src, TargetDir: dir, Apply: true, AllowSharedLegacy: true}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled import err = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, legacyDir)); !os.IsNotExist(err) {
-		t.Fatalf("cancelled import wrote legacy scope: %v", err)
-	}
-
-	items := make([]legacyFixtureItem, 0, ActiveEntryCap+1)
-	for i := 0; i <= ActiveEntryCap; i++ {
-		items = append(items, legacyFixtureItem{WebP: variantSticker(t, 1000+i)})
-	}
-	overflowSrc := writeLegacySource(t, items)
-	overflowDir := t.TempDir()
-	rep, err := ImportLegacy(context.Background(), LegacyImportOptions{
-		SourceDir: overflowSrc, TargetDir: overflowDir, Apply: true, AllowSharedLegacy: true,
-	})
-	if err == nil || !rep.Overflow {
-		t.Fatalf("overflow import err=%v report=%+v", err, rep)
-	}
-	if _, err := os.Stat(filepath.Join(overflowDir, legacyDir)); !os.IsNotExist(err) {
-		t.Fatalf("overflow import promoted a partial collection: %v", err)
-	}
-}
-
-func TestLegacyImportKeepsExistingTargetAndPrivateScopes(t *testing.T) {
-	first := variantSticker(t, 71)
-	dir, _ := importFixture(t, []legacyFixtureItem{{WebP: first}})
-	s := openStoreAt(t, dir)
-	ctx := context.Background()
-	priv := variantSticker(t, 72)
-	if err := s.Capture(ctx, chatA, priv); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, legacyDir, legacyManifestName))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second := writeLegacySource(t, []legacyFixtureItem{{WebP: variantSticker(t, 73)}})
-	if _, err := ImportLegacy(context.Background(), LegacyImportOptions{
-		SourceDir: second, TargetDir: dir, Apply: true, AllowSharedLegacy: true,
-	}); err == nil {
-		t.Fatal("import overwrote a different existing legacy collection")
-	}
-	after, err := os.ReadFile(filepath.Join(dir, legacyDir, legacyManifestName))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("existing manifest changed err=%v", err)
-	}
-	if got, err := s.Sticker(ctx, chatA, sha256Hex(priv)); err != nil || !bytes.Equal(got, priv) {
-		t.Fatalf("private sticker disturbed: %v", err)
-	}
-}
-
-func TestLegacyImportRerunIsNoop(t *testing.T) {
-	webp := variantSticker(t, 81)
-	src := writeLegacySource(t, []legacyFixtureItem{{WebP: webp}})
-	dir := t.TempDir()
-	opts := LegacyImportOptions{SourceDir: src, TargetDir: dir, Apply: true, AllowSharedLegacy: true}
-	if rep, err := ImportLegacy(context.Background(), opts); err != nil || !rep.Applied {
-		t.Fatalf("first apply = %+v err=%v", rep, err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, legacyDir, legacyManifestName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rep, err := ImportLegacy(context.Background(), opts)
-	if err != nil || !rep.Unchanged || rep.Applied {
-		t.Fatalf("rerun = %+v err=%v", rep, err)
-	}
-	after, err := os.ReadFile(filepath.Join(dir, legacyDir, legacyManifestName))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("manifest changed on rerun err=%v", err)
-	}
-}
 
 func TestLegacyCorruptManifestFailsLoud(t *testing.T) {
 	dir := t.TempDir()
@@ -620,13 +347,10 @@ func TestLegacyCorruptManifestFailsLoud(t *testing.T) {
 func TestLegacyDisabledPreservedButNeverServed(t *testing.T) {
 	enabled := variantSticker(t, 61)
 	disabled := variantSticker(t, 62)
-	dir, rep := importFixture(t, []legacyFixtureItem{
+	dir := importFixture(t, []legacyFixtureItem{
 		{WebP: enabled, Emoji: "🦏"},
 		{WebP: disabled, Emoji: "🚫", Disabled: true},
 	})
-	if rep.Imported != 2 || rep.ImportedDisabled != 1 {
-		t.Fatalf("report = %+v", rep)
-	}
 
 	s := openStoreAt(t, dir) // reopen: assertions run through the persisted manifest
 	ctx := context.Background()
@@ -743,13 +467,10 @@ func TestLegacyDisabledHashStaysHiddenWithPrivateCopy(t *testing.T) {
 	}
 	legacyAudio, privateAudio, unrelatedAudio := opus(1), opus(2), opus(3)
 
-	dir, rep := importFixture(t, []legacyFixtureItem{
+	dir := importFixture(t, []legacyFixtureItem{
 		{WebP: enabled, Emoji: "🦏"},
-		{WebP: disabled, Emoji: "🚫", Disabled: true, HasAudio: true, Audio: legacyAudio, AudioMS: 1200},
+		{WebP: disabled, Emoji: "🚫", Disabled: true, Audio: legacyAudio, AudioMS: 1200},
 	})
-	if rep.Imported != 2 || rep.ImportedDisabled != 1 {
-		t.Fatalf("report = %+v", rep)
-	}
 
 	s := openStoreAt(t, dir)
 	ctx := context.Background()

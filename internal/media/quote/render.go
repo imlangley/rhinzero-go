@@ -6,13 +6,10 @@
 package quote
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -115,19 +112,6 @@ type metrics struct {
 	ts               string
 	bodyLines        []richLine
 	quoteLines       []richLine
-}
-
-// Render returns a 1024x1024 PNG.
-func Render(in Input) ([]byte, error) {
-	img, err := RenderImage(in)
-	if err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, fmt.Errorf("quote: encode: %w", err)
-	}
-	return buf.Bytes(), nil
 }
 
 // RenderImage returns the same 1024x1024 canvas as Render without the PNG

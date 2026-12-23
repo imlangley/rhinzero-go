@@ -318,7 +318,7 @@ func (d *Deps) warnConfirmCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "database belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "database" + NotReady}
 		}
 		if err := warnActorGuard(cc, true); err != nil {
 			return err

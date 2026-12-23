@@ -201,7 +201,7 @@ func isFormattedAIReply(text string) bool {
 			emphasis++
 		}
 	}
-	if emphasis >= 2 || utf16Length(text) > 300 || strings.Count(text, "\n") >= 4 {
+	if emphasis >= 2 || ai.UTF16Len(text) > 300 || strings.Count(text, "\n") >= 4 {
 		return true
 	}
 	return false
@@ -226,13 +226,13 @@ func splitCasualAIReply(text string) []string {
 		}
 	}
 	if len(parts) <= 1 {
-		if utf16Length(text) <= 150 {
+		if ai.UTF16Len(text) <= 150 {
 			return []string{text}
 		}
 		var bubbles []string
 		current := ""
 		for _, sentence := range splitAISentences(text) {
-			if utf16Length(current)+utf16Length(sentence) < 100 {
+			if ai.UTF16Len(current)+ai.UTF16Len(sentence) < 100 {
 				if current != "" {
 					current += " "
 				}
@@ -276,7 +276,7 @@ func aiReplyParts(text string, partResponse bool) []string {
 func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.AI == nil {
-			return &dispatch.UsageError{Message: "fitur AI lagi ga bisa dipakai nih, coba lagi bentar ya"}
+			return &dispatch.UsageError{Message: "fitur AI" + NotReady}
 		}
 		if cc.Reply == nil {
 			return errors.New("rhin: reply transport unavailable")
@@ -298,8 +298,16 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		var mediaKind string
 		var hasURL bool
 		text = sanitizeChatText(d, env.RawArgs)
+		mediaCtx, releaseMedia := ctx, func() {}
+		if aiHasMediaContext(env) {
+			var err error
+			if mediaCtx, releaseMedia, err = media.AcquirePayload(ctx); err != nil {
+				return err
+			}
+			defer releaseMedia()
+		}
 		var mediaErr error
-		images, hasImage, mediaErr = d.collectImages(ctx, env)
+		images, hasImage, mediaErr = d.collectImages(mediaCtx, env)
 		if mediaErr != nil {
 			return classifyAIMediaErr(cc, mediaErr)
 		}
@@ -311,24 +319,25 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 		if text != "" {
 			parts = append(parts, text)
 		}
-		docText, err := d.extractAIDocument(ctx, env)
+		docText, err := d.extractAIDocument(mediaCtx, env)
 		if err != nil {
 			return classifyAIMediaErr(cc, err)
 		}
 		if docText != "" {
 			parts = append(parts, docText)
 		}
-		curTranscript, err := d.transcribeCurrentAudio(ctx, env)
+		curTranscript, err := d.transcribeCurrentAudio(mediaCtx, env)
 		if err != nil {
 			return classifyAIMediaErr(cc, err)
 		}
 		if curTranscript != "" {
 			parts = append(parts, curTranscript)
 		}
-		quotedTranscript, err := d.transcribeQuotedVoice(ctx, env)
+		quotedTranscript, err := d.transcribeQuotedVoice(mediaCtx, env)
 		if err != nil {
 			return classifyAIMediaErr(cc, err)
 		}
+		releaseMedia() // the model turn below must not hold the slot
 		if quotedTranscript != "" {
 			parts = append(parts, quotedTranscript)
 		}
@@ -870,7 +879,7 @@ func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.
 		return ai.MediaPart{}, true, fmt.Errorf("ai media download: %w", err)
 	}
 	if len(data) == 0 {
-		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya."}
 	}
 	// Sticker bytes are WebP; image-documents may declare any image/* MIME.
 	// The decoded format is authoritative, never the declared type.
@@ -935,7 +944,7 @@ func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) 
 	if err != nil {
 		return "", err
 	}
-	text = truncateAIChars(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
+	text = ai.CutUTF16(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
 	if text == "" {
 		return "", &dispatch.UsageError{Message: offlineTranscribeFailure}
 	}
@@ -952,7 +961,7 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 		return "", nil
 	}
 	if d.DownloadMedia == nil {
-		return "", &dispatch.UsageError{Message: "audionya belum bisa gua ambil dari reply itu nih."}
+		return "", &dispatch.UsageError{Message: "audionya belum bisa gua ambil dari balasan itu nih."}
 	}
 	// Download the quoted leaf itself. The shared adapter is quote-first, but
 	// clearing the current leaf makes the target explicit and avoids any live
@@ -969,33 +978,11 @@ func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (
 	if err != nil {
 		return "", err
 	}
-	text = truncateAIChars(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
+	text = ai.CutUTF16(strings.TrimSpace(text), quotedVoiceTranscriptLimit)
 	if text == "" {
 		return "", &dispatch.UsageError{Message: offlineTranscribeFailure}
 	}
 	return "[QUOTED VOICE NOTE TRANSCRIPT]\n" + text + "\n[/QUOTED VOICE NOTE TRANSCRIPT]", nil
-}
-
-// truncateAIChars cuts at a rune boundary, counting UTF-16 units like v1's
-// String.slice(0, 1500).
-func truncateAIChars(s string, max int) string {
-	if utf16Length(s) <= max {
-		return s
-	}
-	var b strings.Builder
-	units := 0
-	for _, r := range s {
-		w := 1
-		if r > 0xFFFF {
-			w = 2
-		}
-		if units+w > max {
-			break
-		}
-		b.WriteRune(r)
-		units += w
-	}
-	return b.String()
 }
 
 // ── .resetaichat (clearsesichat) ─────────────────────────────────────────────
@@ -1027,7 +1014,7 @@ func resetPickerFooter(owner bool) string {
 func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, sesi AI ga bisa di-reset."}
+			return &dispatch.UsageError{Message: "data AI-nya" + NotReady}
 		}
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
@@ -1072,7 +1059,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 				return &dispatch.UsageError{Message: "reset massal cuma buat owner bot ya."}
 			}
 			if d.Confirms == nil || d.InteractiveSender == nil {
-				return &dispatch.UsageError{Message: "konfirmasi reset massalnya belum siap nih, coba lagi bentar ya."}
+				return &dispatch.UsageError{Message: "konfirmasi reset massalnya" + NotReady}
 			}
 			names := map[string]string{"private_all": "semua chat pribadi", "group_all": "semua grup"}
 			prompt := "Reset PERMANEN memori AI untuk " + names[scope] +
@@ -1153,7 +1140,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 	switch token {
 	case "on", "off":
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi AI ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya" + NotReady}
 		}
 		if env.IsGroup {
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
@@ -1173,7 +1160,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 		}
 		if env.IsGroup {
 			if d.DB == nil {
-				return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi grup ga bisa diubah."}
+				return &dispatch.UsageError{Message: "data AI-nya" + NotReady}
 			}
 			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) { f.AIInteractive = &value }); err != nil {
 				return fmt.Errorf("rhin toggle: %w", err)
@@ -1186,7 +1173,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi private ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya" + NotReady}
 		}
 		if err := d.DB.SetAIInteractiveOverride(ctx, env.SenderJID, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1196,7 +1183,7 @@ func (d *Deps) handleAIControl(ctx context.Context, cc *dispatch.CommandContext,
 			return err
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data AI-nya belum siap nih, preferensi AI ga bisa diubah."}
+			return &dispatch.UsageError{Message: "data AI-nya" + NotReady}
 		}
 		if err := d.DB.SetAllAIInteractive(ctx, value); err != nil {
 			return fmt.Errorf("rhin toggle: %w", err)
@@ -1346,14 +1333,19 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		(mediaStickerLike(env.Media) || (env.Quoted != nil && mediaStickerLike(env.Quoted.Media)))
 	if stickerOutput && (env.Media.Kind == ingest.MediaAnimatedSticker ||
 		(env.Quoted != nil && env.Quoted.Media.Kind == ingest.MediaAnimatedSticker)) {
-		return &dispatch.UsageError{Message: "sticker animasi ga bisa diedit, pakai sticker statis atau gambar ya."}
+		return &dispatch.UsageError{Message: "stiker animasi ga bisa diedit, pakai stiker statis atau gambar ya."}
 	}
 	var image []byte
 	if env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone) {
 		if d.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil dari pesan/reply itu nih."}
 		}
-		data, mime, err := d.DownloadMedia(ctx, env)
+		mediaCtx, releaseMedia, err := media.AcquirePayload(ctx)
+		if err != nil {
+			return err
+		}
+		data, mime, err := d.DownloadMedia(mediaCtx, env)
+		releaseMedia()
 		if err != nil {
 			// A real download failure with a live adapter is a REAL failure
 			// (media refund ratio), never a usage error.
@@ -1362,7 +1354,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		if len(data) == 0 {
 			// Bytes came back but there is nothing usable: input was wrong.
-			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya"}
+			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya."}
 		}
 		mime, err = vision.ValidateImage(data, mime)
 		if err != nil {
@@ -1376,7 +1368,7 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		// the raw WebP sticker bytes.
 		pngBytes, err := stickerInputToPNG(image)
 		if err != nil {
-			return &dispatch.UsageError{Message: "sticker-nya ga kebaca, kirim ulang ya."}
+			return &dispatch.UsageError{Message: "stikernya ga kebaca, kirim ulang ya."}
 		}
 		image = pngBytes
 	}

@@ -73,15 +73,6 @@ type ModerationVerdict struct {
 	Matched string // the offending text fragment, when any
 }
 
-// AntilinkVerdict checks msg against the group's antilink mode:
-//
-//	off    → never fires
-//	delete → fires on WhatsApp invite links OR external URLs
-//	kick   → same detection, kick action (requires the bot to be admin)
-func AntilinkVerdict(settings store.GroupSettings, msg string) ModerationVerdict {
-	return antilinkVerdict(settings.AntilinkMode, msg, nil, nil)
-}
-
 // antilinkVerdict is the mode+text core shared by the settings-driven wrapper
 // and the group-feature decision (which carries the mode in the envelope).
 // A non-empty links slice follows v1 utils.js:600-607: only a URL containing
@@ -140,34 +131,7 @@ var botJIDPattern = regexp.MustCompile(`(?i)(^1310\d{5,}@lid$|@bot$|@whatsapp\.b
 // IsBotJID reports whether a JID belongs to a known bot account shape.
 func IsBotJID(jid string) bool { return botJIDPattern.MatchString(strings.ToLower(jid)) }
 
-// AntibotVerdict fires (delete + kick) when antibot is on and senderJID looks
-// like a bot account.
-func AntibotVerdict(settings store.GroupSettings, senderJID string) ModerationVerdict {
-	if !settings.AntibotEnabled {
-		return ModerationVerdict{Action: ActionNone}
-	}
-	if !IsBotJID(senderJID) {
-		return ModerationVerdict{Action: ActionNone}
-	}
-	return ModerationVerdict{Action: ActionKick, Reason: "bot account", Matched: senderJID}
-}
-
 // --- anti-toxic (v1 antitoxic word matcher) ---------------------------------
-
-// AntitoxicVerdict fires a delete when antitoxic is on and msg contains a
-// toxic word (substring match, case-insensitive).
-func AntitoxicVerdict(settings store.GroupSettings, msg string) ModerationVerdict {
-	if !settings.AntitoxicEnabled {
-		return ModerationVerdict{Action: ActionNone}
-	}
-	lower := strings.ToLower(msg)
-	for _, word := range ToxicWords {
-		if strings.Contains(lower, word) {
-			return ModerationVerdict{Action: ActionDelete, Reason: "toxic word", Matched: word}
-		}
-	}
-	return ModerationVerdict{Action: ActionNone}
-}
 
 // --- bancmd / unbancmd (v1 banned_cmds_json) --------------------------------
 

@@ -60,9 +60,15 @@ func TestCapabilityGuideCoversPermittedRoutes(t *testing.T) {
 			t.Errorf("missing permitted alias .%s:\n%s", alias, guide)
 		}
 	}
-	for _, name := range []string{"set", "kick", "grouplink", "internal"} {
+	for _, name := range []string{"set", "internal"} {
 		if capabilityGuideHas(guide, ".", name) {
 			t.Errorf("leaked unavailable route .%s:\n%s", name, guide)
+		}
+	}
+	// Group commands are named once, as something to explain and not to run.
+	for _, name := range []string{"kick", "grouplink"} {
+		if !capabilityGuideHas(guide, ".", name) || capabilityGuideHas(runnableGuide(guide), ".", name) {
+			t.Errorf(".%s must be explain-only here:\n%s", name, guide)
 		}
 	}
 }
@@ -90,9 +96,20 @@ func TestCapabilityGuideOwnerAndHiddenGating(t *testing.T) {
 	if !capabilityGuideHas(guide, ".", "kick") {
 		t.Errorf("group admin missing .kick:\n%s", guide)
 	}
-	if capabilityGuideHas(guide, ".", "grouplink") {
-		t.Errorf("non-bot-admin leaked .grouplink:\n%s", guide)
+	if capabilityGuideHas(runnableGuide(guide), ".", "grouplink") {
+		t.Errorf("non-bot-admin can run .grouplink:\n%s", guide)
 	}
+}
+
+// runnableGuide drops the explain-only lines of a guide.
+func runnableGuide(guide string) string {
+	var out []string
+	for _, line := range strings.Split(guide, "\n") {
+		if !strings.HasPrefix(line, "Ada juga, tapi butuh grup") && !strings.HasPrefix(line, "Fitur tersedia, hanya untuk penjelasan") {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // TestCapabilityGuideUsesLivePrefix proves every example and alias carries the

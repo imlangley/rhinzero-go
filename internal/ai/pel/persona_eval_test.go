@@ -342,7 +342,7 @@ func runEvalVersion(t *testing.T, ctx context.Context, wrap *evalProvider, env c
 				Version: version, Scenario: sc.ID, Family: sc.Family, Turn: i + 1,
 				Response: res.Text, Path: res.Path.String(),
 				PathOK:        runErr == nil && res.Path == turn.ExpectPath,
-				EvidenceLevel: composer.Level(res.Evidence.Runs).String(),
+				EvidenceLevel: []string{"NOTHING READ", "SEARCH SNIPPETS ONLY", "PAGE READ"}[composer.Level(res.Evidence.Runs)],
 				Usage:         res.Usage, DurationMS: time.Since(began).Milliseconds(), Calls: calls,
 			}
 			if runErr != nil {

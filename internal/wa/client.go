@@ -5,6 +5,7 @@
 package wa
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -428,7 +429,7 @@ func applyDeviceOverrides(env config.Env) {
 				v[i] = uint32(n)
 			}
 		}
-		store.SetOSInfo(firstNonEmpty(env.DeviceOSName, store.DeviceProps.GetOs()), v)
+		store.SetOSInfo(cmp.Or(env.DeviceOSName, store.DeviceProps.GetOs()), v)
 	}
 	if env.DeviceBrowser != "" {
 		// Map common browser names onto PlatformType; unknown → Chrome.
@@ -457,15 +458,6 @@ func applyDeviceOverrides(env config.Env) {
 			store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_CHROME.Enum()
 		}
 	}
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // needsPairing reports whether the stored device is genuinely unpaired. The
@@ -520,11 +512,6 @@ func (s *Service) currentClient() *whatsmeow.Client {
 func (s *Service) SetStatusStoryPolicy(fn func() (reactOn bool, emojis []string, readSW bool)) {
 	s.statusStory = fn
 }
-
-// Disconnect cancels the service context, closes the websocket, and joins the
-// service-owned workers. Idempotent; it does not touch the DB (the App closes
-// the store only after this returns).
-func (s *Service) Disconnect() { _ = s.DisconnectContext(context.Background()) }
 
 // DisconnectContext is Disconnect with a join deadline. It returns ctx.Err()
 // if service workers do not finish in time, so the caller can keep the store

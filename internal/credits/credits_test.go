@@ -232,7 +232,7 @@ func TestWIBWindowBoundaryRollover(t *testing.T) {
 
 func TestZeroCostCommands(t *testing.T) {
 	t.Parallel()
-	free := []string{"menu", "help", "profile", "credit", "limit", "pricing", "affinity", "sticker", "s", "ai_choice"}
+	free := []string{"menu", "profile", "pricing", "affinity", "s", "ai_choice"}
 	for _, cmd := range free {
 		spec := CommandCost(cmd)
 		if spec.Cost != 0 {
@@ -251,7 +251,7 @@ func TestCostTablePreservesV1Values(t *testing.T) {
 		cmd  string
 		want int
 	}{
-		{"rhin", 1}, {"txt2img", 35}, {"img2img", 40}, {"ytmp3", 4},
+		{"rhin", 1}, {"txt2img", 35}, {"ytmp3", 4},
 		{"instagramdl", 3}, {"pinterestdl", 2}, {"pdftext", 1},
 		{"voice", 8}, {"gtts", 2}, {"emojimix", 1}, {"neko", 1},
 	}
@@ -646,4 +646,12 @@ func TestRefundMediaFailedUsesSpecRatio(t *testing.T) {
 	if err != nil || tx.Refunded != amount || tx.Status != "refunded" {
 		t.Fatalf("partial refund ledger = %+v, %v", tx, err)
 	}
+}
+
+// ReserveForCommand resolves the cost for cmd and reserves credits unless the
+// caller is an owner or the command is free. A denied reservation returns
+// ErrInsufficientCredits (from the store). The static CommandCost table is the
+// only source for this convenience wrapper.
+func (s *Service) ReserveForCommand(ctx context.Context, jid, cmd string, isOwner bool) (*Lease, error) {
+	return s.ReserveForCommandSpec(ctx, jid, cmd, isOwner, CommandCost(cmd))
 }

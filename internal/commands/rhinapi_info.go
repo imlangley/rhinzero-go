@@ -439,11 +439,11 @@ func (i *rhinapiInfo) renderRandom(ctx context.Context, cc *dispatch.CommandCont
 	item, single := rhinapiInfoRandomPayloadItem(data)
 	if single {
 		caption := infoRandomCaption(data, item)
-		links := catalogCTAs(rhinapiInfoSafeURL(item.URL), "Buka Hasil")
-		if video := rhinapiInfoSafeURL(infoItemField(item, "strYoutube", "stryoutube")); video != "" && video != item.URL {
+		links := catalogCTAs(publicURL(item.URL), "Buka Hasil")
+		if video := publicURL(infoItemField(item, "strYoutube", "stryoutube")); video != "" && video != item.URL {
 			links = append(links, catalogCTAs(video, "Tonton Video")...)
 		}
-		if imageURL := rhinapiInfoSafeURL(item.ImageURL); imageURL != "" {
+		if imageURL := publicURL(item.ImageURL); imageURL != "" {
 			body, err := httpGetBoundedVia(ctx, i.deps.ProviderHTTPClient, i.deps.ProviderLookup, imageURL, int64(maxSendImageBytes), nil)
 			if err == nil && validateImageBytes(body) == nil {
 				if i.deps.Media == nil {
@@ -542,7 +542,7 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 		_, hasQ := flags["q"]
 		_, hasADM4 := flags["adm4"]
 		if (hasQ && hasADM4) || (len(rest) > 0 && (hasQ || hasADM4)) {
-			return nil, &dispatch.UsageError{Message: "isi satu lokasi aja, contoh " + uiCommand(prefix+"cuaca Yogyakarta") + "."}
+			return nil, &dispatch.UsageError{Message: "isi satu lokasi aja. contoh: " + uiCommand(prefix+"cuaca Yogyakarta")}
 		}
 	}
 	if spec.name == "cuaca" && len(rest) > 0 {
@@ -722,7 +722,7 @@ func rhinapiInfoValidateCombo(prefix string, spec rhinapiInfoSpec, flags map[str
 	switch spec.name {
 	case "cuaca":
 		if (flags["adm4"] == "") == (flags["q"] == "") {
-			return &dispatch.UsageError{Message: "isi satu lokasi aja, contoh " + uiCommand(prefix+"cuaca Yogyakarta") + "."}
+			return &dispatch.UsageError{Message: "isi satu lokasi aja. contoh: " + uiCommand(prefix+"cuaca Yogyakarta")}
 		}
 	case "krl":
 		route := flags["from"] != "" || flags["to"] != ""
@@ -807,7 +807,7 @@ func rhinapiInfoValidateCombo(prefix string, spec rhinapiInfoSpec, flags map[str
 			return infoArgError(prefix, spec, "isiannya belum ada nih.")
 		}
 		if flags["partner"] != "" && flags["name"] == "" {
-			return infoArgError(prefix, spec, "nama kamu juga diisi ya.")
+			return infoArgError(prefix, spec, "nama lu juga diisi ya.")
 		}
 	case "random":
 		if flags["tags"] != "" && flags["source"] != "waifu" && flags["source"] != "neko" {
@@ -898,16 +898,6 @@ func rhinapiInfoEmpty(d rhinapiInfoData) bool {
 		d.City == "" && d.Date == "" && d.Time == "" && len(d.Status) == 0 && len(d.Nameservers) == 0 && len(d.Fields) == 0
 }
 
-func rhinapiInfoSafeURL(value string) string {
-	if value == "" || !isPublicHTTPURL(value) {
-		return ""
-	}
-	u, err := url.Parse(value)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return ""
-	}
-	return value
-}
 func rhinapiInfoCell(value string, max int) string {
 	value = strings.Join(strings.Fields(value), " ")
 	r := []rune(value)

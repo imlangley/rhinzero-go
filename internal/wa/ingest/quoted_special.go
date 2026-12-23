@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -63,13 +64,13 @@ func DescribeQuotedSpecialContent(raw *waE2E.Message) string {
 }
 
 func describePoll(poll *waE2E.PollCreationMessage) string {
-	name := truncateRunes(strings.TrimSpace(poll.GetName()), quotedSpecialNameMax)
+	name := media.CutRunes(strings.TrimSpace(poll.GetName()), quotedSpecialNameMax)
 	options := make([]string, 0, quotedSpecialPollOpts)
 	for _, opt := range poll.GetOptions() {
 		if len(options) == quotedSpecialPollOpts {
 			break
 		}
-		if label := truncateRunes(strings.TrimSpace(opt.GetOptionName()), quotedSpecialOptionMax); label != "" {
+		if label := media.CutRunes(strings.TrimSpace(opt.GetOptionName()), quotedSpecialOptionMax); label != "" {
 			options = append(options, label)
 		}
 	}
@@ -82,7 +83,7 @@ func describePoll(poll *waE2E.PollCreationMessage) string {
 // describeContact renders only the display name, or the array size when the
 // array has no name. The vcard is deliberately never read (phone privacy).
 func describeContact(displayName string, count int, isArray bool) string {
-	if name := truncateRunes(strings.TrimSpace(displayName), quotedSpecialNameMax); name != "" {
+	if name := media.CutRunes(strings.TrimSpace(displayName), quotedSpecialNameMax); name != "" {
 		return fmt.Sprintf("[kontak: %s]", name)
 	}
 	if isArray {
@@ -94,9 +95,9 @@ func describeContact(displayName string, count int, isArray bool) string {
 // describeLocation emits coordinates only when both values are present, finite
 // and in range; a missing/NaN/out-of-range side is never replaced with 0.
 func describeLocation(kind, name, address string, lat, lng *float64) string {
-	label := truncateRunes(strings.TrimSpace(name), quotedSpecialNameMax)
+	label := media.CutRunes(strings.TrimSpace(name), quotedSpecialNameMax)
 	if label == "" {
-		label = truncateRunes(strings.TrimSpace(address), quotedSpecialNameMax)
+		label = media.CutRunes(strings.TrimSpace(address), quotedSpecialNameMax)
 	}
 	coords := ""
 	if lat != nil && lng != nil && validLat(*lat) && validLng(*lng) {
@@ -110,14 +111,3 @@ func describeLocation(kind, name, address string, lat, lng *float64) string {
 
 func validLat(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= -90 && v <= 90 }
 func validLng(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= -180 && v <= 180 }
-
-func truncateRunes(s string, max int) string {
-	if max <= 0 || len(s) <= max {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
-}

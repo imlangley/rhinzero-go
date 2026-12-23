@@ -424,7 +424,7 @@ func searchUsage(description string, usage ...string) string {
 
 // unavailable is the "wiring not ready" no-work path (nil client or media).
 func unavailable() error {
-	return &dispatch.UsageError{Message: "fitur pencarian gambar belum siap nih, coba lagi bentar ya."}
+	return &dispatch.UsageError{Message: "fitur pencarian gambar" + NotReady}
 }
 
 // interactiveTap reports whether the frame is a button/list tap rather than a
@@ -1148,7 +1148,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 		// (sendPinterestCarousel: data.slice(offset, offset+amount)).
 		offset := (q.Page - 1) * q.Amount
 		if offset >= len(urls) {
-			return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
+			return &dispatch.UsageError{Message: "hasil berikutnya udah habis."}
 		}
 		end := min(offset+q.Amount, len(urls))
 		total := end - offset
@@ -1185,7 +1185,7 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("ubah hasil pinterest jadi sticker",
+		usageText := searchUsage("ubah hasil pinterest jadi stiker",
 			prefix+"pinsticker [kata kunci]",
 			prefix+"pinstik [kata kunci]")
 		if !sc.ready() {
@@ -1280,14 +1280,14 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 				// Typed jump: no cursor, keep v1's arithmetic slice.
 				offset := (q.Page - 1) * q.Amount
 				if offset >= len(pool) {
-					return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
+					return &dispatch.UsageError{Message: "hasil berikutnya udah habis."}
 				}
 				pool = pool[offset:]
 				shown = offset
 			}
 		}
 		if len(pool) == 0 {
-			return &dispatch.UsageError{Message: "Hasil berikutnya udah habis."}
+			return &dispatch.UsageError{Message: "hasil berikutnya udah habis."}
 		}
 		// 20 is the existing safe pool cap; a page never scans the whole provider.
 		candidates := pool
@@ -1631,10 +1631,10 @@ func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
 			// trusted roster state instead (re-checked on every tap replay).
 			if !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: "Mode R-18 cuma bisa dipakai owner bot atau admin grup."}
+				return &dispatch.UsageError{Message: "mode R-18 cuma bisa dipakai owner bot atau admin grup."}
 			}
 			if !q.Confirm {
-				return &dispatch.UsageError{Message: "Mode ini bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
+				return &dispatch.UsageError{Message: "mode ini bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
 			}
 			allowNSFW = true
 		}
@@ -1761,7 +1761,7 @@ func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
 			// a pager tap is a new request and asks again.
 			if !isConfirmedSearch(ctx) {
 				if sc.deps == nil || sc.deps.Confirms == nil || sc.deps.InteractiveSender == nil {
-					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW-nya belum bisa dipakai nih, coba lagi bentar ya."}
+					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW-nya" + NotReady}
 				}
 				rawArgs := fmt.Sprintf("%s --geser %d --page %d --confirm", q.Text, q.Amount, q.Page)
 				inv := dispatch.NestedInvocation{

@@ -124,7 +124,7 @@ func broadcastUsageHintFor(prefix string) string {
 var broadcastUsageHint = broadcastUsageHintFor(".")
 
 const (
-	broadcastNotReady        = "broadcast-nya belum aktif nih"
+	broadcastNotReady        = "broadcast-nya" + NotReady
 	broadcastNoAdapter       = "gua belum bisa ambil daftar grup nih, bentar ya"
 	broadcastEmptyDraft      = "isi broadcast-nya kosong nih"
 	broadcastReplayBlocked   = "konten sekali lihat atau sementara ga bisa gua terusin ya"
@@ -1003,7 +1003,7 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	if err != nil {
 		st.drop(key)
 		if errors.Is(err, ErrGroupListRateLimited) {
-			return &dispatch.UsageError{Message: "WhatsApp lagi ngebatesin daftar grup nih, coba lagi beberapa menit ya"}
+			return &dispatch.UsageError{Message: "WhatsApp lagi ngebatesin daftar grup nih, coba lagi beberapa menit ya."}
 		}
 		return fmt.Errorf("broadcast list groups: %w", err)
 	}
@@ -1014,7 +1014,7 @@ func (st *broadcastState) chooseMode(ctx context.Context, cc *dispatch.CommandCo
 	}
 	if len(targets) == 0 {
 		st.drop(key)
-		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
+		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih."}
 	}
 	sess.step = broadcastStepTarget
 	sess.mode = mode
@@ -1135,7 +1135,7 @@ func (st *broadcastState) chooseTargets(ctx context.Context, cc *dispatch.Comman
 	case strings.HasPrefix(choice, "hapus "):
 		kind, indexes := parseBroadcastSelection(strings.TrimSpace(choice[len("hapus "):]), len(sess.groups))
 		if kind != "indexes" {
-			return &dispatch.UsageError{Message: "nomor target yang mau lu hapus ga bener nih"}
+			return &dispatch.UsageError{Message: "nomor target yang mau lu hapus ga bener nih."}
 		}
 		sess.selected = removeBroadcastIndexes(sess.selected, indexes)
 		if err := st.set(key, sess); err != nil {
@@ -1894,7 +1894,7 @@ func renderBroadcastTargets(sess broadcastSession, prefixes ...string) string {
 // one scrollable native list (no pages, no navigation rows, no aggregate badge).
 func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	if len(sess.groups) == 0 {
-		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih"}
+		return &dispatch.UsageError{Message: "ga ada grup yang bisa dipilih buat broadcast nih."}
 	}
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	body := renderBroadcastTargets(sess, prefix)

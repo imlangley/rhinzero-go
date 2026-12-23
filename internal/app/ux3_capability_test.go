@@ -27,6 +27,24 @@ func TestUX3HidetagKnowledgeIsNotPermission(t *testing.T) {
 	}
 }
 
+// In a private chat every public group command stays known to the model, and a
+// question in plain words finds the usage without naming the command.
+func TestGuideKnowsGroupCommandsInPrivateChat(t *testing.T) {
+	a, _ := e2eApp(t)
+	g := buildCapabilityGuide(a.Router.Routes(), ".", "gimana cara atur pesan sambutan?", capabilityAccess{})
+	for _, r := range a.Router.Routes() {
+		if s := r.Spec; !s.Hidden && !s.OwnerOnly && !s.PrivateOnly && !strings.Contains(g, "."+s.Name) {
+			t.Errorf("guide never names .%s", s.Name)
+		}
+	}
+	if !strings.Contains(g, ".setwelcome <jenis> [teks]") {
+		t.Error("the setwelcome usage is missing from the guide")
+	}
+	if len(g) > capabilityGuideBudget {
+		t.Errorf("guide = %d bytes, over the %d budget", len(g), capabilityGuideBudget)
+	}
+}
+
 func TestUX3HidetagDirectQuestionPrompt(t *testing.T) {
 	a, replies, _, _ := outputRuntimeApp(t)
 	p := wirePassive(t, a, "Fitur ini hanya untuk admin grup.", false)

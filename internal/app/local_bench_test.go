@@ -23,7 +23,7 @@ func BenchmarkLocalSchedulerSubmitRun(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		done := make(chan struct{})
-		s.submitOrdinary(func(context.Context) { close(done) })
+		s.enqueue(s.ordinary, func(context.Context) { close(done) })
 		<-done
 	}
 }
@@ -49,7 +49,7 @@ func BenchmarkLocalSchedulerDrainQueued(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		s := newScheduler(context.Background(), nil)
 		for j := 0; j < 8; j++ {
-			s.submitControl(func(context.Context) {})
+			s.enqueue(s.control, func(context.Context) {})
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := s.close(ctx); err != nil {

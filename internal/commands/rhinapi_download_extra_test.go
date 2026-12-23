@@ -19,7 +19,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 func canonicalDownloadJSON(t *testing.T, data map[string]any) []byte {
@@ -79,7 +78,7 @@ func TestSpotifyQueryIsClarifiedNotCalledInvalidLink(t *testing.T) {
 	cc, msgr := extraCommandContext("spotify", "", "a sorrowful reunion")
 	err := newExtraDownloader(deps).spotifyCmd()(context.Background(), cc)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "butuh link lagu Spotify") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "butuh tautan lagu Spotify") {
 		t.Fatalf("spotify query err = %v, want link-only usage hint", err)
 	}
 	if apiCalls != 0 || len(msgr.replies) != 0 || len(media.audios) != 0 {
@@ -811,6 +810,8 @@ func TestRhinAPIDownloadExtraMediaFireNoFallbackOnIneligibleFailures(t *testing.
 // regressions: it counts every content send verb and returns a configurable
 // error so an ambiguous first send can be observed across redeliveries.
 type countingDocMedia struct {
+	noopMessenger
+
 	mu        sync.Mutex
 	docs      int
 	captions  int
@@ -825,11 +826,7 @@ type countingDocMedia struct {
 func (m *countingDocMedia) ReplyText(context.Context, string, string, string, string) error {
 	return nil
 }
-func (m *countingDocMedia) React(context.Context, string, string, string) error { return nil }
-func (m *countingDocMedia) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (m *countingDocMedia) Send(context.Context, string, *waE2E.Message) error { return nil }
+
 func (m *countingDocMedia) SendSticker(context.Context, string, string, []byte) error {
 	return nil
 }

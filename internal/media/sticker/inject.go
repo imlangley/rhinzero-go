@@ -80,17 +80,3 @@ func ExtractMetadata(webpBytes []byte) (Metadata, error) {
 	}
 	return Metadata{}, errors.New("no EXIF chunk in WebP")
 }
-
-// HasEXIF reports whether the WebP already carries an EXIF chunk.
-func HasEXIF(webpBytes []byte) (bool, error) {
-	chunks, err := parseContainer(webpBytes)
-	if err != nil {
-		return false, err
-	}
-	for _, c := range chunks {
-		if c.FourCC == "EXIF" {
-			return true, nil
-		}
-	}
-	return false, nil
-}

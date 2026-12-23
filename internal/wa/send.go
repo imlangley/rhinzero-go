@@ -1128,21 +1128,33 @@ func (s *Sender) PrepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Messa
 }
 
 func (s *Sender) prepareMedia(ctx context.Context, spec MediaSpec) (*waE2E.Message, error) {
-	if s.upload != nil {
-		return prepareMedia(ctx, spec, s.upload)
-	}
-	client := s.activeClient()
-	if client == nil {
-		return nil, whatsmeow.ErrNotConnected
+	upload := s.upload
+	if upload == nil {
+		client := s.activeClient()
+		if client == nil {
+			return nil, whatsmeow.ErrNotConnected
+		}
+		upload = func(ctx context.Context, data []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+			if int64(len(data)) <= streamUploadThresholdBytes {
+				return client.Upload(ctx, data, appInfo)
+			}
+			// A large buffered payload streams through whatsmeow's temp file
+			// instead of the extra whole-buffer copy client.Upload makes.
+			return client.UploadReader(ctx, bytes.NewReader(data), nil, appInfo)
+		}
 	}
 	return prepareMedia(ctx, spec, func(ctx context.Context, data []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
-		if int64(len(data)) <= streamUploadThresholdBytes {
-			return client.Upload(ctx, data, appInfo)
-		}
-		// A large buffered payload streams through whatsmeow's temp file
-		// instead of the extra whole-buffer copy client.Upload makes.
-		return client.UploadReader(ctx, bytes.NewReader(data), nil, appInfo)
+		ctx, cancel := context.WithTimeout(ctx, uploadTimeout(int64(len(data))))
+		defer cancel()
+		return upload(ctx, data, appInfo)
 	})
+}
+
+// uploadTimeout bounds one media upload: whatsmeow's media client has no
+// deadline, so a silent server would hold the worker until restart. One minute
+// plus the time the bytes need at 512 KiB/s; a healthy upload never gets near.
+func uploadTimeout(size int64) time.Duration {
+	return time.Minute + time.Duration(size/(512<<10))*time.Second
 }
 
 // SendMedia uploads the media to WhatsApp servers and sends the typed message.

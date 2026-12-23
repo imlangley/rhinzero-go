@@ -614,7 +614,7 @@ func infoNewsType(kind string) string {
 // infoNewsURL keeps the article link safe while dropping tracking parameters
 // (utm_*, fbclid, ...) that only wrap the URL across many chat lines.
 func infoNewsURL(raw string) string {
-	safe := rhinapiInfoSafeURL(raw)
+	safe := publicURL(raw)
 	if safe == "" {
 		return ""
 	}
@@ -1170,9 +1170,9 @@ func infoAksaraSections(data rhinapiInfoData) []string {
 		label := direction
 		switch direction {
 		case "latin-jawa":
-			label = "Latin → Jawa"
+			label = "Latin ke Jawa"
 		case "jawa-latin":
-			label = "Jawa → Latin"
+			label = "Jawa ke Latin"
 		}
 		lines = append(lines, uiFact("Arah", label))
 	}

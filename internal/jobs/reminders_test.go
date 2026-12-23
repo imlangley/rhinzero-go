@@ -412,3 +412,25 @@ func TestDispatchNilSenderClaimsNothing(t *testing.T) {
 		t.Fatalf("row not left pending: %+v", list)
 	}
 }
+
+// SendFunc is the plain-text sender most tests here use.
+type SendFunc func(ctx context.Context, chatJID, messageID, text string) error
+
+// DispatchDueReminders runs one budgeted pass with a plain-text sender.
+func DispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
+	pctx, cancel := context.WithTimeout(ctx, DeliveryPassBudget)
+	defer cancel()
+	return dispatchDueReminders(pctx, db, send, now)
+}
+
+// dispatchDueReminders adapts the legacy SendFunc API onto the shared pass so
+// the existing tests and callers keep their behavior unchanged.
+func dispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
+	var occ OccurrenceSendFunc
+	if send != nil {
+		occ = func(ctx context.Context, d ReminderDelivery) error {
+			return send(ctx, d.Reminder.ChatJID, d.MessageID, d.Text)
+		}
+	}
+	return dispatchOccurrences(ctx, db, occ, now)
+}

@@ -1020,3 +1020,14 @@ func TestConvertWatchdogTracksProgress(t *testing.T) {
 		}
 	})
 }
+
+// transcode stages src into a private temp dir and runs one ffmpeg pass.
+// inArgs are pre-input flags; outArgs already carry the explicit -f muxer.
+func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byte, error) {
+	dir, inPath, err := stageSource(ctx, "rhinzero-conv-", src)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	return runConvert(ctx, dir, inPath, inArgs, outArgs)
+}

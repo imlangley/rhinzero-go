@@ -158,20 +158,10 @@ func TestW5RefSchemaAdvertisedButNotOnMenu(t *testing.T) {
 	}
 }
 
-// TestW5RefManifestReconciled keeps the catalog size and the inventory-only
-// boundary intact: composition adds a field, never a descriptor or a hidden
-// offered tool.
+// TestW5RefManifestReconciled keeps the catalog size intact: composition adds a
+// field, never a descriptor.
 func TestW5RefManifestReconciled(t *testing.T) {
-	if len(All()) != 73+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest = %d, want 73 legacy + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
-	}
-	notOffered := 0
-	for _, d := range All() {
-		if d.NotOffered {
-			notOffered++
-		}
-	}
-	if notOffered != 8 {
-		t.Fatalf("inventory-only = %d, want 8", notOffered)
+	if len(All()) != 93+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest = %d, want 93 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
@@ -521,51 +520,20 @@ func normalize(v any) any {
 	}
 }
 
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return s
-	}
-	if utf16Len(s) <= max {
-		return s
-	}
-	// v1 parity: JavaScript character budgets are UTF-16 code units. Cut at a
-	// rune boundary without splitting a surrogate pair.
-	out := make([]rune, 0, len(s))
-	used := 0
-	for _, r := range s {
-		n := utf16.RuneLen(r)
-		if used+n > max {
-			break
-		}
-		out = append(out, r)
-		used += n
-	}
-	return string(out)
-}
-
 // truncateResult bounds a tool result to max UTF-16 units and reports whether a
 // cut happened. A cut always leaves an explicit marker that fits the budget, so
 // a clipped result is never mistaken for a complete one. Callers that emit
 // structured JSON should already fit their output at the source.
 func truncateResult(s string, max int) (string, bool) {
-	if max <= 0 || utf16Len(s) <= max {
+	if max <= 0 || ai.UTF16Len(s) <= max {
 		return s, false
 	}
-	marker := utf16Len(resultTruncMarker)
+	marker := ai.UTF16Len(resultTruncMarker)
 	if max <= marker {
 		// Budget too small to hold the marker; the cut itself is the only signal.
-		return truncateRunes(s, max), true
+		return ai.CutUTF16(s, max), true
 	}
-	return truncateRunes(s, max-marker) + resultTruncMarker, true
-}
-
-// utf16Len mirrors JavaScript String.length for budget/reserve arithmetic.
-func utf16Len(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
-	}
-	return n
+	return ai.CutUTF16(s, max-marker) + resultTruncMarker, true
 }
 
 // Compile the short-reply pattern once at package init. Mirrors v1

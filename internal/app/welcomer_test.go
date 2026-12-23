@@ -389,7 +389,7 @@ func TestOrderNoticeExactTypedPayload(t *testing.T) {
 		order.GetStatus() != waE2E.OrderMessage_INQUIRY || order.GetSurface() != waE2E.OrderMessage_CATALOG {
 		t.Fatalf("order identity = %q/%d/%v/%v", order.GetOrderID(), order.GetItemCount(), order.GetStatus(), order.GetSurface())
 	}
-	if order.GetMessage() != "Hai 628111" || order.GetTotalCurrencyCode() != "Selamat datang di group Grup" {
+	if order.GetMessage() != "Hai 628111" || order.GetTotalCurrencyCode() != "Selamat datang di grup Grup" {
 		t.Fatalf("order text = %q / %q", order.GetMessage(), order.GetTotalCurrencyCode())
 	}
 	if order.GetSellerJID() != owner || order.GetToken() != token {
@@ -433,7 +433,7 @@ func TestLeaveOrderUsesByeGreetingAndSubject(t *testing.T) {
 		t.Fatalf("leave order notice not sent: %d sends", len(sends))
 	}
 	order := sends[0].GetOrderMessage()
-	if order.GetMessage() != "Byee 628111" || order.GetTotalCurrencyCode() != "Selamat tinggal dari group Grup" {
+	if order.GetMessage() != "Byee 628111" || order.GetTotalCurrencyCode() != "Selamat tinggal dari grup Grup" {
 		t.Fatalf("leave order text = %q / %q", order.GetMessage(), order.GetTotalCurrencyCode())
 	}
 }
@@ -625,7 +625,7 @@ func TestWelcomeOrderTokenIsFreshRandom32ByteBase64(t *testing.T) {
 }
 
 func TestNoticePriceAmount1000CoercesLikeZapoInt64(t *testing.T) {
-	if got := noticePriceAmount1000("Selamat datang di group Grup"); got != 0 {
+	if got := noticePriceAmount1000("Selamat datang di grup Grup"); got != 0 {
 		t.Fatalf("nonnumeric subject = %d, want 0", got)
 	}
 	if got := noticePriceAmount1000("12345"); got != 12345 {
@@ -833,7 +833,7 @@ func TestWelcomeLinkPreviewExactProto(t *testing.T) {
 	if ad == nil {
 		t.Fatal("externalAdReply missing")
 	}
-	if ad.GetTitle() != "Hai Budi" || ad.GetBody() != "Selamat datang di group Grup" {
+	if ad.GetTitle() != "Hai Budi" || ad.GetBody() != "Selamat datang di grup Grup" {
 		t.Fatalf("ad title/body = %q / %q", ad.GetTitle(), ad.GetBody())
 	}
 	if ad.GetThumbnailURL() != "https://cdn.example.invalid/photo?sig=x" ||
@@ -884,7 +884,7 @@ func TestLeaveLinkPreviewExactStrings(t *testing.T) {
 	}
 	ad := ext.GetContextInfo().GetExternalAdReply()
 	if ad == nil || ad.GetTitle() != "Byee 628111" ||
-		ad.GetBody() != "Selamat tinggal dari group Grup" {
+		ad.GetBody() != "Selamat tinggal dari grup Grup" {
 		t.Fatalf("leave ad = %+v", ad)
 	}
 }
@@ -1103,4 +1103,17 @@ func TestWelcomeForeignDigitsInMetadataBecomeLabels(t *testing.T) {
 	if !strings.Contains(n.Text, "anggota") {
 		t.Fatalf("description token not neutralized: %q", n.Text)
 	}
+}
+
+// noticeFor is the text-only gate; no other v1 type may degrade into a text
+// notice. noticeText is the shared caption renderer for text and image leaves.
+func noticeFor(gs store.GroupSettings, feats store.GroupFeatures, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
+	if noticeType(feats, isLeave) != noticeTypeText {
+		return welcomeNotice{}, false
+	}
+	n, ok := noticeText(gs, isLeave, participants, subject, desc)
+	if ok {
+		n.Type = noticeTypeText
+	}
+	return n, ok
 }

@@ -25,7 +25,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,6 +42,7 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/relay"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
@@ -80,7 +80,7 @@ const (
 
 // mediaToolsUnavailableHint is the regular-member copy when the RhinAPI or
 // maker provider is not configured. It names the feature, never the env variable.
-const mediaToolsUnavailableHint = "fitur ini belum aktif nih, bilang owner ya buat ngaktifinnya"
+const mediaToolsUnavailableHint = "fitur ini" + NotEnabled
 
 // MediaTooLargeError is the WA adapter's typed oversize rejection: Size is the
 // declared FileLength or the fetched byte count, Cap the kind's inbound bound.
@@ -325,7 +325,12 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 			return nil, "", false, err
 		}
 	}
-	data, mime, err := m.deps.DownloadMedia(ctx, env)
+	mediaCtx, release, err := media.AcquirePayload(ctx)
+	if err != nil {
+		return nil, "", false, err
+	}
+	data, mime, err := m.deps.DownloadMedia(mediaCtx, env)
+	release()
 	if err != nil {
 		// A real download failure stays a real failure (MarkMediaFailed and the
 		// same refund path); a command may only replace its generic prefix.
@@ -424,7 +429,7 @@ func (m *mediaToolsRegistry) termaiCDNURL(ctx context.Context, data []byte, mime
 	if err != nil {
 		return "", fmt.Errorf("upload: %w", err)
 	}
-	if !isPublicHTTPURL(link) {
+	if publicURL(link) == "" {
 		return "", errors.New("upload: provider tidak mengembalikan URL http(s)")
 	}
 	return link, nil
@@ -434,7 +439,7 @@ func (m *mediaToolsRegistry) termaiCDNURL(ctx context.Context, data []byte, mime
 // SSRF-safe seam and validates BOTH the content type and the decoded
 // dimensions, so a JSON/HTML error body can never be sent as an image.
 func (m *mediaToolsRegistry) downloadProviderImage(ctx context.Context, rawURL string) ([]byte, error) {
-	if !isPublicHTTPURL(rawURL) {
+	if publicURL(rawURL) == "" {
 		return nil, errors.New("provider image url bukan http(s)")
 	}
 	data, err := m.u.ud.fetchGet(ctx, rawURL, media.MaxMediaToolBytes, imageAcceptRe)
@@ -510,23 +515,6 @@ func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
 		}
 		return nil
 	}
-}
-
-// parseRemini reads v1's `{data:{url, run_Time}}` envelope.
-func parseRemini(body []byte) (imageURL, runTime string, err error) {
-	var payload struct {
-		Data *struct {
-			URL     string `json:"url"`
-			RunTime string `json:"run_Time"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", "", fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	if payload.Data == nil || strings.TrimSpace(payload.Data.URL) == "" {
-		return "", "", errors.New("provider tidak mengembalikan gambar")
-	}
-	return strings.TrimSpace(payload.Data.URL), strings.TrimSpace(payload.Data.RunTime), nil
 }
 
 // ── .enhance / .upscale (tools.js:359) ─────────────────────────────────────
@@ -720,14 +708,10 @@ func videoEnhanceFailureNote(note string, err error) error {
 
 func videoEnhancePostFailure(postErr error) error {
 	wrapped := fmt.Errorf("video enhance: %w", postErr)
-	note := relay.HumanizeEnhanceError("")
-	var provider *relay.EnhanceFailure
-	if errors.As(postErr, &provider) && strings.TrimSpace(provider.Note) != "" {
-		note = provider.Note
-	}
+	note := personaOutageNote
 	var apiErr *rhinapi.Error
 	if errors.As(postErr, &apiErr) && apiErr.Status == 524 {
-		note = relay.HumanizeEnhanceError("cloudflare 524")
+		note = videoEnhanceTimeoutNote
 	}
 	return videoEnhanceFailureNote(note, wrapped)
 }
@@ -870,52 +854,6 @@ func detectionBoundsFromCanonical(b *canonicalTextBounds) *detectionBounds {
 		return nil
 	}
 	return out
-}
-
-// parseObjectDetection reads the legacy `{status, url, DetectedObjects[]}` body
-// for parser coverage only; the live handler consumes the canonical ai.detect
-// TextResult via detectionFromCanonical.
-func parseObjectDetection(body []byte) (detectionResult, error) {
-	var payload struct {
-		Status  string `json:"status"`
-		URL     string `json:"url"`
-		Objects []struct {
-			Label  string  `json:"Label"`
-			Score  float64 `json:"Score"`
-			Bounds *struct {
-				X      *float64 `json:"X"`
-				Y      *float64 `json:"Y"`
-				Width  *float64 `json:"Width"`
-				Height *float64 `json:"Height"`
-			} `json:"Bounds"`
-		} `json:"DetectedObjects"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return detectionResult{}, fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	out := detectionResult{Status: boundLabel(payload.Status), URL: strings.TrimSpace(payload.URL)}
-	if out.URL == "" {
-		return detectionResult{}, errors.New("provider tidak mengembalikan URL gambar")
-	}
-	if len(payload.Objects) > maxDetectionObjects {
-		out.Truncated = true
-		payload.Objects = payload.Objects[:maxDetectionObjects]
-	}
-	for _, o := range payload.Objects {
-		var bounds *detectionBounds
-		if o.Bounds != nil {
-			bounds = &detectionBounds{
-				X: o.Bounds.X, Y: o.Bounds.Y, Width: o.Bounds.Width, Height: o.Bounds.Height,
-			}
-			if bounds.X == nil && bounds.Y == nil && bounds.Width == nil && bounds.Height == nil {
-				bounds = nil
-			}
-		}
-		out.Objects = append(out.Objects, detectedObject{
-			Label: boundLabel(o.Label), Score: o.Score, Bounds: bounds,
-		})
-	}
-	return out, nil
 }
 
 // boundLabel caps a provider-provided label (v1 tools.js:829 rendered it raw).
@@ -1063,28 +1001,6 @@ func whatMusicTitle(artist, title string) string {
 	return strings.Join(parts, ", ")
 }
 
-// parseWhatMusic reads v1's `{data:{artists,title}}` body for the legacy parser
-// test only; the live .whatmusic handler consumes the canonical RhinAPI
-// TextResult and rejects an empty artist/title instead of fabricating "Gatau deh".
-func parseWhatMusic(body []byte) (string, error) {
-	var payload struct {
-		Data *struct {
-			Artists string `json:"artists"`
-			Title   string `json:"title"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	if payload.Data == nil {
-		return "Gatau deh", nil
-	}
-	if title := whatMusicTitle(payload.Data.Artists, payload.Data.Title); title != "" {
-		return title, nil
-	}
-	return "Gatau deh", nil
-}
-
 // ── .transcribe family (tools.js:582 + services/media/transcribe.js) ───────
 
 func transcribeUsage(prefix string) string {
@@ -1130,52 +1046,6 @@ func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	}
 }
 
-// parseTranscribe accepts v1's three shapes: a bare string, `{text}`, or
-// `{result}`/`{transcript}` at the top level or inside ONE `data` object
-// (services/media/transcribe.js:28-34 normalizes `result?.data ?? result`).
-// Nesting is bounded to maxTranscribeDepth so a hostile body cannot drive
-// unbounded recursion/allocations; past the bound it fails closed.
-func parseTranscribe(body []byte) (string, error) {
-	return parseTranscribeDepth(body, 0)
-}
-
-const maxTranscribeDepth = 8
-
-func parseTranscribeDepth(body []byte, depth int) (string, error) {
-	if depth > maxTranscribeDepth {
-		return "", errors.New("respons provider terlalu bersarang")
-	}
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return "", errors.New("respons provider kosong")
-	}
-	var asString string
-	if json.Unmarshal(trimmed, &asString) == nil {
-		if s := strings.TrimSpace(asString); s != "" {
-			return s, nil
-		}
-		return "", errors.New("provider tidak mengembalikan transkrip")
-	}
-	var envelope struct {
-		Text       string          `json:"text"`
-		Result     string          `json:"result"`
-		Transcript string          `json:"transcript"`
-		Data       json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(trimmed, &envelope); err != nil {
-		return "", fmt.Errorf("respons provider tidak valid: %w", err)
-	}
-	for _, candidate := range []string{envelope.Text, envelope.Result, envelope.Transcript} {
-		if s := strings.TrimSpace(candidate); s != "" {
-			return s, nil
-		}
-	}
-	if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
-		return parseTranscribeDepth(envelope.Data, depth+1)
-	}
-	return "", errors.New("provider tidak mengembalikan transkrip")
-}
-
 // ── .iqc / .iqc-wa (maker.js:746) ──────────────────────────────────────────
 
 // iqcUsageFor renders the IQC hint with the live command prefix.
@@ -1211,7 +1081,7 @@ func splitIQCArgs(raw, cmd string, prefixes ...string) (text, timestamp string, 
 		timestamp = strings.TrimSpace(strings.SplitN(after, "--", 2)[0])
 	}
 	if timestamp != "" && !hhmmRe.MatchString(timestamp) {
-		return "", "", &dispatch.UsageError{Message: "format timestamp-nya harus HH:MM ya, contoh " + uiCommand(prefix+cmd+" halo --timestamp=19:00")}
+		return "", "", &dispatch.UsageError{Message: "format timestamp-nya harus HH:MM ya. contoh: " + uiCommand(prefix+cmd+" halo --timestamp=19:00")}
 	}
 	if timestamp == "" {
 		timestamp = time.Now().In(wibZone).Format("15:04")
@@ -1219,25 +1089,7 @@ func splitIQCArgs(raw, cmd string, prefixes ...string) (text, timestamp string, 
 	return text, timestamp, nil
 }
 
-// parseIQCArgs keeps the non-reply contract: text is mandatory.
-func parseIQCArgs(raw, cmd string, prefixes ...string) (text, timestamp string, err error) {
-	text, timestamp, err = splitIQCArgs(raw, cmd, prefixes...)
-	if err != nil {
-		return "", "", err
-	}
-	if text == "" {
-		prefix := ""
-		if len(prefixes) > 0 {
-			prefix = menuPrefix(prefixes[0])
-		}
-		return "", "", &dispatch.UsageError{Message: iqcUsageFor(prefix, cmd)}
-	}
-	return text, timestamp, nil
-}
-
-// wibZone is the fixed +7 offset used by v1's Asia/Jakarta formatter. WIB has
-// no DST, so a fixed zone is exact and needs no tzdata.
-var wibZone = time.FixedZone("WIB", 7*60*60)
+var wibZone = store.WIB
 
 // ── .ngl / .fake-ngl (maker.js:788) ────────────────────────────────────────
 
@@ -1253,7 +1105,7 @@ func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1336,7 +1188,7 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1377,7 +1229,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil || m.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1537,23 +1389,10 @@ func boundReply(s string) (string, bool) {
 	return s, true
 }
 
-// isPublicHTTPURL is the cheap scheme/host pre-check; the fetch seam re-validates
-// the host and pins every resolved address.
-func isPublicHTTPURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" || u.User != nil {
-		return false
-	}
-	return u.Scheme == "http" || u.Scheme == "https"
-}
-
 // validatePublicToolURL is the pre-flight SSRF guard for the POST seam: the
 // same ai/tools check the GET seam performs, so a keyed POST can never reach a
 // private address or a URL carrying credentials.
 func validatePublicToolURL(ctx context.Context, lookup tools.LookupFunc, raw string) (string, error) {
-	if !isPublicHTTPURL(raw) {
-		return "", errors.New("URL provider tidak valid")
-	}
 	parsed, err := tools.ValidatePublicURL(ctx, raw, lookup)
 	if err != nil {
 		return "", sanitizeFetchError(err)

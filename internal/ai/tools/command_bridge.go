@@ -20,15 +20,14 @@ const invalidActionHint = "format aksi AI-nya ga valid. coba sekali lagi dengan 
 // closed instead of exposing descriptors without an executor.
 //
 // Output descriptors are included so the parent output callback can own
-// delivery. The existing native memory_save tool is not duplicated, and
-// inventory-only source declarations are not offered.
+// delivery. The existing native memory_save tool is not duplicated.
 func NewCommandTools(backend func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error)) []ai.Tool {
 	if backend == nil {
 		return nil
 	}
 	var out []ai.Tool
 	for _, d := range actions.All() {
-		if d.Native || d.NotOffered {
+		if d.Native {
 			continue
 		}
 		if d.Command == "" && !d.Output && !d.Routed() {

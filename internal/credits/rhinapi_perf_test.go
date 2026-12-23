@@ -16,8 +16,6 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"jawab", "jawab", 0, "status"},
 		{"batalkuis", "batalkuis", 0, "status"},
 		{"kuis", "kuis", 1, "utility"},
-		{"mlbbapi", "mlbbapi", 1, "utility"},
-		{"gameapi", "gameapi", 1, "utility"},
 		{"mlbb", "mlbb", 1, "utility"},
 		{"kataloggame", "kataloggame", 1, "utility"},
 		{"carigambar", "carigambar", 2, "media"},
@@ -43,10 +41,6 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"cari", "cari", 1, "utility"},
 		{"carivideo", "carivideo", 3, "download"},
 		{"kbbi", "kbbi", 1, "utility"},
-		{"apianime", "apianime", 1, "utility"},
-		{"apikomik", "apikomik", 1, "utility"},
-		{"apifilm", "apifilm", 1, "utility"},
-		{"apidrama", "apidrama", 1, "utility"},
 		{"anime", "anime", 1, "utility"},
 		{"komik", "komik", 1, "utility"},
 		{"film", "film", 1, "utility"},
@@ -57,14 +51,11 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"krl", "krl", 1, "utility"},
 		{"tv", "tv", 1, "utility"},
 		{"berita", "berita", 1, "utility"},
-		{"news", "news", 1, "utility"},
 		{"shalat", "shalat", 1, "utility"},
 		{"quran", "quran", 1, "utility"},
 		{"hadis", "hadis", 1, "utility"},
 		{"kitab", "kitab", 1, "utility"},
-		{"alkitab", "alkitab", 1, "utility"},
 		{"islami", "islami", 1, "utility"},
-		{"islamic", "islamic", 1, "utility"},
 		{"lokasi", "lokasi", 1, "utility"},
 		{"bola", "bola", 1, "utility"},
 		{"kripto", "kripto", 1, "utility"},
@@ -77,9 +68,7 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"ocr", "ocr", 5, "media"},
 		{"deskripsikan", "deskripsikan", 5, "media"},
 		{"terjemahkan", "terjemahkan", 5, "media"},
-		{"translate", "translate", 5, "media"},
 		{"deteksi", "deteksi", 5, "media"},
-		{"deteksaiteks", "deteksaiteks", 5, "media"},
 		{"subtitleyt", "subtitleyt", 5, "media"},
 		{"colorize", "colorize", 8, "media"},
 		{"unblur", "unblur", 8, "media"},
@@ -95,10 +84,9 @@ func BenchmarkRhinAPIPerfCommandCost(b *testing.B) {
 		{"photooxy", "photooxy", 2, "media"},
 		{"ephoto360", "ephoto360", 2, "media"},
 		{"threadsdl", "threadsdl", 3, "download"},
-		{"threaddl", "threaddl", 3, "download"},
 	}
-	if len(cases) != 84 {
-		b.Fatalf("tariff case count=%d, want 84", len(cases))
+	if len(cases) != 72 {
+		b.Fatalf("tariff case count=%d, want 72", len(cases))
 	}
 	for _, tc := range cases {
 		tc := tc

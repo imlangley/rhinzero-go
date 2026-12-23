@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,13 +185,14 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	start := time.Now()
 
 	// 1) GOMEMLIMIT + TempRoot.
-	limitBytes := int64(0)
-	if a.Env.GOMemLimit != "" {
-		if n, err := strconv.ParseInt(strings.TrimSuffix(a.Env.GOMemLimit, "MiB"), 10, 64); err == nil {
-			limitBytes = n << 20
+	// Empty keeps the limit the service unit set through GOMEMLIMIT.
+	if v := a.Env.GOMemLimit; v != "" {
+		if n, err := strconv.ParseInt(strings.TrimSuffix(v, "MiB"), 10, 64); err == nil && n > 0 {
+			debug.SetMemoryLimit(n << 20)
+		} else {
+			a.Logger.Warn("go_mem_limit_ignored", "value", v, "want", "512MiB")
 		}
 	}
-	jobs.ApplyMemoryLimit(limitBytes)
 	tempRoot := a.opts.TempRoot
 	if tempRoot == "" {
 		tempRoot = a.Env.TempRoot
@@ -368,6 +370,9 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 		Env:     envMap,
 		Config:  cfgMap,
 		TempDir: tempRoot,
+		// `-check` runs before every service start and executes these tools;
+		// starting them again here only delays boot by about a second.
+		OptionalDeps: []health.DependencyProbe{{Name: "ffmpeg"}, {Name: "yt-dlp"}, {Name: "gallery-dl"}},
 	})
 	a.mu.Lock()
 	a.preflight = &report

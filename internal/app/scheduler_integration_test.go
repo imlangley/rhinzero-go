@@ -17,11 +17,12 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // waitingReply records the texts and signals each one on a channel.
 type waitingReply struct {
+	noopMessenger
+
 	got chan string
 }
 
@@ -35,9 +36,6 @@ func (r *waitingReply) ReplyText(_ context.Context, _, _, _, text string) error 
 	r.reply(text)
 	return nil
 }
-func (r *waitingReply) React(context.Context, string, string, string) error         { return nil }
-func (r *waitingReply) RevokeMessage(context.Context, string, string, string) error { return nil }
-func (r *waitingReply) Send(context.Context, string, *waE2E.Message) error          { return nil }
 
 // scheduledApp boots a headless App and attaches a scheduler, so
 // HandleInboundMessage takes the live async path with a real store but no
@@ -110,7 +108,7 @@ func TestShutdownSchedulerTimeoutKeepsAppStoreOpen(t *testing.T) {
 	a := scheduledApp(t)
 	blocked := make(chan struct{})
 	started := make(chan struct{})
-	a.sched.submitControl(func(context.Context) { close(started); <-blocked })
+	a.sched.enqueue(a.sched.control, func(context.Context) { close(started); <-blocked })
 	<-started
 
 	if err := a.Store.Ping(context.Background()); err != nil {
@@ -162,7 +160,7 @@ func TestSchedulerJoinTimeoutKeepsStoreOpen(t *testing.T) {
 
 	// Block the control worker forever so close cannot join.
 	blocked := make(chan struct{})
-	a.sched.submitControl(func(context.Context) { <-blocked })
+	a.sched.enqueue(a.sched.control, func(context.Context) { <-blocked })
 	// Give the worker a moment to pick the job up.
 	time.Sleep(20 * time.Millisecond)
 
@@ -302,43 +300,43 @@ func TestBusyReplyNilSurfaceJournalsFailure(t *testing.T) {
 	}
 }
 
-// TestScheduledOrdinarySaturationBusyJournalsServed proves the live path no
+// TestScheduledHeavySaturationBusyJournalsServed proves the live path no
 // longer blocks the WA stream on a full media lane: the admitted frame is
 // answered with the existing busy notice on control, journaled served (a
 // redelivery is a duplicate) and never dispatched (so no credit/count moves).
-func TestScheduledOrdinarySaturationBusyJournalsServed(t *testing.T) {
+func TestScheduledHeavySaturationBusyJournalsServed(t *testing.T) {
 	a := scheduledApp(t)
 	reply := &waitingReply{got: make(chan string, 4)}
 	a.Dispatcher.Reply = reply
 
 	release := make(chan struct{})
 	defer close(release)
-	started := make(chan struct{}, schedOrdinaryWorkers)
+	started := make(chan struct{}, schedHeavyWorkers)
 	block := func(context.Context) { started <- struct{}{}; <-release }
-	for i := 0; i < schedOrdinaryWorkers; i++ {
-		a.sched.submitOrdinary(block)
+	for i := 0; i < schedHeavyWorkers; i++ {
+		a.sched.enqueue(a.sched.heavy, block)
 	}
-	for i := 0; i < schedOrdinaryWorkers; i++ {
+	for i := 0; i < schedHeavyWorkers; i++ {
 		<-started
 	}
-	for i := 0; i < schedOrdinaryCap; i++ {
-		a.sched.submitOrdinary(func(context.Context) {})
+	for i := 0; i < schedHeavyCap; i++ {
+		a.sched.enqueue(a.sched.heavy, func(context.Context) {})
 	}
 
 	chat := "6282223334444@s.whatsapp.net"
 	sender := "6281111111111@s.whatsapp.net"
-	// .brat is a media (ordinary) command; saturation must answer busy instead
+	// .brat is a media (heavy) command; saturation must answer busy instead
 	// of running it (a real run would send its own usage/hint text).
 	if got := a.HandleInboundMessage(context.Background(), dmEvent("SAT1", chat, sender, ".brat halo")); got != dispatch.ResultOK {
-		t.Fatalf("admit on a saturated ordinary lane = %v, want ResultOK", got)
+		t.Fatalf("admit on a saturated heavy lane = %v, want ResultOK", got)
 	}
 	select {
 	case text := <-reply.got:
 		if !strings.Contains(text, "lagi ramai") {
-			t.Fatalf("saturated ordinary reply = %q, want the busy notice", text)
+			t.Fatalf("saturated heavy reply = %q, want the busy notice", text)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("saturated ordinary frame produced no busy reply")
+		t.Fatal("saturated heavy frame produced no busy reply")
 	}
 	if got := a.HandleInboundMessage(context.Background(), dmEvent("SAT1", chat, sender, ".brat halo")); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivered saturated frame = %v, want ResultDuplicate (journaled served)", got)
@@ -394,7 +392,7 @@ func TestScheduledPanicJournalsFailedAndLaneSurvives(t *testing.T) {
 
 // TestClassifyLaneRoutesByCategory proves the lane routing: AI chat + its aliases
 // and the auto-AI route go to the AI lane (per-chat FIFO), the responsive
-// menu/status/owner families go to control, and heavy families go to ordinary.
+// menu/status/owner families go to control, downloads and media go to heavy, the rest to ordinary.
 func TestClassifyLaneRoutesByCategory(t *testing.T) {
 	a, _ := e2eApp(t)
 	r := a.Router
@@ -410,7 +408,9 @@ func TestClassifyLaneRoutesByCategory(t *testing.T) {
 		{"menu", laneControl, "menu must stay responsive"},
 		{"profile", laneControl, "status/credit stays responsive"},
 		{"set", laneControl, "owner settings stays responsive"},
-		{"dl", laneOrdinary, "heavy download goes ordinary"},
+		{"dl", laneHeavy, "a download can hold a worker for minutes"},
+		{"removebg", laneHeavy, "media work waits for the media slot"},
+		{"kick", laneOrdinary, "group command never waits behind downloads"},
 	}
 	for _, c := range cases {
 		got := classifyLane(r, ingest.Envelope{Command: c.cmd}, false)
@@ -575,16 +575,13 @@ func TestControlResetNotBlockedByAILane(t *testing.T) {
 
 // panicReplyMessenger panics on ReplyText, standing in for a ReplyMessenger
 // whose transport blows up on the busy path.
-type panicReplyMessenger struct{}
+type panicReplyMessenger struct {
+	noopMessenger
+}
 
 func (panicReplyMessenger) ReplyText(context.Context, string, string, string, string) error {
 	panic("busy-reply-panic")
 }
-func (panicReplyMessenger) React(context.Context, string, string, string) error { return nil }
-func (panicReplyMessenger) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (panicReplyMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 // TestBusyPanicJournalsAndSurvivesLane proves the busy closure carries the same
 // panic recovery as the admitted job: a panicking ReplyMessenger must (a) be
@@ -612,9 +609,9 @@ func TestBusyPanicJournalsAndSurvivesLane(t *testing.T) {
 	})
 
 	_, busy := a.scheduleJob(&dispatch.Dispatcher{Reply: panicReplyMessenger{}}, deduper, env, false)
-	s.submitControl(busy)
+	s.enqueue(s.control, busy)
 	next := make(chan struct{})
-	s.submitControl(func(context.Context) { close(next) })
+	s.enqueue(s.control, func(context.Context) { close(next) })
 	select {
 	case <-next:
 	case <-time.After(2 * time.Second):
@@ -724,4 +721,12 @@ func TestDispatcherOwnerPNLIDSafeUnderLiveReload(t *testing.T) {
 	if !a.Dispatcher.Owner(phoneOwner+"@s.whatsapp.net", "") {
 		t.Fatal("removing the LID must not revoke the phone owner")
 	}
+}
+
+// scheduleJob wraps the admitted pipeline so a panic OUTSIDE the dispatcher's
+// own recovery still records the terminal failed-retry-once dedupe status (an
+// in-flight entry must never strand) before the panic reaches the scheduler's
+// logger. Panic values propagate; only the journaling is guaranteed here.
+func (a *App) scheduleJob(dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope, offline bool) (job func(context.Context), busy func(context.Context)) {
+	return a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, nil)
 }

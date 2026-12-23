@@ -345,19 +345,15 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			}
 		}
 
-		// Credit reserve. Cost is looked up by the ACTUAL trigger the user typed
-		// (v1 getCommandCreditCost(cht.cmd)): aliases sharing one handler can
-		// carry different table costs (.brat 1 vs .brathd 2). An empty trigger
-		// falls back to the canonical route name, preserving the old behavior;
-		// the Router already proved the trigger resolves, so no free string
-		// reaches the cost table.
+		// Credit reserve. The price is the command's; the ledger keeps the word
+		// the user typed (an empty trigger falls back to the route name).
 	}
 	timer.Mark(observability.StageReserve)
 	costTrigger := strings.ToLower(strings.TrimSpace(env.Command))
 	if costTrigger == "" {
 		costTrigger = spec.Name
 	}
-	costSpec := routeCostSpec(spec, costTrigger)
+	costSpec := credits.CommandCost(spec.Name) // an alias costs what its command costs
 	if freeMenuArgsMatch(spec, env.RawArgs, env.Args) {
 		// A code-owned, exact no-fetch menu word. The lease still uses the real
 		// trigger name so the ledger stays honest; its cost is the free
@@ -403,9 +399,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			}
 		}()
 		handlerCtx := context.WithValue(ctx, commandContextKey{}, cc)
-		// Queued downloads take the slot in the worker, never while waiting for it.
-		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
-		if spec.Category == "media" || (hasMedia && spec.Category != "download") {
+		if NeedsMediaSlot(*spec, env) {
 			admitted, release, err := media.AcquirePayload(handlerCtx)
 			if err != nil {
 				return err
@@ -580,14 +574,6 @@ func freeMenuArgsMatch(spec *RouteSpec, rawArgs string, args []string) bool {
 	return false
 }
 
-// Voice aliases share one synthesis price; other routes retain explicit trigger costs.
-func routeCostSpec(spec *RouteSpec, trigger string) credits.CostSpec {
-	if spec.Name == "voice" {
-		return credits.CommandCost("elevenlabs")
-	}
-	return credits.CommandCost(trigger)
-}
-
 // refundFeedback sends the ONE bounded user-visible outcome for a failed
 // command. It reports the ACTUAL refunded amount — never "penuh" unless the
 // full cost came back, never a promised auto-return or a "processing" state
@@ -642,6 +628,20 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	// this is the final financial feedback for an already-admitted command, so
 	// a cancellation must not silence it.
 	_ = d.replyDetached(ctx, logger, cc, env, msg) // The failed outcome and refund remain valid if feedback fails.
+}
+
+// NeedsMediaSlot reports whether the dispatcher holds the shared media slot for
+// this whole command. Queued downloads take it in the worker, never while
+// waiting for it. AI routes take it around their own download: a model can think
+// for minutes, and every other media job would wait behind it.
+func NeedsMediaSlot(spec RouteSpec, env ingest.Envelope) bool {
+	switch spec.Category {
+	case "media":
+		return true
+	case "download", "ai":
+		return false
+	}
+	return env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 }
 
 // rateLimitFor resolves the effective per-minute limit for a route.

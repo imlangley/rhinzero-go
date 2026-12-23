@@ -34,7 +34,7 @@ type localNameSource interface {
 func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext, text, timestamp string) error {
 	env := cc.Envelope
 	if d.Media == nil {
-		return &dispatch.UsageError{Message: "butuh koneksi WhatsApp yang aktif dulu nih"}
+		return &dispatch.UsageError{Message: "butuh koneksi WhatsApp yang aktif dulu nih."}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -81,7 +81,7 @@ func (d *Deps) iosQuoteInput(ctx context.Context, env ingest.Envelope, text, tim
 		if content == "" {
 			return quote.Input{}, &dispatch.UsageError{Message: iqcReplyUsage(env)}
 		}
-		in.Text = truncateRunes(content, maxMediaToolText)
+		in.Text = clampRunes(content, maxMediaToolText)
 		in.SenderName = d.iosQuoteName(ctx, env)
 		return in, nil
 	}
@@ -108,16 +108,6 @@ func iqcReplyUsage(env ingest.Envelope) string {
 		cmd = "iqc"
 	}
 	return iqcUsageFor(menuPrefix(env.Prefix), cmd)
-}
-
-// truncateRunes bounds reply-sourced text without rejecting it; the quoted
-// message is not user input, so a cut is preferable to a usage error.
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 // The sticker omits an unknown name instead of drawing a placeholder.

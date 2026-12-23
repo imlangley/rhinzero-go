@@ -299,13 +299,10 @@ func TestOwnerListKeysNeverDerivePhoneFromLID(t *testing.T) {
 	}
 }
 
-// ── cost contract (v1 toolkit/credit/featureCosts.js:191-201) ──────────────
+// ── cost contract ──────────────────────────────────────────────────────────
 //
-// v1 getCommandCreditCost resolves the TYPED trigger, never the canonical
-// route: ZERO_COST_COMMANDS → 0, COMMAND_COSTS → its value, otherwise the
-// fallback 1. A missing alias entry therefore costs 1 even when a sibling
-// alias is free — this file registers no cost table of its own, so the
-// existing credits.CommandCost lookup must produce exactly these numbers.
+// The price belongs to the command (its aliases follow it): free commands → 0,
+// a listed price → its value, otherwise the fallback 1.
 // A UsageError branch refunds in full regardless (dispatcher-owned), which is
 // why a 1-cost command still costs the user nothing on bad input.
 func TestOperatorExtraCostContract(t *testing.T) {
@@ -316,29 +313,21 @@ func TestOperatorExtraCostContract(t *testing.T) {
 	}{
 		// ZERO_COST_COMMANDS (v1 featureCosts.js:7,10).
 		{"statistic", 0, "stats is zero-cost"},
-		{"stats", 0, "stats alias is zero-cost"},
 		{"cekapikey", 0, "cekapikey is zero-cost"},
 		{"reloadevents", 0, "reloadevents is zero-cost"},
 		{"offline", 0, "offline is zero-cost"},
 		{"online", 0, "online is zero-cost"},
 		{"getchid", 0, "getchid is zero-cost"},
-		{"getchannelid", 0, "getchannelid alias is zero-cost"},
-		{"getsaluranid", 0, "getsaluranid alias is zero-cost"},
-		{"getidsaluran", 0, "getidsaluran alias is zero-cost"},
 		// No table entry and not zero-cost ⇒ v1 fallback 1.
 		{"getcmd", 1, "getcmd is NOT zero-cost (fallback 1)"},
-		{"getevents", 1, "getevents alias falls back to 1"},
 		{"addowner", 1, "addowner falls back to 1"},
 		{"delowner", 1, "delowner falls back to 1"},
 		{"addlinkgc", 1, "addlinkgc falls back to 1"},
 		{"dellinkgc", 1, "dellinkgc falls back to 1"},
 		{"listlinkgc", 1, "listlinkgc falls back to 1"},
 		{"masuk", 1, "masuk falls back to 1"},
-		{"join", 1, "join falls back to 1"},
 		{"update", 1, "update falls back to 1"},
 		{"reaction", 1, "reaction falls back to 1"},
-		{"menureaction", 1, "menureaction falls back to 1"},
-		{"reactionmenu", 1, "reactionmenu falls back to 1"},
 		{"hextorgba", 1, "hextorgba falls back to 1"},
 		{"rgbatohex", 1, "rgbatohex falls back to 1"},
 		{"change", 1, "change falls back to 1"},
@@ -354,21 +343,19 @@ func TestOperatorExtraCostContract(t *testing.T) {
 			t.Errorf("CommandCost(%q).Cost = %d, want %d (%s)", tc.trigger, got, tc.cost, tc.why)
 		}
 	}
-	// Every alias this file registers must be classified; an alias added later
+	// Every command this file registers must be classified; one added later
 	// without a cost decision fails here instead of silently costing 1.
 	h := newExtraHarness(t)
 	for _, route := range h.router.Routes() {
-		for _, key := range append([]string{route.Spec.Name}, route.Spec.Aliases...) {
-			found := false
-			for _, tc := range cases {
-				if tc.trigger == key {
-					found = true
-					break
-				}
+		found := false
+		for _, tc := range cases {
+			if tc.trigger == route.Name() {
+				found = true
+				break
 			}
-			if !found {
-				t.Errorf("alias %q has no pinned cost expectation", key)
-			}
+		}
+		if !found {
+			t.Errorf("command %q has no pinned cost expectation", route.Name())
 		}
 	}
 }
@@ -1016,7 +1003,7 @@ func TestLinkGCDeleteMissingIsUsage(t *testing.T) {
 func TestLinkGCListEmpty(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "listlinkgc"})
-	if !strings.Contains(out, "belum ada link grup") {
+	if !strings.Contains(out, "belum ada tautan grup") {
 		t.Fatalf("empty list = %q", out)
 	}
 }

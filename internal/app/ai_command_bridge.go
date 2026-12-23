@@ -38,7 +38,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
 		}
 		if !ok {
-			return a.aiActionNoWork(ctx, dispatcher, env, "hasil yang lu maksud udah ga ada atau ga cocok buat aksi ini. coba kirim atau reply ulang ya")
+			return a.aiActionNoWork(ctx, dispatcher, env, "hasil yang lu maksud udah ga ada atau ga cocok buat aksi ini. coba kirim atau balas ulang ya")
 		}
 		switch {
 		case resolved.useQuote:
@@ -66,7 +66,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		}
 	}
 	if req.Ref == "" && req.URL != "" && !aiURLInSource(env, req.URL) {
-		return a.aiActionNoWork(ctx, dispatcher, env, "link-nya harus dari pesan atau kutipan yang lu kirim ya")
+		return a.aiActionNoWork(ctx, dispatcher, env, "tautannya harus dari pesan atau kutipan yang lu kirim ya")
 	}
 	if req.Source == "image_source_chooser" {
 		req.Config = aiChooserConfigWithAmount(req)
@@ -81,7 +81,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if req.Output {
 		if outputs == nil || dispatcher.Reply == nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "pilihan output-nya belum siap, coba lagi bentar ya")
+			return a.aiActionNoWork(ctx, dispatcher, env, "pilihan output-nya"+commands.NotReady)
 		}
 		outCmd := req.OutputCommand
 		switch req.Source {
@@ -115,10 +115,16 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if isAIGroupMutation(req.Source) { // Privileged actions wait for a one-tap user confirmation scoped to the
 		// chat+clicker; a model-supplied confirm flag never authorizes them.
 		if deps.Confirms == nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Konfirmasi aksi grup belum tersedia, coba lagi nanti.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "konfirmasi aksi grup"+commands.NotReady)
 		}
 		inv := dispatch.NestedInvocation{Command: req.Command, RawArgs: req.RawArgs, Args: req.Args}
 		switch req.Source {
+		case "warn", "unwarn", "resetwarn":
+			target, ok := aiTrustedTarget(env, req.Target)
+			if !ok {
+				return a.aiActionNoWork(ctx, dispatcher, env, "Tag atau kutip satu anggotanya dulu ya.")
+			}
+			inv.MentionedJIDs = []string{target}
 		case "kick", "add", "promote", "demote":
 			// The click envelope has no mention/quote, so the resolved target is
 			// stored now and passed as the child's trusted argument.
@@ -157,7 +163,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	}
 	if aiNSFWSearchIntent(req) {
 		if deps.Confirms == nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "Konfirmasi pencarian NSFW belum tersedia, coba lagi nanti.")
+			return a.aiActionNoWork(ctx, dispatcher, env, "konfirmasi pencarian NSFW"+commands.NotReady)
 		}
 		confirmed := inv
 		confirmed.RawArgs = strings.TrimSpace("--confirm " + confirmed.RawArgs)
@@ -605,7 +611,8 @@ func aiTrustedTarget(env ingest.Envelope, hint string) (string, bool) {
 
 func isAIGroupMutation(source string) bool {
 	switch source {
-	case "kick", "add", "promote", "demote", "opengroup", "closegroup", "setdesc", "setname", "hidetag", "toggle", "resetlink":
+	case "kick", "add", "promote", "demote", "opengroup", "closegroup", "setdesc", "setname", "hidetag", "toggle", "resetlink",
+		"setwelcome", "closetime", "schedule", "warn", "unwarn", "resetwarn":
 		return true
 	}
 	return false
@@ -622,6 +629,23 @@ func aiConfirmGroupPrompt(req actions.Request) string {
 		}
 	case "kick", "add", "promote", "demote":
 		return "Yakin mau " + req.Source + " member yang lu tag/kutip?"
+	case "warn":
+		return "Yakin mau kasih peringatan ke anggota yang lu tag/kutip?"
+	case "unwarn":
+		return "Yakin mau kurangi satu peringatan anggota yang lu tag/kutip?"
+	case "resetwarn":
+		return "Yakin mau hapus semua peringatan anggota yang lu tag/kutip?"
+	case "setwelcome":
+		label := map[string]string{"setwelcome": "sambutan", "setleave": "perpisahan"}[req.Command]
+		return "Ubah pesan " + label + " grup jadi: " + aiConfirmValue(strings.TrimPrefix(req.RawArgs, "text ")) + "?"
+	case "closetime":
+		label := map[string]string{"closetime": "tutup", "opentime": "buka"}[req.Command]
+		return "Jadwalkan grup " + label + ": " + aiConfirmValue(req.RawArgs) + "?"
+	case "schedule":
+		if at, ok := strings.CutPrefix(req.RawArgs, "delete "); ok {
+			return "Hapus jadwal grup jam " + aiConfirmValue(at) + "?"
+		}
+		return "Tambah jadwal grup harian: " + aiConfirmValue(strings.TrimPrefix(req.RawArgs, "add ")) + "?"
 	}
 	return "Yakin mau jalankan " + req.Source + " di grup ini?"
 }

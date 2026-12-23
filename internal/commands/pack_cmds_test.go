@@ -174,7 +174,7 @@ func TestPackNilStoreIsUsage(t *testing.T) {
 	msgr := &captureMessenger{}
 	env := ingest.Envelope{MessageID: "x", ChatJID: userJID, SenderJID: userJID, Command: "pack"}
 	err := route.Spec.Handler(context.Background(), &dispatch.CommandContext{Envelope: env, Reply: msgr})
-	if got := usageMessage(err); !strings.Contains(got, "belum aktif") {
+	if got := usageMessage(err); !strings.Contains(got, "belum siap") {
 		t.Fatalf("nil-store usage = %q (err=%v)", got, err)
 	}
 	if len(msgr.replies) != 0 {
@@ -383,7 +383,7 @@ func TestPackCopyUsesInvokingPrefixAndExplicitCounts(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != "!pack send 1" {
 		t.Fatalf("rows = %+v, want id !pack send 1", rows)
 	}
-	if rows[0].Title != "Tim" || rows[0].Badge != "✦ 3 Stiker" || rows[0].Description != "" || rows[0].Section != "1 animasi dan 2 diam" {
+	if rows[0].Title != "Tim" || rows[0].Badge != "3 Stiker" || rows[0].Description != "" || rows[0].Section != "1 animasi dan 2 diam" {
 		t.Errorf("misplaced count or state: %+v", rows[0])
 	}
 	if strings.ContainsAny(rows[0].Title, "◀▶") {

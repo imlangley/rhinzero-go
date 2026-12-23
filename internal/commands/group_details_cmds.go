@@ -57,7 +57,7 @@ func (d *Deps) setGroupDetailsCmd(description bool) dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "balasan belum siap, bentar ya."}
+			return &dispatch.UsageError{Message: "balasan" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

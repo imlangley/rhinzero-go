@@ -27,8 +27,8 @@ func openUsageDB(t *testing.T, thresholds map[string]int) *DB {
 	return db
 }
 
-// fixedUsageNow is 11:00 WIB (window 00); +31m and +2h stay inside known
-// windows so expiry/rollover assertions never race a real clock boundary.
+// fixedUsageNow is 11:00 WIB (window 00); expiry tests start two hours earlier so
+// the reservation TTL ends inside the same window. No test races a real clock.
 var fixedUsageNow = time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
 
 func ledgerCount(t *testing.T, db *DB) int {
@@ -48,7 +48,7 @@ func TestPeriodCreditUsedReserveRefundExpiry(t *testing.T) {
 	ctx := context.Background()
 	db := openUsageDB(t, nil)
 	const jid = "628100000001@s.whatsapp.net"
-	now := fixedUsageNow.UnixMilli()
+	now := fixedUsageNow.Add(-2 * time.Hour).UnixMilli()
 
 	res, err := db.ReserveCredits(ctx, ReserveRequest{JID: jid, Command: "t", Cost: 10, NowMS: now})
 	if err != nil {
@@ -72,7 +72,7 @@ func TestPeriodCreditUsedReserveRefundExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reserve 2: %v", err)
 	}
-	if count, err := db.ExpireStaleReservations(ctx, now+31*time.Minute.Milliseconds()); err != nil || count != 1 {
+	if count, err := db.ExpireStaleReservations(ctx, now+expiredAfterMS); err != nil || count != 1 {
 		t.Fatalf("expiry = %d, %v; want 1", count, err)
 	}
 	p = mustProfile(t, db, jid)
@@ -316,8 +316,8 @@ func TestCustomAffinityThresholdsDriveReserve(t *testing.T) {
 func TestPeriodCreditUsedExpiryWindowGuards(t *testing.T) {
 	ctx := context.Background()
 	db := openUsageDB(t, nil)
-	now := fixedUsageNow.UnixMilli()
-	expireAt := now + 31*time.Minute.Milliseconds()
+	now := fixedUsageNow.Add(-2 * time.Hour).UnixMilli()
+	expireAt := now + expiredAfterMS
 
 	current := "628100000009@s.whatsapp.net"
 	if _, err := db.ReserveCredits(ctx, ReserveRequest{JID: current, Command: "t", Cost: 7, NowMS: now}); err != nil {
@@ -478,8 +478,8 @@ func TestSetDailyCreditsRejectsOverAllowance(t *testing.T) {
 func TestGlobalExpiryRecomputesMirror(t *testing.T) {
 	ctx := context.Background()
 	db := openUsageDB(t, nil)
-	now := fixedUsageNow.UnixMilli()
-	expireAt := now + 31*time.Minute.Milliseconds()
+	now := fixedUsageNow.Add(-2 * time.Hour).UnixMilli()
+	expireAt := now + expiredAfterMS
 
 	// (a) Demoted tier: 55 spent stays debt against the stranger's 40 allowance.
 	demoted := "628100000014@s.whatsapp.net"

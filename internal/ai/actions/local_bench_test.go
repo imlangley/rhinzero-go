@@ -133,6 +133,34 @@ func localBenchActionFixtures() map[string]string {
 		"add":                    `{"target":"628111111111"}`,
 		"toggle":                 `{"feature":"welcome","enabled":false}`,
 		"resetlink":              `{}`,
+		"getchid":                `{"args":"https://whatsapp.com/channel/AbC"}`,
+		"hextorgba":              `{"args":"#ff5733"}`,
+		"rgbatohex":              `{"args":"rgb(1,2,3)"}`,
+		"profile":                `{}`,
+		"stats":                  `{}`,
+		"reactionmenu":           `{}`,
+		"infogc":                 `{}`,
+		"afk":                    `{"args":"tidur"}`,
+		"setwelcome":             `{"event":"welcome","text":"halo"}`,
+		"closetime":              `{"action":"close","when":"1 jam"}`,
+		"schedule":               `{"op":"add","time":"22:00","action":"close","text":"tutup ya"}`,
+		"schedule_list":          `{}`,
+		"warn":                   `{"target":"628111111111","reason":"spam"}`,
+		"unwarn":                 `{"target":"628111111111"}`,
+		"resetwarn":              `{"target":"628111111111"}`,
+		"warnlist":               `{}`,
+		"memory":                 `{}`,
+		"enhance":                `{"mode":"phox2"}`,
+		"triggered":              `{}`,
+		"swm":                    `{"pack":"punya gua"}`,
+		"brat":                   `{"text":"halo"}`,
+		"bratv":                  `{"text":"halo"}`,
+		"iqc":                    `{"text":"halo"}`,
+		"gtts":                   `{"lang":"id","text":"halo"}`,
+		"elevenlabs":             `{"voice":"adam","text":"halo"}`,
+		"mediafire":              `{"url":"https://www.mediafire.com/file/a/b"}`,
+		"spotify":                `{"url":"https://open.spotify.com/track/a"}`,
+		"gitclone":               `{"url":"https://github.com/a/b"}`,
 		"voice":                  `{"msg":"halo semuanya"}`,
 		"voice_limit":            `{"msg":"kuota suara habis"}`,
 		"remind":                 `{"action":"add","duration":"10 menit","text":"minum obat"}`,
@@ -150,7 +178,7 @@ func localBenchOfferedDescriptors() []Descriptor {
 	all := All()
 	out := make([]Descriptor, 0, len(all))
 	for _, d := range all {
-		if d.Native || d.NotOffered {
+		if d.Native {
 			continue
 		}
 		out = append(out, d)
@@ -169,8 +197,8 @@ func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 			legacyOffered++
 		}
 	}
-	if legacyOffered != 64 {
-		t.Fatalf("legacy offered descriptors = %d, want 64", legacyOffered)
+	if legacyOffered != 92 {
+		t.Fatalf("offered bot descriptors = %d, want 92", legacyOffered)
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))
@@ -191,8 +219,8 @@ func BenchmarkLocalActionCatalogAll(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if len(All()) != 73+len(rhinapiExpectedCommands) {
-			b.Fatalf("manifest size changed: %d (want 73 legacy + %d approved RhinAPI actions)", len(All()), len(rhinapiExpectedCommands))
+		if len(All()) != 93+len(rhinapiExpectedCommands) {
+			b.Fatalf("manifest size changed: %d (want 93 bot + %d approved RhinAPI actions)", len(All()), len(rhinapiExpectedCommands))
 		}
 	}
 }

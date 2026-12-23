@@ -1,13 +1,13 @@
-package ai
+package media
 
 import (
 	"strings"
 	"testing"
 )
 
-// referenceTruncateRunes is the pre-change implementation: always convert to
+// referenceCutRunes is the pre-change implementation: always convert to
 // []rune, which turns invalid UTF-8 bytes into U+FFFD when clipping.
-func referenceTruncateRunes(s string, max int) string {
+func referenceCutRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
@@ -18,7 +18,7 @@ func referenceTruncateRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-func TestTruncateRunesMatchesReference(t *testing.T) {
+func TestCutRunesMatchesReference(t *testing.T) {
 	cases := []struct {
 		name string
 		s    string
@@ -41,9 +41,9 @@ func TestTruncateRunesMatchesReference(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := truncateRunes(tc.s, tc.max)
-			if want := referenceTruncateRunes(tc.s, tc.max); got != want {
-				t.Fatalf("truncateRunes(%q, %d) = %q, want %q", tc.s, tc.max, got, want)
+			got := CutRunes(tc.s, tc.max)
+			if want := referenceCutRunes(tc.s, tc.max); got != want {
+				t.Fatalf("CutRunes(%q, %d) = %q, want %q", tc.s, tc.max, got, want)
 			}
 		})
 	}
@@ -51,10 +51,10 @@ func TestTruncateRunesMatchesReference(t *testing.T) {
 	// Invalid UTF-8 that already fits must keep its original bytes; only the
 	// clipped path replaces bytes with U+FFFD, exactly as string([]rune) did.
 	invalid := string([]byte{'a', 0xff, 'b'})
-	if got := truncateRunes(invalid, 16); got != invalid {
+	if got := CutRunes(invalid, 16); got != invalid {
 		t.Errorf("within-cap invalid = %q, want original bytes", got)
 	}
-	if got, want := truncateRunes(invalid, 2), "a\uFFFD"; got != want {
+	if got, want := CutRunes(invalid, 2), "a\uFFFD"; got != want {
 		t.Errorf("clipped invalid = %q, want %q", got, want)
 	}
 }

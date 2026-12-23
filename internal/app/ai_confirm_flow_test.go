@@ -87,6 +87,10 @@ func (l confirmGroupLister) GroupMembers(context.Context, string) ([]string, err
 	return l.members, l.err
 }
 
+func (confirmGroupLister) SendMentions(context.Context, string, string, string, string, []string) error {
+	return nil
+}
+
 // TestAIParityGroupConfirmFlow: a model group action sends exactly one Ya/Batal
 // prompt and mutates nothing; only the clicker's Ya runs the guarded nested
 // command once. Batal, replay and redelivery never mutate.
@@ -104,8 +108,11 @@ func TestAIParityGroupConfirmFlow(t *testing.T) {
 		provider    *scriptedMemoryProvider
 		lister      *confirmGroupLister
 	}
-	setup := func(t *testing.T) flow {
+	setup := func(t *testing.T, call ...string) flow {
 		t.Helper()
+		if len(call) == 0 {
+			call = []string{"action_kick", `{"target":"6283333333333"}`}
+		}
 		a, replies := e2eApp(t)
 		interactive := &captureInteractive{}
 		actions := &recordingGroupActions{}
@@ -118,7 +125,7 @@ func TestAIParityGroupConfirmFlow(t *testing.T) {
 		deps.GroupsTransport = actions
 		deps.GroupLister = lister
 		a.pending.dispatcher.Groups = bridgeAdminInspector{}
-		p := bridgeWireAction(t, a, bridgeActionCall(t, "action_kick", `{"target":"6283333333333"}`))
+		p := bridgeWireAction(t, a, bridgeActionCall(t, call[0], call[1]))
 		return flow{a: a, replies: replies, interactive: interactive, actions: actions, provider: p, lister: lister}
 	}
 	t.Run("confirm runs once", func(t *testing.T) {
@@ -154,6 +161,53 @@ func TestAIParityGroupConfirmFlow(t *testing.T) {
 			t.Fatalf("replayed click kicked again: %d", f.actions.kicks)
 		}
 	})
+
+	// The other group actions run through the same tap, with their own command
+	// form: nothing is stored before Ya, and the stored result is the command's.
+	for _, tc := range []struct {
+		action, args, prompt string
+		done                 func(t *testing.T, a *App) bool
+	}{
+		{"action_warn", `{"target":"6283333333333","reason":"spam"}`, "peringatan", func(t *testing.T, a *App) bool {
+			n, err := a.Store.ManualWarnCount(context.Background(), chat, target)
+			return err == nil && n == 1
+		}},
+		{"action_setwelcome", `{"event":"leave","text":"dadah @subject"}`, "perpisahan", func(t *testing.T, a *App) bool {
+			g, err := a.Store.GetGroupSettings(context.Background(), chat)
+			return err == nil && g.LeaveText == "dadah @subject"
+		}},
+		{"action_closetime", `{"action":"open","when":"05:00 senin"}`, "buka", func(t *testing.T, a *App) bool {
+			s, err := a.Store.ListGroupSchedules(context.Background(), chat)
+			return err == nil && len(s) == 1 && s[0].Action == "open" && s[0].Kind == "weekly"
+		}},
+		{"action_schedule", `{"op":"add","time":"22:00","action":"close","text":"tutup | ya"}`, "jadwal", func(t *testing.T, a *App) bool {
+			s, err := a.Store.ListGroupSchedules(context.Background(), chat)
+			return err == nil && len(s) == 1 && s[0].Action == "close" && s[0].TimeHHMM == "22:00" && s[0].Message == "tutup / ya"
+		}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := setup(t, tc.action, tc.args)
+			src := groupEvent("g-src-"+tc.action, chat, sender, ".rhin tolong")
+			src.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String(".rhin tolong"),
+				ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{target}},
+			}}
+			bridgeDispatch(t, f.a, src)
+			if len(f.interactive.sent) != 1 || tc.done(t, f.a) {
+				t.Fatalf("offers=%d, want one offer and no change yet; replies=%q", len(f.interactive.sent), f.replies.texts)
+			}
+			if prompt := f.interactive.sent[0].String(); !strings.Contains(prompt, tc.prompt) {
+				t.Fatalf("prompt %q does not name the action", prompt)
+			}
+			confirm, _ := confirmIDsFromMessage(t, f.interactive.sent[0])
+			if got := f.a.HandleInboundMessage(context.Background(), groupEvent("g-tap-"+tc.action, chat, sender, confirm)); got != dispatch.ResultOK {
+				t.Fatalf("Ya = %v", got)
+			}
+			if !tc.done(t, f.a) {
+				t.Fatalf("Ya changed nothing; replies=%q", f.replies.texts)
+			}
+		})
+	}
 
 	t.Run("batal blocks sibling", func(t *testing.T) {
 		f := setup(t)

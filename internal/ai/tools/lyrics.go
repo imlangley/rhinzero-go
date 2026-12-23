@@ -56,7 +56,7 @@ func newSearchLyricsTool(c *Catalog) ai.Tool {
 					"Use web_search to identify the correct title/artist, then retry search_lyrics; "+
 					"or web_fetch a lyrics page. Do not invent or reconstruct lyrics.", title), nil
 			}
-			return truncateRunes(out, lyricsOutputMax), nil
+			return ai.CutUTF16(out, lyricsOutputMax), nil
 		},
 	}
 }

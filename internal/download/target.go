@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/netguard"
 )
 
 // Platform is the provider identity derived from a validated URL (v1
@@ -127,7 +129,7 @@ func validateHopURL(ctx context.Context, raw string, lookup func(context.Context
 		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if isPrivateHost(host) {
+		if netguard.PrivateHost(host) {
 			return nil, fmt.Errorf("%w: literal %s", ErrURLRejected, host)
 		}
 		return u, nil
@@ -140,7 +142,7 @@ func validateHopURL(ctx context.Context, raw string, lookup func(context.Context
 		return nil, fmt.Errorf("%w: dns %s", ErrURLRejected, host)
 	}
 	for _, ip := range addrs {
-		if isPrivateHost(ip.String()) || !ip.IsGlobalUnicast() {
+		if netguard.BlockedIP(ip) {
 			return nil, fmt.Errorf("%w: resolved %s", ErrURLRejected, host)
 		}
 	}

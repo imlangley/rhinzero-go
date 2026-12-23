@@ -32,6 +32,25 @@ var noCompatibleReason = map[string]string{
 	"add":        "role-gated group mutation behind a one-tap confirmation, terminal",
 	"toggle":     "role-gated group setting mutation, terminal",
 	"resetlink":  "role-gated group mutation, terminal",
+
+	"setwelcome":    "role-gated group mutation behind a one-tap confirmation, terminal",
+	"closetime":     "role-gated group mutation behind a one-tap confirmation, terminal",
+	"schedule":      "role-gated group mutation behind a one-tap confirmation, terminal",
+	"schedule_list": "role-gated group read, terminal",
+	"warn":          "role-gated group mutation behind a one-tap confirmation, terminal",
+	"unwarn":        "role-gated group mutation behind a one-tap confirmation, terminal",
+	"resetwarn":     "role-gated group mutation behind a one-tap confirmation, terminal",
+	"warnlist":      "role-gated group read, terminal",
+	"infogc":        "group read, terminal",
+	"afk":           "sender status, terminal",
+	"memory":        "private read, terminal",
+	"profile":       "sender read, terminal",
+	"stats":         "bot read, terminal",
+	"reactionmenu":  "terminal UI delivery",
+	"getchid":       "terminal chat delivery",
+	"hextorgba":     "terminal chat delivery",
+	"rgbatohex":     "terminal chat delivery",
+	"iqc":           "terminal image delivery",
 }
 
 func init() {
@@ -73,7 +92,7 @@ func TestCompositionMatrixCoverage(t *testing.T) {
 	// Every offered action must be a composition participant, a delivery/native
 	// action, or an explicit terminal/no-compatible action with a reason.
 	for _, d := range All() {
-		if d.NotOffered || d.Output || d.Native {
+		if d.Output || d.Native {
 			continue
 		}
 		if len(d.Consumes) > 0 || len(d.Produces) > 0 {

@@ -15,6 +15,9 @@ func uiDate(raw string) string {
 		if err != nil {
 			continue
 		}
+		if layout == "01/02/2006" && t.Day() <= 12 && t.Day() != int(t.Month()) {
+			return s // day and month cannot be told apart, so keep the source text
+		}
 		suffix := ""
 		switch layout {
 		case time.RFC3339Nano, time.RFC1123Z, time.RFC1123:
@@ -27,6 +30,18 @@ func uiDate(raw string) string {
 		return fmt.Sprintf("%d %s %d%s", t.Day(), months[t.Month()], t.Year(), suffix)
 	}
 	return s
+}
+
+// DateWIB writes a millisecond stamp like every other date the bot shows.
+func DateWIB(ms int64) string { return uiDate(time.UnixMilli(ms).Format(time.RFC3339)) }
+
+// uiClock writes a media length: 1:30, 1:01:01.
+func uiClock(seconds int64) string {
+	seconds = max(0, seconds)
+	if h := seconds / 3600; h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, seconds%3600/60, seconds%60)
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
 func uiMetric(raw string) string {

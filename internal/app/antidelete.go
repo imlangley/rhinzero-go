@@ -13,15 +13,19 @@
 //   - is bounded by per-chat entries, chat count, total bytes, per-leaf bytes and
 //     a TTL, with deterministic eviction.
 //
-// The runtime capture/consume/clear hooks live in runtime.go; this file is the
-// pure storage + rendering logic so it is testable without a live socket.
+// The storage and rendering parts are testable without a live socket; the
+// capture and revoke hooks are at the end of this file.
 package app
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"time"
 
+	"go.mau.fi/whatsmeow/types/events"
+
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -137,18 +141,6 @@ func (c *antideleteCache) purgeChat(chat string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.forgetChatLocked(chat)
-}
-
-// has reports whether (chat, msgID) is currently retained. Test/diagnostic only.
-func (c *antideleteCache) has(chat, msgID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ch := c.chats[chat]
-	if ch == nil {
-		return false
-	}
-	_, ok := ch.index[msgID]
-	return ok
 }
 
 func (c *antideleteCache) dropLocked(ch *antideleteChat, msgID string) {
@@ -330,4 +322,116 @@ func antideleteBody(senderJID, pushName string, leaf *waE2E.Message) string {
 func antideleteNoteText(prefix string) string {
 	prefix = strings.TrimSpace(prefix)
 	return "Admin dapat menonaktifkan fitur ini dengan `" + prefix + "off antidelete`."
+}
+
+// captureAntidelete retains one allowed group leaf in RAM while the toggle is
+// ON. It is the antidelete half of v1's is.antidelete (utils.js:610-616): owner,
+// group-admins, the bot itself and the bot's own frame are excluded, and the
+// privacy gate (view-once ANY wrapper incl. a quote, ephemeral/disappearing,
+// unsupported/protocol leaves) refuses the rest. Nothing is ever persisted.
+func (a *App) captureAntidelete(wiring *pendingWiring, features store.GroupFeatures, gate groupGate, env ingest.Envelope, evt *events.Message) {
+	if wiring == nil || wiring.antidelete == nil || evt == nil || evt.Message == nil {
+		return
+	}
+	if !features.Antidelete {
+		// Toggle OFF: drop this chat's retained history (cache only while ON,
+		// never an always-on group archive).
+		wiring.antidelete.purgeChat(env.ChatJID)
+		return
+	}
+	if env.IsFromMe || evt.IsViewOnce || evt.IsEphemeral {
+		return
+	}
+	if gate.SenderIsOwner || gate.SenderIsAdmin || sameJID(env.SenderJID, wiring.cmdDeps.BotJID) {
+		return
+	}
+	leaf := prepareAntidelete(evt.Message)
+	if leaf == nil {
+		return
+	}
+	size := proto.Size(leaf)
+	if !antideleteCapture(features, env.IsGroup, leaf, size) {
+		return
+	}
+	wiring.antidelete.capture(env.ChatJID, env.MessageID, env.SenderJID, env.SenderLID, env.PushName, leaf, size, time.Now())
+}
+
+// handleAntiDeleteRevoke answers a protocol REVOKE: v1 (interactive.js:1004-1052)
+// re-sends the deleted message with an "*anti delete*" header. It is OPT-IN
+// (the toggle must be ON), group-only, and fails closed on unknown provenance.
+// Owner/admin/bot/from-me revokes and unknown-originals are ignored. The retained
+// leaf was cloned at capture time, so nothing from the live frame is echoed.
+func (a *App) handleAntiDeleteRevoke(ctx context.Context, env ingest.Envelope) dispatch.Result {
+	a.mu.Lock()
+	wiring := a.pending
+	owner := a.ownerCheck
+	a.mu.Unlock()
+	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil || wiring.antidelete == nil || env.RevokeTargetID == "" {
+		return dispatch.ResultOK
+	}
+	features, err := groupFeatures(ctx, wiring.cmdDeps.DB, env.ChatJID)
+	if err != nil {
+		a.Logger.Warn("antidelete_features_load_failed", "err", err)
+		return dispatch.ResultFailed // fail closed: unknown toggle state
+	}
+	if !features.Antidelete || env.IsFromMe {
+		return dispatch.ResultOK
+	}
+	if owner != nil && owner(env.SenderJID, env.SenderLID) {
+		return dispatch.ResultOK
+	}
+	if sameJID(env.SenderJID, wiring.cmdDeps.BotJID) {
+		return dispatch.ResultOK
+	}
+	// The revoker's admin status is live metadata; an error fails closed.
+	if insp := wiring.dispatcher.Groups; insp != nil {
+		ua, _, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
+		if err != nil {
+			a.Logger.Warn("antidelete_admin_check_failed", "err", err)
+			return dispatch.ResultFailed
+		}
+		if ua {
+			return dispatch.ResultOK
+		}
+	} else {
+		return dispatch.ResultOK // cannot prove non-admin => fail closed
+	}
+	entry := wiring.antidelete.take(env.ChatJID, env.RevokeTargetID, time.Now())
+	if entry == nil {
+		return dispatch.ResultOK // unknown or expired original: never fabricate one
+	}
+	if !a.sendAntiDelete(ctx, wiring, env, entry) {
+		return dispatch.ResultFailed // honest: the resurrection did not reach the chat
+	}
+	return dispatch.ResultOK
+}
+
+// sendAntiDelete mirrors v1's intent (interactive.js:1016-1051): a short notice,
+// then the resurrected leaf as a forward. It returns false when a send failed so
+// the caller journals an honest failed outcome instead of a fake success.
+func (a *App) sendAntiDelete(ctx context.Context, wiring *pendingWiring, env ingest.Envelope, entry *antideleteEntry) bool {
+	reply := wiring.dispatcher.Reply
+	if reply == nil {
+		if m, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger); ok {
+			reply = m
+		}
+	}
+	if reply == nil {
+		a.Logger.Warn("antidelete_missing_adapter")
+		return false
+	}
+	notice := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String(antideleteBody(entry.sender, entry.push, entry.leaf) + "\n\n" + antideleteNoteText(resolveDisplayPrefix(a.ConfigMgr, env.Prefix))),
+	}}
+	if err := reply.Send(ctx, env.ChatJID, notice); err != nil {
+		a.Logger.Warn("antidelete_notice_failed", "err", err)
+		return false
+	}
+	resurrected := proto.Clone(entry.leaf).(*waE2E.Message)
+	markForwarded(resurrected)
+	if err := reply.Send(ctx, env.ChatJID, resurrected); err != nil {
+		a.Logger.Warn("antidelete_resend_failed", "err", err)
+		return false
+	}
+	return true
 }

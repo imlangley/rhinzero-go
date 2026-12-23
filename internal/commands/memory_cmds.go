@@ -33,7 +33,7 @@ func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name:        "memory",
 		Category:    "personal",
-		Description: "Kelola ingatan AI tentang kamu",
+		Description: "Kelola ingatan AI tentang pengguna",
 		Handler:     deps.memoryCmd(),
 	})
 }
@@ -41,7 +41,7 @@ func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "balasannya belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "balasannya" + NotReady}
 		}
 		env := cc.Envelope
 		chat := strings.TrimSpace(env.ChatJID)
@@ -58,7 +58,7 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 		if env.IsGroup {
 			if len(fields) == 1 && strings.EqualFold(fields[0], "forget-results") && chat != "" && owner != "" {
 				if d == nil || d.DB == nil {
-					return &dispatch.UsageError{Message: "memory-nya belum siap nih, coba lagi bentar ya."}
+					return &dispatch.UsageError{Message: "memory-nya" + NotReady}
 				}
 				if err := ctx.Err(); err != nil {
 					return err
@@ -75,7 +75,7 @@ func (d *Deps) memoryCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "memory pribadi cuma bisa dibuka dari DM lu sendiri ya."}
 		}
 		if d == nil || d.DB == nil {
-			return &dispatch.UsageError{Message: "memory-nya belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "memory-nya" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

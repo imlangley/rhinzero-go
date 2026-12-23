@@ -220,7 +220,7 @@ func (c *PersonaCache) SelfLore(compact bool) string {
 		}
 		if pf.content != "" {
 			c.warnf("persona IDENTITY.md missing %q; using bounded full identity", identityCapsuleHeading)
-			return truncateRunes(pf.content, identityCapsuleBytes)
+			return cutBytes(pf.content, identityCapsuleBytes)
 		}
 		c.warnf("persona IDENTITY.md is empty; no identity background")
 		return ""
@@ -280,7 +280,7 @@ func extractMarkdownSection(doc, heading string, maxBytes int) string {
 		after = after[:idx]
 	}
 	after = collapseBlankLines(after)
-	after = truncateRunes(after, maxBytes)
+	after = cutBytes(after, maxBytes)
 	return strings.TrimSpace(after)
 }
 
@@ -299,7 +299,7 @@ func extractSelfLoreSection(soul string, compact bool) string {
 	if compact {
 		lines = lines[:min(2, len(lines))]
 	}
-	out := truncateRunes(strings.Join(lines, "\n"), capFor(compact, loreCompactChars, loreFullChars))
+	out := cutBytes(strings.Join(lines, "\n"), capFor(compact, loreCompactChars, loreFullChars))
 	return strings.TrimSpace(out)
 }
 
@@ -329,7 +329,7 @@ func extractVoiceSamplesSection(soul string, compact bool) string {
 		kept = append(kept, line)
 	}
 	body := collapseBlankLines(strings.Join(kept, "\n"))
-	return strings.TrimSpace(truncateRunes(body, capFor(compact, voiceCompactChars, voiceFullChars)))
+	return strings.TrimSpace(cutBytes(body, capFor(compact, voiceCompactChars, voiceFullChars)))
 }
 
 func capFor(compact bool, compactCap, fullCap int) int {
@@ -356,8 +356,8 @@ func nonEmptyTrimmedLines(s string) []string {
 	return out
 }
 
-// truncateRunes truncates at a rune boundary (never mid-rune).
-func truncateRunes(s string, max int) string {
+// cutBytes caps s at max bytes without splitting a character.
+func cutBytes(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
@@ -382,7 +382,7 @@ func parsePersona(name, raw string) *personaFile {
 		return &personaFile{}
 	}
 	if len(content) > MaxSectionChars {
-		content = strings.TrimSpace(truncateRunes(content, MaxSectionChars))
+		content = strings.TrimSpace(cutBytes(content, MaxSectionChars))
 	}
 	pf := &personaFile{content: content}
 	switch name {

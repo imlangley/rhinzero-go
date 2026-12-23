@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
@@ -228,7 +227,7 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		// Hidden legacy route keeps `.stalk <platform> ...` and the AI action
 		// working; the visible catalog lists the unambiguous per-platform words.
-		{Name: "stalk", Category: "profil", Hidden: true, FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
+		{Name: "stalk", Category: "profil", Hidden: true, Description: "Cek profil publik di berbagai platform", FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
 		{Name: "cari", Category: "search", Description: "Cari musik, resep, aplikasi, dan lainnya",
 			FreeMenuArgs: cariFree,
 			Usage:        []string{"{c}cari <katalog> <kata kunci>", "{c}cari"},
@@ -607,10 +606,7 @@ func rhinapiResearchPublicURL(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	if !quizSafeURL(raw) {
-		return "", errResearchUnsafeURL
-	}
-	if err := download.ValidatePublicURL(raw); err != nil {
+	if publicURL(raw) == "" {
 		return "", errResearchUnsafeURL
 	}
 	return raw, nil

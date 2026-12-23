@@ -343,12 +343,10 @@ func TestReplyEnvelopeAbsent(t *testing.T) {
 
 // ---------- commit-failure recovery ----------
 
-// TestRouteCostVoiceCatalogAliasBillsElevenLabs proves the v1 isVoiceAlias
-// exception (featureCosts.js:191-201): a catalog alias of the voice route is
-// billed the elevenlabs tier (8) even though it is not a cost-table key, as are
-// the meta aliases tts/vn under the approved price correction. The ledger Command
-// stays the ACTUAL trigger the user typed.
-func TestRouteCostVoiceCatalogAliasBillsElevenLabs(t *testing.T) {
+// TestRouteCostVoiceCatalogAliasBillsVoicePrice proves a catalog alias of the
+// voice route is billed the voice price (8), while the ledger Command stays the
+// ACTUAL trigger the user typed.
+func TestRouteCostVoiceCatalogAliasBillsVoicePrice(t *testing.T) {
 	spec := &RouteSpec{Name: "voice", Aliases: []string{"tts", "vn", "prabowo1"}, Category: "media",
 		Handler: func(_ context.Context, cc *CommandContext) error {
 			cc.MarkEffect() // Simulate delivered synthesis; only alias billing is under test.
@@ -493,7 +491,7 @@ func TestDispatchCommitFailureRecoversRefundOnce(t *testing.T) {
 	p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error { return nil }))
 	p.grantCredits(t, 100)
 	ctx := context.Background()
-	lease, err := p.d.Credits.ReserveForCommand(ctx, userJID, "paid", false)
+	lease, err := p.d.Credits.ReserveForCommandSpec(ctx, userJID, "paid", false, credits.CommandCost("paid"))
 	if err != nil {
 		t.Fatalf("reserve: %v", err)
 	}

@@ -481,3 +481,21 @@ func TestGroupSetOpenAnnouncePolarity(t *testing.T) {
 		t.Fatalf("close -> announce=%v, want true (admins-only)", gotAnnounce)
 	}
 }
+
+// downloadLeaf resolves msg's unwrapped leaf to its concrete downloadable type
+// and calls the typed Download. Kept as a small seam for tests that prove the
+// selected concrete type without a live socket.
+func downloadLeaf(ctx context.Context, cli mediaDownloader, msg *waE2E.Message) ([]byte, error) {
+	leaf := selectDownloadable(msg)
+	if leaf == nil {
+		return nil, whatsmeow.ErrNothingDownloadableFound
+	}
+	return cli.Download(ctx, leaf)
+}
+
+// mediaDownloader is the typed-download seam onto *whatsmeow.Client; the
+// interface lets a test prove which concrete message type is selected without
+// a live socket (client.Download fits it directly).
+type mediaDownloader interface {
+	Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+}

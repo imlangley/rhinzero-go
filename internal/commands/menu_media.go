@@ -140,11 +140,11 @@ func (dp *Deps) setMenuMedia() dispatch.HandlerFunc {
 			return dp.resetMenuMedia(ctx, cc)
 		}
 		if dp.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "reply atau kirim gambarnya dulu ya"}
+			return &dispatch.UsageError{Message: "balas atau kirim gambarnya dulu ya."}
 		}
 		data, _, err := dp.DownloadMedia(ctx, cc.Envelope)
 		if err != nil || len(data) == 0 {
-			return &dispatch.UsageError{Message: "reply atau kirim gambarnya dulu ya"}
+			return &dispatch.UsageError{Message: "balas atau kirim gambarnya dulu ya."}
 		}
 		kind, err := normalizeMenuMedia(data, cc.Envelope)
 		if err != nil {
@@ -226,7 +226,7 @@ func normalizeMenuMedia(data []byte, env ingest.Envelope) (string, error) {
 			return "", &dispatch.UsageError{Message: media.SizeHint(uint64(size), menuVideoCap)}
 		}
 		if seconds, known := menuMediaSeconds(env); known && seconds > menuVideoSecondsCap {
-			return "", &dispatch.UsageError{Message: "video maksimal 60 detik, potong dulu ya"}
+			return "", &dispatch.UsageError{Message: "video maksimal 60 detik, potong dulu ya."}
 		}
 		// shortcut: unknown video duration accepted up to size cap; enforce duration if envelope/probe starts supplying it.
 		return menuMediaVideo, nil
@@ -236,7 +236,7 @@ func normalizeMenuMedia(data []byte, env ingest.Envelope) (string, error) {
 	}
 	// Decode validates the image; the re-encode happens later.
 	if _, _, err := image.DecodeBounded(bytes.NewReader(data), menuImageInputCap, 8192); err != nil {
-		return "", &dispatch.UsageError{Message: "kirim gambar atau video MP4 ya"}
+		return "", &dispatch.UsageError{Message: "kirim gambar atau video MP4 ya."}
 	}
 	return menuMediaImage, nil
 }
@@ -250,7 +250,7 @@ func encodeMenuMedia(kind string, data []byte) ([]byte, error) {
 	}
 	img, _, err := image.DecodeBounded(bytes.NewReader(data), menuImageInputCap, 8192)
 	if err != nil {
-		return nil, &dispatch.UsageError{Message: "gambarnya ga kebaca nih"}
+		return nil, &dispatch.UsageError{Message: "gambarnya ga kebaca nih."}
 	}
 	fit := imaging.Fit(img, menuImageSide, menuImageSide, imaging.Lanczos)
 	var out bytes.Buffer

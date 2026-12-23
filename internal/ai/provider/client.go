@@ -5,6 +5,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,13 +60,13 @@ func New(env config.Env) *Client {
 		baseURL: strings.TrimRight(env.APIBaseURL, "/"),
 		apiKey:  env.APIKey,
 		models: map[ai.ModelTier]string{
-			ai.TierMain:      firstNonEmpty(env.Model, env.FastModel, env.FallbackModel),
-			ai.TierFast:      firstNonEmpty(env.FastModel, env.FallbackModel),
-			ai.TierFallback:  firstNonEmpty(env.FallbackModel, env.Model),
-			ai.TierVision:    firstNonEmpty(env.VisionModel, env.Model, env.FallbackModel),
-			ai.TierSearch:    firstNonEmpty(env.SearchModel, env.Model, env.FallbackModel),
-			ai.TierWebFetch:  firstNonEmpty(env.WebFetchModel, env.Model, env.FallbackModel),
-			ai.TierImageEdit: firstNonEmpty(env.ImageEditModel, defaultImageEditModel),
+			ai.TierMain:      cmp.Or(env.Model, env.FastModel, env.FallbackModel),
+			ai.TierFast:      cmp.Or(env.FastModel, env.FallbackModel),
+			ai.TierFallback:  cmp.Or(env.FallbackModel, env.Model),
+			ai.TierVision:    cmp.Or(env.VisionModel, env.Model, env.FallbackModel),
+			ai.TierSearch:    cmp.Or(env.SearchModel, env.Model, env.FallbackModel),
+			ai.TierWebFetch:  cmp.Or(env.WebFetchModel, env.Model, env.FallbackModel),
+			ai.TierImageEdit: cmp.Or(env.ImageEditModel, defaultImageEditModel),
 		},
 		http:         &http.Client{},
 		fetchClient:  aitools.NewPublicHTTPClient(nil),
@@ -102,15 +103,6 @@ func supportsReasoningEffort(model string) bool {
 		}
 	}
 	return false
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // ── Wire types (OpenAI /chat/completions shape) ────────────────────────────
@@ -493,7 +485,7 @@ func (c *Client) call(ctx context.Context, model string, req ai.ChatRequest) (ai
 			OutputTokens: parsed.Usage.CompletionTokens,
 			TotalTokens:  parsed.Usage.TotalTokens,
 		},
-		Model: firstNonEmpty(parsed.Model, model),
+		Model: cmp.Or(parsed.Model, model),
 	}
 	if choice.Message.Content != nil {
 		out.Text = *choice.Message.Content

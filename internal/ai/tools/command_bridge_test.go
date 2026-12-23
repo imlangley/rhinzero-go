@@ -35,11 +35,9 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	tools := NewCommandTools(func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
-	// 73 legacy source actions + 53 approved RhinAPI actions, minus native
-	// memory_save and 8 inventory-only legacy rows; pinsticker is offered now
-	// (v1 command promoted to a model tool).
-	if len(tools) != 117 {
-		t.Fatalf("tools = %d, want 117", len(tools))
+	// 93 bot actions + 53 approved RhinAPI actions, minus native memory_save.
+	if len(tools) != 145 {
+		t.Fatalf("tools = %d, want 145", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
@@ -64,14 +62,12 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	}
 	for _, absent := range []string{
 		"action_memory_save",
-		"action_getchid", "action_hextorgba", "action_rgbatohex",
-		"action_profile", "action_stats", "action_reactionmenu", "action_infogc", "action_afk",
 	} {
 		if seen[absent] {
 			t.Errorf("%s must not be a wrapper tool", absent)
 		}
 	}
-	for _, present := range []string{"action_setdesc", "action_setname", "action_voice", "action_voice_limit"} {
+	for _, present := range []string{"action_setdesc", "action_setname", "action_voice", "action_voice_limit", "action_profile", "action_afk", "action_schedule", "action_warn"} {
 		if !seen[present] {
 			t.Errorf("%s must be a wrapper tool", present)
 		}
@@ -103,8 +99,8 @@ func TestAIParityCommandBridgeEligibilityAvailableAndExecute(t *testing.T) {
 	if !names["action_voice"] || names["action_voice_limit"] {
 		t.Error("voice/voice_limit must be mutually exclusive without a limit")
 	}
-	if names["action_profile"] {
-		t.Error("inventory-only declarations must not be offered")
+	if !names["action_profile"] || names["action_infogc"] || names["action_warn"] {
+		t.Error("a private chat must offer profile and hide the group actions")
 	}
 	if !names["action_pinsticker"] {
 		t.Error("pinsticker must be offered: it is the one-call Pinterest search->sticker tool")

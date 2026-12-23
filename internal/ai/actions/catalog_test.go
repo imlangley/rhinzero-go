@@ -63,8 +63,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		want = append(want, source)
 	}
 
-	if len(All()) != 73+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest size = %d, want 73 legacy + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	if len(All()) != 93+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest size = %d, want 93 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 	for source, command := range rhinapiExpectedCommands {
 		d, ok := lookupDescriptor(source)
@@ -121,23 +121,14 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 	}
 	for _, source := range []string{"setdesc", "setname"} {
 		d := descriptor(t, source)
-		if d.NotOffered || d.Command != source {
+		if d.Command != source {
 			t.Errorf("%s must be a fixed route now: %+v", source, d)
 		}
 	}
 	for _, source := range []string{"getchid", "hextorgba", "rgbatohex", "profile", "stats", "reactionmenu", "infogc", "afk"} {
-		if d := descriptor(t, source); !d.NotOffered {
-			t.Errorf("%s must stay inventory-only (not in v1 offered union)", source)
+		if d := descriptor(t, source); d.Command != source {
+			t.Errorf("%s command = %q, want an offered fixed route", source, d.Command)
 		}
-	}
-	notOffered := 0
-	for _, d := range All() {
-		if d.NotOffered {
-			notOffered++
-		}
-	}
-	if notOffered != 8 {
-		t.Errorf("inventory-only declarations = %d, want 8", notOffered)
 	}
 	if d := descriptor(t, "rgbatohex"); d.Command != "rgbatohex" {
 		t.Errorf("rgbatohex command = %q", d.Command)
@@ -409,8 +400,13 @@ func TestAIParityActionEligibility(t *testing.T) {
 		{"kick", with(func(tc *ai.ToolContext) { tc.IsGroup = false; tc.IsOwner = true; tc.IsBotAdmin = true }), false},
 		{"grouplink", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = true }), true},
 		{"grouplink", with(func(tc *ai.ToolContext) { tc.IsGroup = true; tc.IsBotAdmin = false }), false},
-		{"infogc", with(func(tc *ai.ToolContext) { tc.IsGroup = true }), false},
+		{"infogc", with(func(tc *ai.ToolContext) { tc.IsGroup = true }), true},
 		{"infogc", base, false},
+		{"memory", with(func(tc *ai.ToolContext) { tc.IsGroup = true }), false},
+		{"memory", base, true},
+		{"unwarn", with(func(tc *ai.ToolContext) { tc.IsGroup = true }), false},
+		{"unwarn", with(func(tc *ai.ToolContext) { tc.IsGroup, tc.IsAdmin = true, true }), true},
+		{"warn", with(func(tc *ai.ToolContext) { tc.IsGroup, tc.IsAdmin = true, true }), false},
 		{"voice", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = false }), true},
 		{"voice", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = true }), false},
 		{"voice_limit", with(func(tc *ai.ToolContext) { tc.VoiceLimitHit = true }), true},

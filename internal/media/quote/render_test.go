@@ -2,6 +2,7 @@ package quote
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
@@ -261,4 +262,25 @@ func TestFrameLayoutBounds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Render returns a 1024x1024 PNG.
+func Render(in Input) ([]byte, error) {
+	img, err := RenderImage(in)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("quote: encode: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// resetGlassCache exists for tests that compare a cold draw with a cached one.
+func resetGlassCache() {
+	glassMu.Lock()
+	glassCache = map[glassKey]*glassSurface{}
+	glassOrder = nil
+	glassMu.Unlock()
 }

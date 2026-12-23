@@ -262,7 +262,7 @@ func TestParsePersonaCoreSourceIsSOULOnly(t *testing.T) {
 // hard-capped (truncation never cuts the invariant out of a sane file).
 func TestExtractCoreSectionTruncation(t *testing.T) {
 	agents := strings.Repeat("x", MaxSectionChars) + "\n" + CoreHeading + "\nbody content"
-	capped := truncateRunes(agents, MaxSectionChars)
+	capped := cutBytes(agents, MaxSectionChars)
 	if got := ExtractCoreSection(capped); got != "" {
 		t.Errorf("core heading fully truncated out should yield empty, got %q", got)
 	}
@@ -521,7 +521,7 @@ func TestEvidenceLevelDeterminism(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := Level(tc.runs); got != tc.want {
-			t.Errorf("%s: Level = %s, want %s", tc.name, got, tc.want)
+			t.Errorf("%s: Level = %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }

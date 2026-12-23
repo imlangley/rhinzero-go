@@ -272,14 +272,14 @@ func (oe *operatorExtra) setProfilePhotoCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if oe == nil || oe.deps == nil {
-			return &dispatch.UsageError{Message: "belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "fitur ini" + NotReady}
 		}
 		setter := ownProfilePhotoSetter(oe, cc)
 		if setter == nil {
 			return &dispatch.UsageError{Message: "belum bisa ganti foto profil nih, coba lagi bentar ya."}
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -348,7 +348,7 @@ func (oe *operatorExtra) apiKeyCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 		}
 		if oe == nil || oe.deps == nil || oe.deps.RhinAPI == nil {
 			return &dispatch.UsageError{Message: "fitur cek key belum nyala nih."}
@@ -509,7 +509,7 @@ func (oe *operatorExtra) getCmdCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: commandUsage("Lihat detail sebuah perintah.", menuPrefix(cc.Envelope.Prefix)+"getcmd <perintah>", menuPrefix(cc.Envelope.Prefix)+"getcmd menu")}
 		}
 		if oe.deps == nil || oe.deps.Router == nil {
-			return &dispatch.UsageError{Message: "daftar perintahnya belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "daftar perintahnya" + NotReady}
 		}
 		route, ok := oe.deps.Router.Lookup(arg)
 		if !ok {
@@ -971,7 +971,7 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 		return err
 	}
 	if oe.deps == nil || oe.deps.Config == nil {
-		return &dispatch.UsageError{Message: "config-nya belum dimuat nih, daftar link grup ga bisa diubah sekarang."}
+		return &dispatch.UsageError{Message: "config-nya belum dimuat nih, daftar tautan grup ga bisa diubah sekarang."}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1051,13 +1051,13 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 	})
 	if err != nil {
 		if errors.Is(err, errGCURLFull) {
-			return &dispatch.UsageError{Message: fmt.Sprintf("daftar link grup udah mentok %d. hapus dulu.", maxGCURLs)}
+			return &dispatch.UsageError{Message: fmt.Sprintf("daftar tautan grup udah mentok %d. hapus dulu.", maxGCURLs)}
 		}
 		return fmt.Errorf("linkgc: %w", err)
 	}
 	if len(applied) == 0 {
 		if adding {
-			return &dispatch.UsageError{Message: "link-nya udah ada semua di daftar, ga ada yang ditambah."}
+			return &dispatch.UsageError{Message: "tautannya udah ada semua di daftar, ga ada yang ditambah."}
 		}
 		return &dispatch.UsageError{Message: "undangannya ga ada di daftar. cek nomornya di " + uiCommand(prefix+"listlinkgc") + " ya."}
 	}
@@ -1071,12 +1071,12 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 
 func (oe *operatorExtra) listLinkGCCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		empty := "belum ada link grup nih.\n\nkalau mau nambahin, ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"addlinkgc linknya") + " ya."
+		empty := "belum ada tautan grup nih.\n\nkalau mau nambahin, ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"addlinkgc <tautan>") + " ya."
 		if err := requireOwner(cc); err != nil {
 			return err
 		}
 		if oe.deps == nil || oe.deps.Config == nil {
-			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, ga bisa baca daftar link sekarang."}
+			return &dispatch.UsageError{Message: "config-nya belum dimuat nih, ga bisa baca daftar tautan sekarang."}
 		}
 		snap := oe.deps.Config.Snapshot()
 		if snap == nil || len(snap.Cfg.GCURLs) == 0 {
@@ -1137,11 +1137,11 @@ func (oe *operatorExtra) joinCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 		}
 		joiner := groupJoinerOf(oe.deps)
 		if joiner == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, bentar ya."}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		if _, err := joiner.JoinGroupByInvite(ctx, code); err != nil {
 			return fmt.Errorf("masuk: %w", err)
@@ -1327,7 +1327,7 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 			if strings.TrimSpace(env.RawArgs) == "" {
 				return &dispatch.UsageError{Message: usage}
 			}
-			return &dispatch.UsageError{Message: "link channel-nya ga valid. pakai link https://whatsapp.com/channel/xxxx"}
+			return &dispatch.UsageError{Message: "tautan channel-nya ga valid. pakai tautan https://whatsapp.com/channel/xxxx"}
 		}
 		// Canceled admission / missing reply surface is refused before the
 		// live client is touched.
@@ -1335,11 +1335,11 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "fitur channel belum siap karena WhatsApp belum nyambung nih."}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {
@@ -1408,7 +1408,7 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 		}
 		parts, ok := parseChannelURL(env.URLs[0])
 		if !ok || len(parts) != 3 {
-			return &dispatch.UsageError{Message: "link channel-nya ga valid. pakai link pesan: https://whatsapp.com/channel/<id>/<message-id>"}
+			return &dispatch.UsageError{Message: "tautan channel-nya ga valid. pakai tautan pesan: https://whatsapp.com/channel/<id>/<message-id>"}
 		}
 		serverID, err := strconv.Atoi(parts[2])
 		if err != nil || serverID <= 0 {
@@ -1418,11 +1418,11 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc.Reply == nil {
-			return &dispatch.UsageError{Message: "reply channel belum siap nih, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 		}
 		transport, ok := newsletterTransport(oe.deps, cc)
 		if !ok {
-			return &dispatch.UsageError{Message: "fitur channel belum siap karena WhatsApp belum nyambung nih."}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 		if err != nil {

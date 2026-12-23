@@ -10,7 +10,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // wireProvider installs a hermetic provider on the live engine (persona cache
@@ -62,16 +61,13 @@ func (p *multiToolProvider) Complete(_ context.Context, _ ai.ChatRequest) (ai.Ch
 	return ai.ChatResponse{Text: p.text, FinishReason: "stop", Model: "test"}, nil
 }
 
-type alwaysFailReply struct{}
+type alwaysFailReply struct {
+	noopMessenger
+}
 
 func (alwaysFailReply) ReplyText(context.Context, string, string, string, string) error {
 	return errors.New("send failed")
 }
-func (alwaysFailReply) React(context.Context, string, string, string) error { return nil }
-func (alwaysFailReply) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (alwaysFailReply) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 // useNativeChecklistCatalog swaps the live catalog for the non-bridge one that
 // retains the native checklist tool. Live turns only expose the bridged action.

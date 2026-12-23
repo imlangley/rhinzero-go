@@ -575,15 +575,6 @@ func rejectOversizedOutput(path string, cap int64) error {
 	return fmt.Errorf("%w: %w", ErrFileTooLarge, media.TooLarge(uint64(info.Size()), cap))
 }
 
-// Run executes one gallery-dl download.
-func (GalleryDLRunner) Run(ctx context.Context, exec ExecRunner, input, tempDir string, opts GalleryDLOptions) (string, error) {
-	paths, err := (GalleryDLRunner{}).RunAll(ctx, exec, input, tempDir, opts)
-	if err != nil {
-		return "", err
-	}
-	return paths[0], nil
-}
-
 // RunAll reads finished files, not stdout: gallery-dl --print disables actual
 // downloading. Keep .part files enabled so interrupted bytes cannot look done.
 func (GalleryDLRunner) RunAll(ctx context.Context, runner ExecRunner, input, tempDir string, opts GalleryDLOptions) ([]string, error) {

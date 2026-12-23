@@ -754,3 +754,15 @@ func TestGroupAntideleteOffClearsCache(t *testing.T) {
 		t.Fatalf("OFF must not resurrect, got %d sends", len(fake.sent))
 	}
 }
+
+// has reports whether (chat, msgID) is currently retained. Test/diagnostic only.
+func (c *antideleteCache) has(chat, msgID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := c.chats[chat]
+	if ch == nil {
+		return false
+	}
+	_, ok := ch.index[msgID]
+	return ok
+}

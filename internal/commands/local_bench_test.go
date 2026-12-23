@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 230
+const localExpectedRouteCount = 229
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -687,14 +687,6 @@ func BenchmarkLocalGroupLocalHandlers(b *testing.B) {
 }
 
 func BenchmarkLocalCommandParsers(b *testing.B) {
-	b.Run("personal-duration", func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			if _, ok := parsePersonalDuration("1 hari 2 jam 30 menit"); !ok {
-				b.Fatal("parsePersonalDuration failed")
-			}
-		}
-	})
 	b.Run("badword-list", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -725,15 +717,6 @@ func BenchmarkLocalCommandParsers(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			if mode, err := parseEnhanceMode("phox4"); err != nil || mode != "phox4" {
 				b.Fatalf("parseEnhanceMode = %q %v", mode, err)
-			}
-		}
-	})
-	b.Run("transcribe-depth", func(b *testing.B) {
-		body := []byte(`{"status":true,"result":"halo dunia"}`)
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			if got, err := parseTranscribeDepth(body, 0); err != nil || !strings.Contains(got, "halo") {
-				b.Fatalf("parseTranscribeDepth = %q %v", got, err)
 			}
 		}
 	})

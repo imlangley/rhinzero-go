@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -55,6 +56,7 @@ func run(args []string) error {
 		return err
 	}
 	logger := observability.NewLogger(observability.Options{Level: env.LogLevel})
+	slog.SetDefault(logger) // package-level slog calls get the same redaction
 
 	if *checkOnly {
 		return runCheck(env, *configPath)

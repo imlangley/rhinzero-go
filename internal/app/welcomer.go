@@ -29,7 +29,7 @@ import (
 
 // Default notice templates (v1 stubTypeMsg.js:54-55).
 const (
-	defaultWelcomeText = "[ WELCOME ]\n\nHai <members>\n\nSelamat datang di group \n> _*<subject>*_\n\n<desc>\n"
+	defaultWelcomeText = "[ WELCOME ]\n\nHai <members>\n\nSelamat datang di grup \n> _*<subject>*_\n\n<desc>\n"
 	defaultLeaveText   = "[ GOOD BYE ]\n\nSelamat tinggal <members>"
 	// v1 falls through to linkpreview when wtype is unset and forces ltype to
 	// linkpreview (stubTypeMsg.js:124,150). An unsupported default must never
@@ -419,19 +419,6 @@ func noticeType(feats store.GroupFeatures, isLeave bool) string {
 	return defaultNoticeType
 }
 
-// noticeFor is the text-only gate; no other v1 type may degrade into a text
-// notice. noticeText is the shared caption renderer for text and image leaves.
-func noticeFor(gs store.GroupSettings, feats store.GroupFeatures, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
-	if noticeType(feats, isLeave) != noticeTypeText {
-		return welcomeNotice{}, false
-	}
-	n, ok := noticeText(gs, isLeave, participants, subject, desc)
-	if ok {
-		n.Type = noticeTypeText
-	}
-	return n, ok
-}
-
 func noticeText(gs store.GroupSettings, isLeave bool, participants []types.JID, subject, desc string) (welcomeNotice, bool) {
 	targets := noticeTargets(participants)
 	if len(targets) == 0 {
@@ -774,9 +761,9 @@ func noticeGreeting(n welcomeNotice) string {
 
 func noticeCatalogSubject(n welcomeNotice) string {
 	if n.IsLeave {
-		return "Selamat tinggal dari group " + n.Subject
+		return "Selamat tinggal dari grup " + n.Subject
 	}
-	return "Selamat datang di group " + n.Subject
+	return "Selamat datang di grup " + n.Subject
 }
 
 // noticePriceAmount1000 follows zapo's protobuf int64 writer: v1 puts the

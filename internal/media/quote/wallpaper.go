@@ -141,14 +141,6 @@ var (
 	glassOrder []glassKey
 )
 
-// resetGlassCache exists for tests that compare a cold draw with a cached one.
-func resetGlassCache() {
-	glassMu.Lock()
-	glassCache = map[glassKey]*glassSurface{}
-	glassOrder = nil
-	glassMu.Unlock()
-}
-
 func glassCached(key glassKey) (*glassSurface, bool) {
 	glassMu.Lock()
 	v, ok := glassCache[key]

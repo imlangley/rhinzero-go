@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/netguard"
 )
 
 // pinnedDial returns a DialContext that validates the host at connect time and
@@ -25,7 +27,7 @@ func pinnedDial(lookup func(context.Context, string) ([]net.IP, error)) func(con
 			// re-checks a literal IP so a custom caller cannot skip the guard.
 			host = addr
 			if ip := net.ParseIP(host); ip != nil {
-				if isPrivateHost(host) {
+				if netguard.PrivateHost(host) {
 					return nil, fmt.Errorf("download: %q blocked: private address", host)
 				}
 				return dialer.DialContext(ctx, network, addr)
@@ -33,7 +35,7 @@ func pinnedDial(lookup func(context.Context, string) ([]net.IP, error)) func(con
 			return nil, err
 		}
 		if ip := net.ParseIP(host); ip != nil {
-			if isPrivateHost(host) {
+			if netguard.PrivateHost(host) {
 				return nil, fmt.Errorf("download: %q blocked: private address", host)
 			}
 			return dialer.DialContext(ctx, network, addr)
@@ -49,7 +51,7 @@ func pinnedDial(lookup func(context.Context, string) ([]net.IP, error)) func(con
 			return nil, fmt.Errorf("download: %q: no addresses", host)
 		}
 		for _, ip := range ips {
-			if isPrivateHost(ip.String()) || !ip.IsGlobalUnicast() {
+			if netguard.BlockedIP(ip) {
 				return nil, fmt.Errorf("download: %q resolves to a private address", host)
 			}
 		}

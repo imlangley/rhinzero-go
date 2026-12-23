@@ -217,7 +217,7 @@ func TestVoiceAliasDedupesAndSkipsReserved(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{
 		Voices: []string{"voice", "TTs", "  ", "Bella", "bella", "ElevenLabs", "adam"},
 	})
-	if got := h.router.Len(); got != 2 {
+	if got := len(h.router.Routes()); got != 2 {
 		t.Fatalf("canonical routes = %d, want 2 (voice, elevenlabs)", got)
 	}
 	for _, want := range []string{"bella", "adam"} {
@@ -227,8 +227,7 @@ func TestVoiceAliasDedupesAndSkipsReserved(t *testing.T) {
 	}
 }
 
-// TestVoiceStaticCostTable covers the static table only. Catalog aliases are
-// billed by the dispatcher's source-verified voice branch, not this lookup.
+// TestVoiceStaticCostTable covers the static table; aliases follow their command.
 func TestVoiceStaticCostTable(t *testing.T) {
 	for _, tc := range []struct {
 		trigger string
@@ -236,9 +235,6 @@ func TestVoiceStaticCostTable(t *testing.T) {
 	}{
 		{"voice", 8},
 		{"elevenlabs", 8},
-		{"tts", 8},     // approved voice alias price
-		{"vn", 8},      // approved voice alias price
-		{"prabowo", 1}, // static fallback; dispatch applies isVoiceAlias cost 8
 	} {
 		if spec := credits.CommandCost(tc.trigger); spec.Cost != tc.cost {
 			t.Errorf("trigger %q cost = %d, want %d", tc.trigger, spec.Cost, tc.cost)

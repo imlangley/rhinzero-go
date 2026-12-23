@@ -17,8 +17,8 @@ func TestDurationWordsSkipsZeroParts(t *testing.T) {
 		26*time.Hour + 3*time.Minute:  "1 hari 2 jam 3 menit",
 		24*time.Hour + 15*time.Second: "1 hari 15 detik",
 	} {
-		if got := durationWords(d); got != want {
-			t.Errorf("durationWords(%s) = %q, want %q", d, got, want)
+		if got := DurationWords(d); got != want {
+			t.Errorf("DurationWords(%s) = %q, want %q", d, got, want)
 		}
 	}
 	if got := formatDuration(20 * time.Second); got != "kurang dari 1 menit" {

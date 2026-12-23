@@ -27,7 +27,7 @@ func TestSchedulerControlRunsWhileOrdinarySaturated(t *testing.T) {
 	ordinaryStarted := make(chan struct{}, schedOrdinaryWorkers)
 	release := make(chan struct{})
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		s.submitOrdinary(func(context.Context) {
+		s.enqueue(s.ordinary, func(context.Context) {
 			ordinaryStarted <- struct{}{}
 			<-release // block every ordinary worker
 		})
@@ -42,7 +42,7 @@ func TestSchedulerControlRunsWhileOrdinarySaturated(t *testing.T) {
 	}
 
 	control := make(chan struct{})
-	s.submitControl(func(context.Context) { close(control) })
+	s.enqueue(s.control, func(context.Context) { close(control) })
 	select {
 	case <-control:
 	case <-time.After(2 * time.Second):
@@ -62,7 +62,7 @@ func TestSchedulerOrdinaryWorkersOverlap(t *testing.T) {
 	release := make(chan struct{})
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		i := i
-		s.submitOrdinary(func(context.Context) {
+		s.enqueue(s.ordinary, func(context.Context) {
 			started <- i
 			<-release
 		})
@@ -93,7 +93,7 @@ func TestSchedulerJobTimeoutFreesWorker(t *testing.T) {
 		<-ctx.Done() // a cooperative hung job returns on the lane deadline
 	}
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		s.submitOrdinary(hung)
+		s.enqueue(s.ordinary, hung)
 	}
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		select {
@@ -104,7 +104,7 @@ func TestSchedulerJobTimeoutFreesWorker(t *testing.T) {
 	}
 
 	next := make(chan struct{})
-	s.submitOrdinary(func(context.Context) { close(next) })
+	s.enqueue(s.ordinary, func(context.Context) { close(next) })
 	select {
 	case <-next:
 	case <-time.After(2 * time.Second):
@@ -128,14 +128,14 @@ func TestSchedulerDefaultJobsHaveNoAddedDeadline(t *testing.T) {
 		}
 	}
 	control := make(chan struct{})
-	s.submitControl(func(ctx context.Context) { check(ctx, "control"); close(control) })
+	s.enqueue(s.control, func(ctx context.Context) { check(ctx, "control"); close(control) })
 	select {
 	case <-control:
 	case <-time.After(2 * time.Second):
 		t.Fatal("control job never ran")
 	}
 	ordinary := make(chan struct{})
-	s.submitOrdinary(func(ctx context.Context) { check(ctx, "ordinary"); close(ordinary) })
+	s.enqueue(s.ordinary, func(ctx context.Context) { check(ctx, "ordinary"); close(ordinary) })
 	select {
 	case <-ordinary:
 	case <-time.After(2 * time.Second):
@@ -277,7 +277,7 @@ func TestSchedulerSaturatedOrdinaryServesBusyWithoutBlocking(t *testing.T) {
 	started := make(chan struct{}, schedOrdinaryWorkers)
 	block := func(context.Context) { started <- struct{}{}; <-release }
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		s.submitOrdinary(block)
+		s.enqueue(s.ordinary, block)
 	}
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		select {
@@ -287,7 +287,7 @@ func TestSchedulerSaturatedOrdinaryServesBusyWithoutBlocking(t *testing.T) {
 		}
 	}
 	for i := 0; i < schedOrdinaryCap; i++ {
-		s.submitOrdinary(func(context.Context) {})
+		s.enqueue(s.ordinary, func(context.Context) {})
 	}
 
 	jobRan := make(chan struct{}, 1)
@@ -335,13 +335,13 @@ func TestSchedulerOrdinaryNilBusyKeepsBackpressure(t *testing.T) {
 	started := make(chan struct{}, schedOrdinaryWorkers)
 	block := func(context.Context) { started <- struct{}{}; <-release }
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		s.submitOrdinary(block)
+		s.enqueue(s.ordinary, block)
 	}
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		<-started
 	}
 	for i := 0; i < schedOrdinaryCap; i++ {
-		s.submitOrdinary(func(context.Context) {})
+		s.enqueue(s.ordinary, func(context.Context) {})
 	}
 
 	ran := make(chan struct{}, 1)
@@ -377,12 +377,12 @@ func TestSchedulerSubmitAfterCloseIsDropped(t *testing.T) {
 	}
 
 	ran := make(chan struct{}, 1)
-	s.submitControl(func(context.Context) { ran <- struct{}{} })
-	s.submitOrdinary(func(context.Context) { ran <- struct{}{} })
+	s.enqueue(s.control, func(context.Context) { ran <- struct{}{} })
+	s.enqueue(s.ordinary, func(context.Context) { ran <- struct{}{} })
 	if s.tryAI("chat", func(context.Context) { ran <- struct{}{} }) {
 		t.Fatal("tryAI admitted work after close")
 	}
-	if s.tryOrdinary(func(context.Context) { ran <- struct{}{} }) {
+	if s.try(s.ordinary, func(context.Context) { ran <- struct{}{} }) {
 		t.Fatal("tryOrdinary admitted work after close")
 	}
 	select {
@@ -472,7 +472,7 @@ func TestSchedulerQueuedJobsNeverRunAfterCancel(t *testing.T) {
 
 	running := make(chan struct{})
 	release := make(chan struct{})
-	s.submitControl(func(context.Context) {
+	s.enqueue(s.control, func(context.Context) {
 		close(running)
 		<-release // hold the single control worker
 	})
@@ -481,7 +481,7 @@ func TestSchedulerQueuedJobsNeverRunAfterCancel(t *testing.T) {
 	var ranMu sync.Mutex
 	ran := 0
 	for i := 0; i < 5; i++ {
-		s.submitControl(func(context.Context) {
+		s.enqueue(s.control, func(context.Context) {
 			ranMu.Lock()
 			ran++
 			ranMu.Unlock()
@@ -508,9 +508,9 @@ func TestSchedulerPanicIsLoggedAndLaneSurvives(t *testing.T) {
 	s := newScheduler(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)))
 	defer s.close(context.Background())
 
-	s.submitControl(func(context.Context) { panic("kaboom") })
+	s.enqueue(s.control, func(context.Context) { panic("kaboom") })
 	next := make(chan struct{})
-	s.submitControl(func(context.Context) { close(next) })
+	s.enqueue(s.control, func(context.Context) { close(next) })
 	select {
 	case <-next:
 	case <-time.After(2 * time.Second):
@@ -531,9 +531,9 @@ func TestSchedulerCancelDropsEveryQueuedJob(t *testing.T) {
 	started := make(chan struct{}, 1+schedOrdinaryWorkers+schedAIWorkers)
 	release := make(chan struct{})
 	block := func(context.Context) { started <- struct{}{}; <-release }
-	s.submitControl(block)
+	s.enqueue(s.control, block)
 	for i := 0; i < schedOrdinaryWorkers; i++ {
-		s.submitOrdinary(block)
+		s.enqueue(s.ordinary, block)
 	}
 	if !s.tryAI("recovery-a", block) || !s.tryAI("recovery-b", block) {
 		t.Fatal("initial AI jobs rejected")
@@ -551,10 +551,10 @@ func TestSchedulerCancelDropsEveryQueuedJob(t *testing.T) {
 	var ran atomic.Int32
 	queued := func(context.Context) { ran.Add(1) }
 	for i := 0; i < 3; i++ {
-		s.submitControl(queued)
+		s.enqueue(s.control, queued)
 	}
 	for i := 0; i < 2; i++ {
-		s.submitOrdinary(queued)
+		s.enqueue(s.ordinary, queued)
 	}
 	for i := 0; i < 4; i++ {
 		if !s.tryAI("recovery-a", queued) {
@@ -596,9 +596,9 @@ func TestSchedulerNoPostCancelInvocation(t *testing.T) {
 	sControl := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
 	releaseC := make(chan struct{})
 	startedC := make(chan struct{})
-	sControl.submitControl(func(context.Context) { close(startedC); <-releaseC })
+	sControl.enqueue(sControl.control, func(context.Context) { close(startedC); <-releaseC })
 	<-startedC
-	sControl.submitControl(queued) // queued, not yet started
+	sControl.enqueue(sControl.control, queued) // queued, not yet started
 	sControl.cancel()
 	close(releaseC)
 	if err := sControl.close(context.Background()); err != nil {
@@ -648,8 +648,8 @@ func TestSchedulerConcurrentSubmitCancelDoesNotStrand(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				s.submitControl(job)
-				s.submitOrdinary(job)
+				s.enqueue(s.control, job)
+				s.enqueue(s.ordinary, job)
 				s.tryAI("race", job)
 				submitted.Add(3)
 			}
@@ -707,14 +707,14 @@ func TestSchedulerFullLaneCancelDoesNotStrand(t *testing.T) {
 		s := newScheduler(context.Background(), slog.New(slog.DiscardHandler))
 		started := make(chan struct{})
 		release := make(chan struct{})
-		s.submitControl(func(context.Context) { close(started); <-release })
+		s.enqueue(s.control, func(context.Context) { close(started); <-release })
 		<-started
 		for i := 0; i < schedControlCap; i++ {
-			s.submitControl(func(context.Context) { t.Error("queued callback ran after cancel") })
+			s.enqueue(s.control, func(context.Context) { t.Error("queued callback ran after cancel") })
 		}
 		submitted := make(chan struct{})
 		go func() {
-			s.submitControl(func(context.Context) { t.Error("late callback ran after cancel") })
+			s.enqueue(s.control, func(context.Context) { t.Error("late callback ran after cancel") })
 			close(submitted)
 		}()
 		s.cancel()
@@ -746,4 +746,32 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// TestSchedulerHeavyJobsLeaveOrdinaryFree proves two stuck downloads no longer
+// hold up group, game or search commands.
+func TestSchedulerHeavyJobsLeaveOrdinaryFree(t *testing.T) {
+	s := newScheduler(context.Background(), nil)
+	release := make(chan struct{})
+	defer func() {
+		close(release)
+		_ = s.close(context.Background())
+	}()
+	for i := 0; i < schedHeavyWorkers+schedHeavyCap; i++ {
+		s.enqueue(s.heavy, func(context.Context) { <-release })
+	}
+	ran := make(chan struct{})
+	s.submit(laneOrdinary, "chat", func(context.Context) { close(ran) }, nil)
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an ordinary command waited behind blocked downloads")
+	}
+	busy := make(chan struct{})
+	s.submit(laneHeavy, "chat", func(context.Context) {}, func(context.Context) { close(busy) })
+	select {
+	case <-busy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a full heavy lane must answer busy")
+	}
 }

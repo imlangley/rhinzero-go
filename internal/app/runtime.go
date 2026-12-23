@@ -32,14 +32,12 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
-	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
-	"google.golang.org/protobuf/proto"
 )
 
 // DefaultRateLimitPerMin is the production fallback for RouteSpecs without
@@ -451,6 +449,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	svc.Sender().SetObserver(a.observeSend)
 	adapter := newWAAdapter(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.Logger)
 	adapter.packCache = a.packCache
+	adapter.admins.ttl = a.Env.GroupMetaTTL
 	wiring.pack.Transport = NewPackTransport(adapter, a.Logger)
 	welc := newWelcomer(svc, a.Store, a.Env.WAPhoneNumber+"@s.whatsapp.net", a.ConfigMgr, a.Logger)
 	wiring.cmdDeps.Media = adapter
@@ -510,16 +509,21 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	svc.RegisterHandler(func(ctx context.Context, anyEvt any) {
 		switch evt := anyEvt.(type) {
 		case *events.Message:
-			a.autoRead(svc, evt)
+			a.autoRead(svc.Sender().MarkRead, evt)
 			_ = a.HandleInboundMessage(ctx, evt)
+		case *events.Connected:
+			adapter.admins.reset()
+		case *events.JoinedGroup:
+			adapter.admins.forget(evt.JID)
 		case *events.GroupInfo:
+			adapter.admins.forget(evt.JID)
 			// Archive hygiene: when the bot leaves/is kicked, drop the group's
 			// record (v1 chatArchive.js). Best-effort, never blocks the loop.
 			adapter.forgetOnBotLeave(ctx, evt)
 			// Welcome/goodbye notices (v1 stubTypeMsg.js) do metadata + profile
 			// photo + send. Run them on the ordinary lane, never the serial WA
 			// pump; a saturated lane falls back to a bounded inline run.
-			if sched := a.sched; sched != nil && sched.tryOrdinary(func(wctx context.Context) { welc.handle(wctx, evt) }) {
+			if sched := a.sched; sched != nil && sched.try(sched.ordinary, func(wctx context.Context) { welc.handle(wctx, evt) }) {
 				return
 			}
 			wctx, cancel := context.WithTimeout(ctx, welcomeHandleTimeout)
@@ -531,7 +535,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 
 // autoRead fire-and-forgets a read receipt per v1 client.js:210 — gated on
 // autoreadpc (private) / autoreadgc (group), never blocking dispatch.
-func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
+func (a *App) autoRead(markRead func(chat, sender types.JID, ids []types.MessageID), evt *events.Message) {
 	if evt == nil || evt.Info.IsFromMe || a.ConfigMgr == nil {
 		return
 	}
@@ -546,7 +550,7 @@ func (a *App) autoRead(svc *wa.Service, evt *events.Message) {
 	if evt.Info.ID == "" {
 		return
 	}
-	svc.Sender().MarkRead(evt.Info.Chat, evt.Info.Sender, []types.MessageID{evt.Info.ID})
+	markRead(evt.Info.Chat, evt.Info.Sender, []types.MessageID{evt.Info.ID})
 }
 
 // reactionTargetLeaf returns the leaf a reaction may later rewrite, or nil when
@@ -646,6 +650,9 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 	// Explicit no-prefix mode resolves to "" and stays prefix-less.
 	if env.Prefix == "" {
 		env.Prefix = resolveDisplayPrefix(a.ConfigMgr, "")
+	}
+	if env.IsGroup {
+		ctx = withGroupFeatures(ctx, a.Store, env.ChatJID)
 	}
 	if wiring != nil && wiring.reactionTargets != nil && env.Kind == ingest.KindMessage && evt.Message != nil {
 		if leaf := reactionTargetLeaf(env, evt); leaf != nil {
@@ -882,7 +889,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 				wiring.latestMedia.recordInbound(env.ChatJID, env.SenderJID, env.MessageID, env.Media.Kind, private, time.Now())
 			}
 			if env.Command == "" && env.Kind == ingest.KindMessage && wiring != nil && a.ConfigMgr != nil {
-				features, err := a.Store.GetGroupFeatures(ctx, env.ChatJID)
+				features, err := groupFeatures(ctx, a.Store, env.ChatJID)
 				if err == nil && features.AIInteractiveEnabled(a.ConfigMgr.Snapshot().Cfg.AIInteractive.Group) {
 					wiring.aiGroup.remember(env, time.Now())
 				} else {
@@ -964,9 +971,6 @@ const (
 	joinNoticeCooldown = 10 * time.Minute
 	maxJoinNoticeKeys  = 2048
 	accessProbeTimeout = 10 * time.Second
-	// groupAdminProbeTimeout bounds the moderation metadata round-trip that runs
-	// on the serial WA pump, so one stalled IQ cannot freeze every chat.
-	groupAdminProbeTimeout = 10 * time.Second
 	// welcomeHandleTimeout bounds the inline fallback for join/leave notices
 	// when the ordinary lane is saturated.
 	welcomeHandleTimeout = 15 * time.Second
@@ -1147,14 +1151,6 @@ func onlyJoinGCNotice(ctx context.Context, reply dispatch.ReplyMessenger, env in
 	return reply.Send(ctx, env.ChatJID, msg)
 }
 
-// scheduleJob wraps the admitted pipeline so a panic OUTSIDE the dispatcher's
-// own recovery still records the terminal failed-retry-once dedupe status (an
-// in-flight entry must never strand) before the panic reaches the scheduler's
-// logger. Panic values propagate; only the journaling is guaranteed here.
-func (a *App) scheduleJob(dispatcher *dispatch.Dispatcher, deduper *ingest.Deduper, env ingest.Envelope, offline bool) (job func(context.Context), busy func(context.Context)) {
-	return a.scheduleJobWithAdmission(dispatcher, deduper, env, offline, nil)
-}
-
 // scheduleJobWithAdmission is scheduleJob plus the trusted passive cost
 // admission chosen by HandleInboundMessage. The busy fallback never reserves,
 // so it keeps the nil admission.
@@ -1311,10 +1307,10 @@ func (a *App) offlineTurn(ctx context.Context, cc *dispatch.CommandContext, deps
 			transcriber = wiring.transcribeAudio
 		}
 		if transcriber == nil {
-			return &dispatch.UsageError{Message: "fitur transkrip audio belum siap."}
+			return &dispatch.UsageError{Message: "fitur transkrip audio" + commands.NotReady}
 		}
 		if deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya."}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + commands.NotReady}
 		}
 		data, _, err := deps.DownloadMedia(ctx, env)
 		if err != nil {
@@ -1390,7 +1386,7 @@ func (a *App) offlineImages(ctx context.Context, deps *commands.Deps, env ingest
 		return nil, nil
 	}
 	if deps.DownloadMedia == nil {
-		return nil, &dispatch.UsageError{Message: "butuh gambar dari pesan atau reply, tapi koneksi WhatsApp-nya belum siap nih."}
+		return nil, &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + commands.NotReady}
 	}
 	data, mime, err := deps.DownloadMedia(ctx, env)
 	if err != nil {
@@ -1551,8 +1547,8 @@ func (a *App) replyBusy(ctx context.Context, deduper *ingest.Deduper, dispatcher
 // .rhin chat command and its aliases (and the auto-AI route) so same-chat turn
 // history — including an ordered .resetaichat barrier — stays FIFO. Control
 // covers cheap, must-stay-responsive commands (menu/about/status and the owner
-// set/credit/profile family); everything else (media, download, group, maker)
-// is ordinary so heavy work never blocks control.
+// set/credit/profile family). Downloads and frames that wait for the media slot
+// are heavy; the rest (group, game, search, text makers) is ordinary.
 func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lane {
 	if autoAI {
 		return laneAI
@@ -1580,326 +1576,11 @@ func classifyLane(router *dispatch.Router, env ingest.Envelope, autoAI bool) lan
 		return laneAI
 	case "umum", "owner":
 		return laneControl
-	default:
-		return laneOrdinary
 	}
-}
-
-// groupIngress applies the sender-level gates BEFORE any group effect
-// (moderation, AFK counting, antidelete capture, auto-content routing): the
-// owner exemption, private mode (v1 client.js:231) and an active user ban
-// (v1 client.js:182). A blocked sender must never delete/kick, bump an AFK
-// counter, retain a leaf or reach provider work.
-//
-// effects=false means "blocked command frame": the frame still goes to the
-// dispatcher, which re-checks these gates and owns the rejection reply/journal.
-// handled=true means the frame ends here — an ambient frame from a blocked
-// sender is a journaled policy drop, and a guard READ error fails CLOSED as
-// ResultFailed instead of silently passing the frame through.
-func (a *App) groupIngress(ctx context.Context, dispatcher *dispatch.Dispatcher, env ingest.Envelope) (effects bool, result dispatch.Result, handled bool) {
-	if env.IsFromMe {
-		return true, dispatch.ResultOK, false
+	if route.Category() == "download" || dispatch.NeedsMediaSlot(route.Spec, env) {
+		return laneHeavy
 	}
-	a.mu.Lock()
-	owner := a.ownerCheck
-	a.mu.Unlock()
-	if owner != nil && owner(env.SenderJID, env.SenderLID) {
-		return true, dispatch.ResultOK, false
-	}
-	if dispatcher.Config != nil && !dispatcher.Config() {
-		return a.blockGroupIngress(env, "private_mode")
-	}
-	if dispatcher.DB != nil {
-		banned, err := dispatcher.DB.UserBanned(ctx, credits.CanonicalUserJID(env.SenderJID), time.Now().UnixMilli())
-		if err != nil {
-			a.Logger.Warn("ingress_ban_check_failed", "err", err)
-			return false, dispatch.ResultFailed, true
-		}
-		if banned {
-			return a.blockGroupIngress(env, "user_banned")
-		}
-	}
-	// Per-group command ban (v1 admin-blocked command): a banned COMMAND frame
-	// must not run moderation/AFK either. The dispatcher re-checks and owns the
-	// rejection reply; a blocked read still lets it decide.
-	if dispatcher.Groups != nil && env.Command != "" && dispatcher.Router != nil {
-		if route, ok := dispatcher.Router.Lookup(env.Command); ok {
-			if banned, err := dispatcher.Groups.IsCommandBanned(ctx, env.ChatJID, route.Spec.Name); err != nil {
-				a.Logger.Warn("ingress_group_ban_check_failed", "err", err)
-			} else if banned {
-				return false, dispatch.ResultOK, false
-			}
-		}
-	}
-	return true, dispatch.ResultOK, false
-}
-
-// blockGroupIngress settles a gate rejection: a command frame proceeds to the
-// dispatcher (it rejects + replies), an ambient frame is dropped here.
-func (a *App) blockGroupIngress(env ingest.Envelope, reason string) (effects bool, result dispatch.Result, handled bool) {
-	if env.Command != "" {
-		return false, dispatch.ResultOK, false
-	}
-	a.Logger.Info("group_ingress_drop",
-		"reason", reason, "chat", env.ChatJID, "msg_id", env.MessageID)
-	return false, dispatch.ResultOK, true
-}
-
-// enforceBlacklist deletes a blacklisted member's group frame and reports
-// handled=true so NOTHING else runs (no command, no feature). It runs before the
-// group-ingress gates (user ban, command ban) so they cannot skip it, but AFTER
-// the global public-mode gate (v1 client.js:219-230: public before interactive),
-// which retains precedence. Deletion needs the bot to hold admin; a missing
-// inspector, a metadata error, or a failed delete is an honest FAILED
-// (retry-once), never a fake success.
-func (a *App) enforceBlacklist(ctx context.Context, env ingest.Envelope) (dispatch.Result, bool) {
-	a.mu.Lock()
-	wiring := a.pending
-	a.mu.Unlock()
-	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil || env.IsFromMe || !env.IsGroup {
-		return dispatch.ResultOK, false
-	}
-	features, err := wiring.cmdDeps.DB.GetGroupFeatures(ctx, env.ChatJID)
-	if err != nil {
-		a.Logger.Warn("moderation_features_load_failed", "err", err)
-		return dispatch.ResultFailed, true
-	}
-	if !blacklistContains(features.Blacklist, env.SenderJID) {
-		return dispatch.ResultOK, false
-	}
-	a.Logger.Warn("moderation_hit",
-		"chat", env.ChatJID, "action", "delete", "reason", "blacklist", "msg_id", env.MessageID)
-	insp := wiring.dispatcher.Groups
-	if insp == nil {
-		a.Logger.Warn("moderation_missing_adapter")
-		return dispatch.ResultFailed, true
-	}
-	_, botAdmin, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
-	if err != nil {
-		a.Logger.Warn("moderation_admin_check_failed", "err", err)
-		return dispatch.ResultFailed, true
-	}
-	if !botAdmin {
-		a.Logger.Warn("moderation_blacklist_bot_not_admin", "chat", env.ChatJID, "msg_id", env.MessageID)
-		return dispatch.ResultFailed, true
-	}
-	runner, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger)
-	if !ok {
-		a.Logger.Warn("moderation_missing_adapter")
-		return dispatch.ResultFailed, true
-	}
-	if err := runner.RevokeMessage(ctx, env.ChatJID, env.SenderJID, env.MessageID); err != nil {
-		a.Logger.Warn("moderation_delete_failed", "err", err.Error())
-		return dispatch.ResultFailed, true
-	}
-	return dispatch.ResultOK, true
-}
-
-// moderateGroup runs the group feature-moderation checks for an admitted group
-// frame, using the PERSISTED GroupFeatures document (not just the legacy
-// scalars). handled=true means moderation already decided the outcome.
-//
-// Permission facts come from real state: the sender's admin status and the
-// bot's admin status from the live GroupInspector (metadata round-trip only
-// when a feature is armed), the owner flag from the shared owner matcher, and
-// the antilink mode from the legacy scalar. Enforcement mirrors v1
-// interactive.js: delete the offending message; kick removes the sender.
-//
-// Any error loading metadata fails CLOSED and HANDLED (ResultFailed, true): the
-// frame is not dispatched as if moderation had passed, and the honest failure is
-// journaled as retry-once rather than fabricated into a success.
-func (a *App) moderateGroup(ctx context.Context, env ingest.Envelope, evt *events.Message) (dispatch.Result, bool) {
-	a.mu.Lock()
-	wiring := a.pending
-	a.mu.Unlock()
-	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil {
-		return dispatch.ResultOK, false
-	}
-	features, err := wiring.cmdDeps.DB.GetGroupFeatures(ctx, env.ChatJID)
-	if err != nil {
-		// Fail CLOSED and HANDLED: a feature state we cannot read must not fall
-		// through to dispatch (that would run the frame as if moderation passed).
-		a.Logger.Warn("moderation_features_load_failed", "err", err)
-		return dispatch.ResultFailed, true
-	}
-	// antidelete capture rides this one features read (v1 utils.js:610-616):
-	// a leaf is retained only while the toggle is ON and moderation did not
-	// delete/kick the frame. Folding it here reuses the admin facts, so a group
-	// does not pay a second features read + metadata round-trip per message.
-	g, err := groups.Settings(ctx, wiring.cmdDeps.DB, env.ChatJID)
-	if err != nil {
-		a.Logger.Warn("moderation_settings_load_failed", "err", err)
-		return dispatch.ResultFailed, true // fail closed + handled
-	}
-	gate := groupGate{AntilinkMode: g.AntilinkMode}
-	a.mu.Lock()
-	owner := a.ownerCheck
-	a.mu.Unlock()
-	if owner != nil {
-		gate.SenderIsOwner = owner(env.SenderJID, env.SenderLID)
-	}
-	if env.IsFromMe {
-		gate.SenderIsOwner = true // v1 is.owner includes is.me
-	}
-	// Metadata round-trip ONLY when this frame could actually change the
-	// outcome: the delete/kick family with an optimistically admin bot, or the
-	// antidelete retention whose owner/admin exclusion needs the sender's flag.
-	// A plain text frame in a group that only armed antiimg pays no round-trip.
-	if needsLiveGroupAdmin(features, env, gate) && !gate.SenderIsOwner {
-		if insp := wiring.dispatcher.Groups; insp != nil {
-			// The pump is serial: bound the metadata IQ so one stalled group
-			// cannot block every other chat (whatsmeow's own request timeout is
-			// 75s). A timeout fails closed below like any other probe error.
-			actx, cancel := context.WithTimeout(ctx, groupAdminProbeTimeout)
-			ua, ba, err := insp.IsGroupAdmin(actx, env.ChatJID, env.SenderJID)
-			cancel()
-			if err != nil {
-				a.Logger.Warn("moderation_admin_check_failed", "err", err)
-				return dispatch.ResultFailed, true // fail closed + handled
-			}
-			gate.SenderIsAdmin, gate.BotIsAdmin = ua, ba
-		}
-	}
-
-	verdict := EvaluateGroupFeatures(features, env, gate)
-	// v1 switch order (interactive.js:944+): the mute/onlyadmin drop wins, then
-	// the AFK cases, then the delete/kick family. AFK is independent of the
-	// feature toggles, so it is evaluated even when no feature is armed — but
-	// ONLY when moderation itself takes no action. An armed delete/kick frame
-	// must not also AFK-count or ban the sender.
-	if verdict.Action == groups.ActionIgnore {
-		a.Logger.Warn("moderation_mute",
-			"chat", env.ChatJID, "reason", verdict.Reason, "msg_id", env.MessageID)
-		return dispatch.ResultOK, true
-	}
-	if verdict.Action == groups.ActionNone {
-		a.captureAntidelete(wiring, features, gate, env, evt)
-		if result, handled := a.handleAFK(ctx, env); handled {
-			return result, true
-		}
-		return dispatch.ResultOK, false
-	}
-	a.Logger.Warn("moderation_hit",
-		"chat", env.ChatJID, "action", string(verdict.Action),
-		"reason", verdict.Reason,
-		"msg_id", env.MessageID)
-	// Enforcement needs the live adapter (wired with WhatsApp). A REAL failure
-	// here is an honest failed outcome (retry-once), never a fake success: a
-	// switch arm that missed is logged, and the frame is not journaled as served.
-	switch verdict.Action {
-	case groups.ActionIgnore:
-		// Already handled above; unreachable but kept exhaustive.
-	case groups.ActionDelete:
-		runner, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger)
-		if !ok {
-			a.Logger.Warn("moderation_missing_adapter")
-			return dispatch.ResultFailed, true
-		}
-		if err := runner.RevokeMessage(ctx, env.ChatJID, env.SenderJID, env.MessageID); err != nil {
-			a.Logger.Warn("moderation_delete_failed", "err", err.Error())
-			return dispatch.ResultFailed, true
-		}
-		// The warning ladder (v1 utils.js warnGc) runs only AFTER the delete
-		// succeeded: each DELETE-family hit bumps a 24h (group,sender,type)
-		// counter and escalates to a kick past the ceiling. A ladder/kick miss is
-		// reported honestly (never a fake kick line).
-		if !a.applyWarnLadder(ctx, env, verdict, wiring) {
-			return dispatch.ResultFailed, true
-		}
-	case groups.ActionKick:
-		transport := wiring.cmdDeps.GroupsTransport
-		if transport == nil {
-			a.Logger.Warn("moderation_missing_adapter")
-			return dispatch.ResultFailed, true
-		}
-		if err := transport.GroupKick(ctx, env.ChatJID, env.SenderJID); err != nil {
-			a.Logger.Warn("moderation_kick_failed", "err", err.Error())
-			return dispatch.ResultFailed, true
-		}
-	}
-	return dispatch.ResultOK, true
-}
-
-// captureAntidelete retains one allowed group leaf in RAM while the toggle is
-// ON. It is the antidelete half of v1's is.antidelete (utils.js:610-616): owner,
-// group-admins, the bot itself and the bot's own frame are excluded, and the
-// privacy gate (view-once ANY wrapper incl. a quote, ephemeral/disappearing,
-// unsupported/protocol leaves) refuses the rest. Nothing is ever persisted.
-func (a *App) captureAntidelete(wiring *pendingWiring, features store.GroupFeatures, gate groupGate, env ingest.Envelope, evt *events.Message) {
-	if wiring == nil || wiring.antidelete == nil || evt == nil || evt.Message == nil {
-		return
-	}
-	if !features.Antidelete {
-		// Toggle OFF: drop this chat's retained history (cache only while ON,
-		// never an always-on group archive).
-		wiring.antidelete.purgeChat(env.ChatJID)
-		return
-	}
-	if env.IsFromMe || evt.IsViewOnce || evt.IsEphemeral {
-		return
-	}
-	if gate.SenderIsOwner || gate.SenderIsAdmin || sameJID(env.SenderJID, wiring.cmdDeps.BotJID) {
-		return
-	}
-	leaf := prepareAntidelete(evt.Message)
-	if leaf == nil {
-		return
-	}
-	size := proto.Size(leaf)
-	if !antideleteCapture(features, env.IsGroup, leaf, size) {
-		return
-	}
-	wiring.antidelete.capture(env.ChatJID, env.MessageID, env.SenderJID, env.SenderLID, env.PushName, leaf, size, time.Now())
-}
-
-// handleAntiDeleteRevoke answers a protocol REVOKE: v1 (interactive.js:1004-1052)
-// re-sends the deleted message with an "*anti delete*" header. It is OPT-IN
-// (the toggle must be ON), group-only, and fails closed on unknown provenance.
-// Owner/admin/bot/from-me revokes and unknown-originals are ignored. The retained
-// leaf was cloned at capture time, so nothing from the live frame is echoed.
-func (a *App) handleAntiDeleteRevoke(ctx context.Context, env ingest.Envelope) dispatch.Result {
-	a.mu.Lock()
-	wiring := a.pending
-	owner := a.ownerCheck
-	a.mu.Unlock()
-	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil || wiring.antidelete == nil || env.RevokeTargetID == "" {
-		return dispatch.ResultOK
-	}
-	features, err := wiring.cmdDeps.DB.GetGroupFeatures(ctx, env.ChatJID)
-	if err != nil {
-		a.Logger.Warn("antidelete_features_load_failed", "err", err)
-		return dispatch.ResultFailed // fail closed: unknown toggle state
-	}
-	if !features.Antidelete || env.IsFromMe {
-		return dispatch.ResultOK
-	}
-	if owner != nil && owner(env.SenderJID, env.SenderLID) {
-		return dispatch.ResultOK
-	}
-	if sameJID(env.SenderJID, wiring.cmdDeps.BotJID) {
-		return dispatch.ResultOK
-	}
-	// The revoker's admin status is live metadata; an error fails closed.
-	if insp := wiring.dispatcher.Groups; insp != nil {
-		ua, _, err := insp.IsGroupAdmin(ctx, env.ChatJID, env.SenderJID)
-		if err != nil {
-			a.Logger.Warn("antidelete_admin_check_failed", "err", err)
-			return dispatch.ResultFailed
-		}
-		if ua {
-			return dispatch.ResultOK
-		}
-	} else {
-		return dispatch.ResultOK // cannot prove non-admin => fail closed
-	}
-	entry := wiring.antidelete.take(env.ChatJID, env.RevokeTargetID, time.Now())
-	if entry == nil {
-		return dispatch.ResultOK // unknown or expired original: never fabricate one
-	}
-	if !a.sendAntiDelete(ctx, wiring, env, entry) {
-		return dispatch.ResultFailed // honest: the resurrection did not reach the chat
-	}
-	return dispatch.ResultOK
+	return laneOrdinary
 }
 
 // resolveDisplayPrefix resolves the live command prefix for hints rendered
@@ -1923,36 +1604,6 @@ func resolveDisplayPrefix(mgr *config.Manager, envPrefix string) string {
 	return "."
 }
 
-// sendAntiDelete mirrors v1's intent (interactive.js:1016-1051): a short notice,
-// then the resurrected leaf as a forward. It returns false when a send failed so
-// the caller journals an honest failed outcome instead of a fake success.
-func (a *App) sendAntiDelete(ctx context.Context, wiring *pendingWiring, env ingest.Envelope, entry *antideleteEntry) bool {
-	reply := wiring.dispatcher.Reply
-	if reply == nil {
-		if m, ok := wiring.cmdDeps.Media.(dispatch.ReplyMessenger); ok {
-			reply = m
-		}
-	}
-	if reply == nil {
-		a.Logger.Warn("antidelete_missing_adapter")
-		return false
-	}
-	notice := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: proto.String(antideleteBody(entry.sender, entry.push, entry.leaf) + "\n\n" + antideleteNoteText(resolveDisplayPrefix(a.ConfigMgr, env.Prefix))),
-	}}
-	if err := reply.Send(ctx, env.ChatJID, notice); err != nil {
-		a.Logger.Warn("antidelete_notice_failed", "err", err)
-		return false
-	}
-	resurrected := proto.Clone(entry.leaf).(*waE2E.Message)
-	markForwarded(resurrected)
-	if err := reply.Send(ctx, env.ChatJID, resurrected); err != nil {
-		a.Logger.Warn("antidelete_resend_failed", "err", err)
-		return false
-	}
-	return true
-}
-
 // sameJID compares two JIDs by their non-AD, namespace-preserving form. A
 // malformed input FAILS CLOSED (false) rather than comparing a discarded-error
 // partial parse, and the Server (namespace) is part of the key, so the same
@@ -1974,49 +1625,6 @@ func sameJID(a, b string) bool {
 	return ja.ToNonAD() == jb.ToNonAD()
 }
 
-// applyWarnLadder implements v1's warnGc (utils.js:797-819; interactive.js warn
-// call sites): bump the (group,sender,type) counter capped at WarnCeiling; when
-// it is exceeded, send the kick line and remove the member, otherwise send the
-// warn bubble. The counter lives in the store so a restart never loses it.
-//
-// It returns false when a required step failed (counter write, or the kick at
-// the ceiling): the caller then reports an honest failed outcome instead of a
-// fake success. A missing transport also fails: no fake kick line is sent.
-func (a *App) applyWarnLadder(ctx context.Context, env ingest.Envelope, verdict groups.ModerationVerdict, wiring *pendingWiring) bool {
-	warnType := verdict.Reason
-	if warnType == "" {
-		return true
-	}
-	reply, _ := wiring.cmdDeps.Media.(dispatch.ReplyMessenger)
-	max := groups.WarnCeiling(warnType)
-	v, err := wiring.cmdDeps.DB.WarnUpsert(ctx, env.ChatJID, env.SenderJID, warnType, max, time.Now().UnixMilli())
-	if err != nil {
-		a.Logger.Warn("warn_ladder_failed", "err", err)
-		return false
-	}
-	if v.Kick {
-		transport := wiring.cmdDeps.GroupsTransport
-		if transport == nil {
-			a.Logger.Warn("moderation_missing_adapter")
-			return false
-		}
-		if err := transport.GroupKick(ctx, env.ChatJID, env.SenderJID); err != nil {
-			a.Logger.Warn("warn_kick_failed", "err", err.Error())
-			return false
-		}
-		// Only claim the kick after it actually happened.
-		if reply != nil {
-			_ = reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, groups.WarnKickText(warnType))
-		}
-		return true
-	}
-	if reply != nil {
-		_ = reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			groups.WarnNoticeText(warnType, v.Count))
-	}
-	return true
-}
-
 // routeAutoFeature turns an ambient group frame into the command v1's
 // autosticker/autodownload would emit (interactive.js:2684-2718). ok=false means
 // nothing to route. It only ever rewrites to a command this build registers, so
@@ -2036,7 +1644,7 @@ func (a *App) routeAutoFeature(ctx context.Context, env ingest.Envelope) (ingest
 	if env.IsFromMe {
 		return env, false
 	}
-	features, err := wiring.cmdDeps.DB.GetGroupFeatures(ctx, env.ChatJID)
+	features, err := groupFeatures(ctx, wiring.cmdDeps.DB, env.ChatJID)
 	if err != nil {
 		a.Logger.Warn("auto_feature_features_load_failed", "err", err)
 		return env, false
@@ -2058,282 +1666,6 @@ func (a *App) routeAutoFeature(ctx context.Context, env ingest.Envelope) (ingest
 		return env, true
 	}
 	return env, false
-}
-
-// needsLiveGroupAdmin reports whether this frame's live admin flags could
-// change the moderation outcome, so a frame no armed feature can act on pays no
-// group-metadata round-trip:
-//
-//   - antidelete retention excludes group admins, so it always needs the
-//     sender's live flag;
-//   - otherwise the verdict is probed optimistically (sender not admin, bot
-//     admin). Sender-admin only widens the bypass and bot-admin only disables
-//     the delete/kick family, so an optimistic ActionNone stays None for every
-//     real combination; anything else must fetch the real facts.
-func needsLiveGroupAdmin(features store.GroupFeatures, env ingest.Envelope, gate groupGate) bool {
-	if features.Antidelete {
-		return true
-	}
-	probe := gate
-	probe.SenderIsAdmin = false
-	probe.BotIsAdmin = true
-	return EvaluateGroupFeatures(features, env, probe).Action != groups.ActionNone
-}
-
-// blacklistContains reports whether sender matches any stored blacklist entry.
-// Identity uses the app's namespace-preserving comparison (sameJID): the device
-// suffix is stripped and the server is part of the key, so a LID never matches
-// a phone JID by shared digits. A migrated v1 entry that is a phone JID while
-// the group is LID-addressed therefore does not match — a known limit.
-func blacklistContains(list []string, sender string) bool {
-	if sender == "" {
-		return false
-	}
-	for _, e := range list {
-		if sameJID(e, sender) {
-			return true
-		}
-	}
-	return false
-}
-
-// handleAFK ports v1's AFK cases (interactive.js:945-991) for one group frame:
-//
-//   - the sender returning from AFK (isAfkBack) gets a notice and their AFK
-//     state is cleared;
-//   - tagging an AFK member bumps a bounded (target,tagger) counter; at the
-//     v1 ceiling (10) the tagger is banned 1 day and notified in DM.
-//
-// handled=true means the frame was consumed. All identities are opaque: the
-// AFK target and tagger are canonical JIDs from the envelope/store, never
-// derived from LID digits. Missing metadata fails closed (no counter, no ban).
-func (a *App) handleAFK(ctx context.Context, env ingest.Envelope) (dispatch.Result, bool) {
-	a.mu.Lock()
-	wiring := a.pending
-	owner := a.ownerCheck
-	a.mu.Unlock()
-	if wiring == nil || wiring.cmdDeps == nil || wiring.cmdDeps.DB == nil {
-		return dispatch.ResultOK, false
-	}
-	if env.IsFromMe || env.SenderJID == "" {
-		return dispatch.ResultOK, false
-	}
-	// The bot's owner/coowner never trips the AFK rules (v1 !is.owner &&
-	// !is.coowner, interactive.js:915-916). is.me is already excluded above.
-	if owner != nil && owner(env.SenderJID, env.SenderLID) {
-		return dispatch.ResultOK, false
-	}
-	db := wiring.cmdDeps.DB
-
-	// isTagAfk (v1:911-917): mention of an AFK member other than the sender,
-	// with the message carrying "@" (or a quote).
-	target, ok := a.afkTagTarget(ctx, db, wiring.cmdDeps.GroupLister, env)
-	if ok {
-		return a.handleAFKTag(ctx, db, env, target)
-	}
-
-	// isAfkBack (v1:930, 983-991): the sender was away and speaks again. A
-	// cheap read first so an ordinary group message never opens a write
-	// transaction just to discover it is not AFK.
-	if _, away, err := db.GetAFK(ctx, env.SenderJID); err != nil {
-		a.Logger.Warn("afk_get_failed", "err", err)
-		return dispatch.ResultOK, false
-	} else if !away {
-		return dispatch.ResultOK, false
-	}
-	elapsed, was, err := db.ClearAFK(ctx, env.SenderJID, time.Now().UnixMilli())
-	if err != nil {
-		a.Logger.Warn("afk_clear_failed", "err", err)
-		return dispatch.ResultOK, false
-	}
-	if was {
-		a.sendAFKBack(ctx, wiring, env, elapsed)
-		return dispatch.ResultOK, true
-	}
-	return dispatch.ResultOK, false
-}
-
-// afkTagTarget returns the store key of the first candidate who is currently
-// AFK and is not the sender (v1 interactive.js:913). Candidates are the frame's
-// explicit mentions plus the quoted participant's own provenance when the
-// stanza carries it (Participant + paired alt), never the unrelated original
-// sender and never a digit-derived JID. Each candidate keeps its PN/LID
-// namespace with any device suffix stripped.
-//
-// A direct GetAFK hit is authoritative. On a miss, ONE bounded roster read (the
-// same chat, verified PN/LID pairs only) may resolve the other form of the same
-// participant — the AFK state may have been saved under the paired form. No
-// roster means exact matches only (fail closed); the roster call uses the
-// caller's context and never runs for an ordinary message without a candidate.
-func (a *App) afkTagTarget(ctx context.Context, db *store.DB, lister commands.GroupLister, env ingest.Envelope) (string, bool) {
-	if !strings.Contains(env.RawText, "@") && env.Quoted == nil {
-		return "", false
-	}
-	candidates := afkTargetCandidates(env)
-	if len(candidates) == 0 {
-		return "", false
-	}
-	self := afkSelfKeys(env)
-	var roster []commands.GroupMemberName
-	rosterLoaded := false
-	for _, key := range candidates {
-		if _, isSelf := self[key]; isSelf {
-			continue // the sender's own PN/LID is never a tag target
-		}
-		away, err := afkAway(ctx, db, key)
-		if err != nil {
-			a.Logger.Warn("afk_get_failed", "err", err)
-			return "", false
-		}
-		if away {
-			return key, true
-		}
-		// Direct miss: try the participant's verified other form once.
-		if !rosterLoaded {
-			rosterLoaded = true
-			roster = afkRoster(ctx, lister, env.ChatJID)
-		}
-		pair, ok := afkRosterPair(roster, key)
-		if !ok {
-			continue
-		}
-		if _, isSelf := self[pair]; isSelf {
-			continue
-		}
-		away, err = afkAway(ctx, db, pair)
-		if err != nil {
-			a.Logger.Warn("afk_get_failed", "err", err)
-			return "", false
-		}
-		if away {
-			return pair, true
-		}
-	}
-	return "", false
-}
-
-// afkTargetCandidates normalizes the frame's real target provenance to
-// canonical personal JIDs: mentions first, then the quoted participant and its
-// stanza-paired alternate. Group/newsletter/unknown servers are dropped, and
-// the result is deduped by canonical key.
-func afkTargetCandidates(env ingest.Envelope) []string {
-	raw := make([]string, 0, len(env.MentionedJIDs)+2)
-	raw = append(raw, env.MentionedJIDs...)
-	if env.Quoted != nil {
-		raw = append(raw, env.Quoted.Participant, env.QuotedParticipantAlt)
-	}
-	out := make([]string, 0, len(raw))
-	seen := make(map[string]struct{}, len(raw))
-	for _, r := range raw {
-		key, ok := personalJIDKey(r)
-		if !ok {
-			continue // opaqueness: only 1:1 identities can hold AFK state
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, key)
-	}
-	return out
-}
-
-// afkSelfKeys is the sender's own identity in every namespace the frame proves:
-// canonical PN, LID and original wire address. A candidate matching any of
-// them is self tagging, never an AFK target.
-func afkSelfKeys(env ingest.Envelope) map[string]struct{} {
-	out := make(map[string]struct{}, 3)
-	for _, raw := range []string{env.SenderJID, env.SenderLID, env.SenderAddress} {
-		if key, ok := personalJIDKey(raw); ok {
-			out[key] = struct{}{}
-		}
-	}
-	return out
-}
-
-// afkAway reads one canonical store key.
-func afkAway(ctx context.Context, db *store.DB, key string) (bool, error) {
-	_, away, err := db.GetAFK(ctx, key)
-	return away, err
-}
-
-// afkRoster returns one bounded roster read for this chat when the lister
-// exposes verified PN/LID pairs. An unavailable roster is nil (exact matches
-// only), never an inferred mapping.
-func afkRoster(ctx context.Context, lister commands.GroupLister, chat string) []commands.GroupMemberName {
-	if lister == nil {
-		return nil
-	}
-	dir, ok := lister.(commands.GroupMemberDirectory)
-	if !ok {
-		return nil
-	}
-	roster, err := dir.GroupMemberNames(ctx, chat)
-	if err != nil {
-		return nil
-	}
-	return roster
-}
-
-// afkRosterPair returns the participant's other verified form when key matches
-// the primary or AltJID of one roster entry. Same-namespace or digit-only
-// coincidences never produce a pair.
-func afkRosterPair(roster []commands.GroupMemberName, key string) (string, bool) {
-	for _, m := range roster {
-		primary, okP := personalJIDKey(m.JID)
-		alt, okA := personalJIDKey(m.AltJID)
-		if okP && primary == key && okA && alt != key {
-			return alt, true
-		}
-		if okA && alt == key && okP && primary != key {
-			return primary, true
-		}
-	}
-	return "", false
-}
-
-// handleAFKTag applies v1's tag-AFK rule for one frame whose target is away
-// (interactive.js:945-982).
-func (a *App) handleAFKTag(ctx context.Context, db *store.DB, env ingest.Envelope, target string) (dispatch.Result, bool) {
-	entry, away, err := db.GetAFK(ctx, target)
-	if err != nil || !away {
-		return dispatch.ResultOK, false // fail closed: no counter without AFK state
-	}
-	nowMS := time.Now().UnixMilli()
-	count, err := db.IncrementAFKTag(ctx, target, env.SenderJID, nowMS)
-	if err != nil {
-		a.Logger.Warn("afk_tag_increment_failed", "err", err)
-		return dispatch.ResultOK, false
-	}
-	a.mu.Lock()
-	wiring := a.pending
-	a.mu.Unlock()
-	reply, _ := wiring.cmdDeps.Media.(dispatch.ReplyMessenger)
-
-	if count >= groups.AFKTagLimit {
-		// v1: ban the tagger 1 day. The ban MUST land first: only then clear the
-		// counter and claim it in-group/DM. A failed ban is an honest failure
-		// (retry-once), never a fake "kena ban" line.
-		if _, err := db.ExtendBan(ctx, env.SenderJID, 24*time.Hour, nowMS); err != nil {
-			a.Logger.Warn("afk_tag_ban_failed", "err", err)
-			return dispatch.ResultFailed, true
-		}
-		_ = db.ClearAFKTag(ctx, target, env.SenderJID)
-		if reply != nil {
-			_ = reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				groups.AFKBanText(groups.AFKTagLimit))
-		}
-		if reply != nil {
-			_ = reply.ReplyText(ctx, env.SenderJID, "", env.SenderJID,
-				groups.AFKBanPMText("1 Hari", groups.AFKTagLimit))
-		}
-		return dispatch.ResultOK, true
-	}
-	if reply != nil {
-		_ = reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			groups.AFKTaggedText(entry.Reason, groups.FormatJakartaTime(entry.SinceAt), count, groups.AFKTagLimit))
-	}
-	return dispatch.ResultOK, true
 }
 
 // jidUserPart returns the user portion of a JID for display only (v1
@@ -2400,7 +1732,7 @@ func (a *App) ResolveAutoAI(ctx context.Context, env ingest.Envelope) bool {
 // per-group toggle and trigger (see ResolveAutoAI). Never leaks private fields:
 // it only reads the public nickname and the frame's own mention/quote.
 func (a *App) resolveGroupAutoAI(ctx context.Context, env ingest.Envelope, snap *config.FileConfig, isOwner bool) bool {
-	features, err := a.Store.GetGroupFeatures(ctx, env.ChatJID)
+	features, err := groupFeatures(ctx, a.Store, env.ChatJID)
 	if err != nil {
 		// Corrupt/unreadable state: fail closed, never a ghost AI turn.
 		a.Logger.Warn("group_features_load_failed", "err", err)

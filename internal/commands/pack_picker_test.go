@@ -94,7 +94,7 @@ func TestPackListEmitsNativePickerOnce(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != ".pack send 1" {
 		t.Fatalf("rows = %+v, want the one chat pack as .pack send 1", rows)
 	}
-	if rows[0].Badge != "✦ 3 Stiker" || strings.Contains(rows[0].Title, "3 stiker") || rows[0].Section == rows[0].Title {
+	if rows[0].Badge != "3 Stiker" || strings.Contains(rows[0].Title, "3 stiker") || rows[0].Section == rows[0].Title {
 		t.Fatalf("count is not exclusive to the correct row badge: %+v", rows[0])
 	}
 	if !strings.Contains(body, "1 paket") || !strings.Contains(body, "3 stiker") {
@@ -162,7 +162,7 @@ func TestPackPickerFullListNeverOmitsRows(t *testing.T) {
 		if len([]rune(row.Title)) > 24 {
 			t.Fatalf("row title %q over the 24-codepoint bound", row.Title)
 		}
-		if row.Badge != fmt.Sprintf("✦ %d Stiker", n) || !strings.HasPrefix(row.Description, all[n-1].Name) || !strings.Contains(row.Section+row.Description, packContents(all[n-1])) || row.Section == "" || strings.Contains(row.Section, row.Title) {
+		if row.Badge != fmt.Sprintf("%d Stiker", n) || !strings.HasPrefix(row.Description, all[n-1].Name) || !strings.Contains(row.Section+row.Description, packContents(all[n-1])) || row.Section == "" || strings.Contains(row.Section, row.Title) {
 			t.Fatalf("pack %d lost full label, count or animation metadata: %+v", n, row)
 		}
 	}

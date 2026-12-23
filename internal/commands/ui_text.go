@@ -22,6 +22,13 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/mention"
 )
 
+// The two sentences for a feature that cannot run right now, appended to what is
+// missing: NotReady fixes itself, NotEnabled needs the owner.
+const (
+	NotReady   = " belum siap nih, coba lagi bentar ya."
+	NotEnabled = " belum aktif nih, bilang owner ya buat ngaktifinnya."
+)
+
 func uiCard(heading string, rows ...string) string {
 	heading = strings.TrimSpace(heading)
 	lines := make([]string, 0, 1+len(rows))

@@ -23,20 +23,6 @@ const (
 	EvidencePageRead
 )
 
-// String returns the stable level name (also used inside prompt blocks).
-func (l EvidenceLevel) String() string {
-	switch l {
-	case EvidenceNothingRead:
-		return "NOTHING READ"
-	case EvidenceSearchSnippetsOnly:
-		return "SEARCH SNIPPETS ONLY"
-	case EvidencePageRead:
-		return "PAGE READ"
-	default:
-		return "UNKNOWN"
-	}
-}
-
 // ToolRun is one tool execution record (M3.7/M3.2 will feed these in). OK
 // means the tool genuinely returned usable content — a failed or empty
 // search/fetch counts as OK=false and contributes NO evidence.

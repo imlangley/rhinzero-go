@@ -158,7 +158,7 @@ func newWebSearchTool(c *Catalog) ai.Tool {
 			if strings.TrimSpace(out) == "" {
 				return "", fmt.Errorf("empty SERP for %q", opts.Query)
 			}
-			return truncateRunes(out, searchContextBudget+2000), nil
+			return ai.CutUTF16(out, searchContextBudget+2000), nil
 		},
 	}
 }
@@ -221,6 +221,6 @@ func normalizeSearchArgs(rawArgs json.RawMessage) (searchOpts, error) {
 			opts.ChunksPerSource = clampFloatToInt(n, 1, 3)
 		}
 	}
-	opts.Language = truncateRunes(strings.ToLower(strings.TrimSpace(args.Language)), 16)
+	opts.Language = ai.CutUTF16(strings.ToLower(strings.TrimSpace(args.Language)), 16)
 	return opts, nil
 }

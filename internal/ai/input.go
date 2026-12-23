@@ -34,16 +34,16 @@ func SanitizeInputText(text string, maxChars int) string {
 		maxChars = DefaultInputMaxChars
 	}
 	sanitized := SanitizeQuotedText(text)
-	if utf16Len(sanitized) <= maxChars {
+	if UTF16Len(sanitized) <= maxChars {
 		return sanitized
 	}
-	return truncateUTF16(sanitized, maxChars) +
+	return strings.TrimSpace(CutUTF16(sanitized, maxChars)) +
 		fmt.Sprintf("\n\n[pesan dipotong otomatis: terlalu panjang, batas %d karakter]", maxChars)
 }
 
-// utf16Len counts UTF-16 code units without allocating. Invalid UTF-8 decodes
+// UTF16Len counts UTF-16 code units without allocating. Invalid UTF-8 decodes
 // to RuneError (one unit), matching utf16.Encode([]rune(s)).
-func utf16Len(s string) int {
+func UTF16Len(s string) int {
 	n := 0
 	for _, r := range s {
 		n += utf16.RuneLen(r)
@@ -51,9 +51,9 @@ func utf16Len(s string) int {
 	return n
 }
 
-// truncateUTF16 cuts at a rune boundary counting UTF-16 code units, like v1's
+// CutUTF16 cuts at a rune boundary counting UTF-16 code units, like v1's
 // String.slice(0, maxChars).
-func truncateUTF16(s string, max int) string {
+func CutUTF16(s string, max int) string {
 	var b strings.Builder
 	units := 0
 	for _, r := range s {
@@ -67,5 +67,5 @@ func truncateUTF16(s string, max int) string {
 		b.WriteRune(r)
 		units += w
 	}
-	return strings.TrimSpace(b.String())
+	return b.String()
 }

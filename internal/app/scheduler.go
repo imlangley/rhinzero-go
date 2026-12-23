@@ -1,10 +1,11 @@
 // scheduler.go — fixed bounded lanes for admitted inbound frames, so a slow
-// media job or a long AI turn never blocks control commands, and AI work in one
-// chat stays FIFO while other chats keep progressing. No per-chat goroutines and
-// no generic lane framework: ONE control worker, a small fixed ordinary pool and
-// a small fixed AI pool backed by a chat→FIFO map and one wake/completion signal.
-// Concurrency is FIVE lane workers (1 control + 2 ordinary + 2 AI) plus ONE
-// completion goroutine that only closes done after the workers join.
+// download, media job or long AI turn never blocks the light commands, and AI
+// work in one chat stays FIFO while other chats keep progressing. No per-chat
+// goroutines and no generic lane framework: ONE control worker, small fixed
+// ordinary and heavy pools and a small fixed AI pool backed by a chat→FIFO map
+// and one wake/completion signal. Concurrency is SEVEN lane workers (1 control +
+// 2 ordinary + 2 heavy + 2 AI) plus ONE completion goroutine that only closes
+// done after the workers join.
 package app
 
 import (
@@ -20,7 +21,8 @@ import (
 type lane uint8
 
 const (
-	laneOrdinary lane = iota // default: bounded pool, so a slow media job does not block every later one
+	laneOrdinary lane = iota // default: group, game, search and other light commands
+	laneHeavy                // downloads and media work, which can hold a worker for minutes
 	laneControl              // cheap dispatch (.menu/.about), must stay responsive under load
 	laneAI                   // .rhin chat history; small fixed pool, per-chat FIFO
 )
@@ -28,7 +30,9 @@ const (
 const (
 	schedControlCap      = 64
 	schedOrdinaryCap     = 16
-	schedOrdinaryWorkers = 2 // bounded for a 2-core/150M VPS: one slow job leaves one worker free
+	schedOrdinaryWorkers = 2
+	schedHeavyCap        = 16
+	schedHeavyWorkers    = 2 // each may run yt-dlp or ffmpeg on a 2-core/512M VPS
 	schedAIWorkers       = 2
 	schedAILimit         = 32 // total queued AI jobs across all chats before a busy reply
 )
@@ -40,13 +44,14 @@ type scheduler struct {
 	cancel context.CancelFunc
 	logger *slog.Logger
 
-	// jobTimeout bounds each control/ordinary job when positive; 0 (production
+	// jobTimeout bounds each non-AI job when positive; 0 (production
 	// default) adds no deadline. Tests inject a short value. AI turns keep their
 	// provider turn semantics (no added cap).
 	jobTimeout time.Duration
 
 	control  chan func(context.Context)
 	ordinary chan func(context.Context)
+	heavy    chan func(context.Context)
 
 	// AI state: a chat appears at most once in flight; queued jobs per chat run
 	// in FIFO order. aiBusy marks the chat a worker is currently running.
@@ -86,20 +91,24 @@ func newScheduler(parent context.Context, logger *slog.Logger) *scheduler {
 		jobTimeout: 0, // no production cap: long downloader/video jobs keep their own bounds
 		control:    make(chan func(context.Context), schedControlCap),
 		ordinary:   make(chan func(context.Context), schedOrdinaryCap),
+		heavy:      make(chan func(context.Context), schedHeavyCap),
 		aiQ:        make(map[string][]func(context.Context)),
 		aiBusy:     make(map[string]bool),
 		aiWake:     make(chan struct{}, schedAIWorkers),
 		done:       make(chan struct{}),
 	}
-	s.wg.Add(1 + schedOrdinaryWorkers + schedAIWorkers)
+	s.wg.Add(1 + schedOrdinaryWorkers + schedHeavyWorkers + schedAIWorkers)
 	go func() { defer s.wg.Done(); s.runLane(s.control) }()
 	for i := 0; i < schedOrdinaryWorkers; i++ {
 		go func() { defer s.wg.Done(); s.runLane(s.ordinary) }()
 	}
+	for i := 0; i < schedHeavyWorkers; i++ {
+		go func() { defer s.wg.Done(); s.runLane(s.heavy) }()
+	}
 	for i := 0; i < schedAIWorkers; i++ {
 		go func() { defer s.wg.Done(); s.runAI() }()
 	}
-	// ONE completion goroutine: it waits for all five lane workers, then drains
+	// ONE completion goroutine: it waits for every lane worker, then drains
 	// and counts every callback still queued (no worker can receive them now),
 	// and only then closes done.
 	go func() {
@@ -136,7 +145,7 @@ func (s *scheduler) runJobContext(ctx context.Context, job func(context.Context)
 // is added here.
 func (s *scheduler) runJob(job func(context.Context)) { s.runJobContext(s.ctx, job) }
 
-// runJobTimed runs one control/ordinary job. A positive jobTimeout bounds it, so
+// runJobTimed runs one non-AI job. A positive jobTimeout bounds it, so
 // a hung ffmpeg/provider call returns control of the worker; the zero production
 // default adds no deadline, leaving each job its own bounds (downloader
 // subprocess timeouts, video-enhance limits).
@@ -187,24 +196,12 @@ func (s *scheduler) status() schedulerStatus {
 func (s *scheduler) drainQueues() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for {
-		select {
-		case <-s.control:
+	for _, ch := range []chan func(context.Context){s.control, s.ordinary, s.heavy} {
+		for len(ch) > 0 { // no worker or sender is left to race this
+			<-ch
 			s.dropped++
-		default:
-			goto ordinary
 		}
 	}
-ordinary:
-	for {
-		select {
-		case <-s.ordinary:
-			s.dropped++
-		default:
-			goto ai
-		}
-	}
-ai:
 	s.dropped += s.aiQueued
 	s.aiQ = make(map[string][]func(context.Context))
 	s.aiBusy = make(map[string]bool)
@@ -353,32 +350,31 @@ func (s *scheduler) tryAI(chat string, job func(context.Context)) bool {
 }
 
 // submit runs job on the chosen lane. busy runs on the control lane (no credit
-// reservation) when the AI or ordinary lane is saturated. A stopped scheduler
+// reservation) when the chosen lane is saturated. A stopped scheduler
 // accepts nothing (the frame is dropped, never queued after cancellation).
 func (s *scheduler) submit(l lane, chat string, job, busy func(context.Context)) {
+	ch := s.ordinary
 	switch l {
 	case laneAI:
 		if !s.tryAI(chat, job) {
 			s.submitBusy(busy)
 		}
+		return
 	case laneControl:
-		if !s.tryControl(job) {
-			// The control lane itself is full: answer with the bounded busy
-			// reply instead of running the command inline or blocking the pump.
-			s.submitBusy(busy)
-		}
-	default:
-		// A live frame must never block the serial whatsmeow stream on a full
-		// media lane: answer on control instead. A nil busy (no live caller
-		// passes one now) keeps the bounded backpressure so a frame is never
-		// dropped without its dedupe journal.
-		if busy == nil {
-			s.submitOrdinary(job)
-			return
-		}
-		if !s.tryOrdinary(job) {
-			s.submitBusy(busy)
-		}
+		ch = s.control
+	case laneHeavy:
+		ch = s.heavy
+	}
+	// A nil busy (no live caller passes one now) keeps the bounded backpressure
+	// so a frame is never dropped without its dedupe journal.
+	if busy == nil && l != laneControl {
+		s.enqueue(ch, job)
+		return
+	}
+	// A live frame must never block the serial whatsmeow stream on a full lane,
+	// nor run the command inline: answer with the bounded busy reply instead.
+	if !s.try(ch, job) {
+		s.submitBusy(busy)
 	}
 }
 
@@ -389,7 +385,7 @@ func (s *scheduler) submitBusy(busy func(context.Context)) {
 	if busy == nil {
 		return
 	}
-	if s.tryControl(busy) {
+	if s.try(s.control, busy) {
 		return
 	}
 	if s.cancelled() {
@@ -398,56 +394,23 @@ func (s *scheduler) submitBusy(busy func(context.Context)) {
 	s.runJobTimed(busy)
 }
 
-// submitControl enqueues on the control lane, dropping the frame if the process
-// is shutting down; a saturated control lane backpressures the caller (honest,
-// never unbounded). The live path uses submit/tryControl instead.
-func (s *scheduler) submitControl(job func(context.Context)) { s.enqueue(s.control, job) }
-
-// tryControl is the non-blocking control admission used by the live path: false
-// means the lane is full (or stopped) and the caller runs its bounded fallback
-// instead of blocking on a full channel.
-func (s *scheduler) tryControl(job func(context.Context)) bool {
+// try is the non-blocking admission used by the live path: false means the lane
+// is full (or the scheduler stopped) and the caller serves the frame with its
+// busy fallback instead of blocking the WA stream. The drained/ctx check and the
+// insert share s.mu with drainQueues.
+func (s *scheduler) try(ch chan func(context.Context), job func(context.Context)) bool {
 	if job == nil {
 		return true
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.drained || s.ctx.Err() != nil {
-		s.mu.Unlock()
 		return false
 	}
 	select {
-	case s.control <- job:
-		s.mu.Unlock()
+	case ch <- job:
 		return true
 	default:
-		s.mu.Unlock()
-		return false
-	}
-}
-
-// submitOrdinary enqueues on the ordinary (media) lane with the same
-// cancellation-aware backpressure.
-func (s *scheduler) submitOrdinary(job func(context.Context)) { s.enqueue(s.ordinary, job) }
-
-// tryOrdinary is the non-blocking ordinary admission used by the live path:
-// false means the lane is full (or the scheduler stopped) and the caller serves
-// the frame with its busy fallback instead of blocking the WA stream. The
-// drained/ctx check and the insert share s.mu with drainQueues.
-func (s *scheduler) tryOrdinary(job func(context.Context)) bool {
-	if job == nil {
-		return true
-	}
-	s.mu.Lock()
-	if s.drained || s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return false
-	}
-	select {
-	case s.ordinary <- job:
-		s.mu.Unlock()
-		return true
-	default:
-		s.mu.Unlock()
 		return false
 	}
 }

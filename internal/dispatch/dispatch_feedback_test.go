@@ -51,17 +51,11 @@ func (p *pipeline) credits(t *testing.T) int64 {
 
 // ---------- alias-specific cost ----------
 
-// TestDispatchCostUsesTypedTrigger proves the reserve uses the ACTUAL trigger
-// the user typed, not the canonical route name: .aipreset and its dynamic
-// preset alias .naruto share one handler but differ in the v1 cost table
-// (aipreset=20 in featureCosts.js; naruto is not listed → default 1).
-func TestDispatchCostUsesTypedTrigger(t *testing.T) {
-	// Semantic evidence from the (unmodified) cost table.
+// TestDispatchAliasCostsTheSameAsItsCommand proves .naruto cannot buy the
+// 20-credit .aipreset for 1 (operator decision 2026-12-24).
+func TestDispatchAliasCostsTheSameAsItsCommand(t *testing.T) {
 	if got := credits.CommandCost("aipreset").Cost; got != 20 {
 		t.Fatalf("CommandCost(aipreset) = %d, want 20", got)
-	}
-	if got := credits.CommandCost("naruto").Cost; got != 1 {
-		t.Fatalf("CommandCost(naruto) = %d, want the unlisted-command default 1", got)
 	}
 
 	route := RouteSpec{Name: "aipreset", Aliases: []string{"naruto"}, Category: "ai",
@@ -81,16 +75,15 @@ func TestDispatchCostUsesTypedTrigger(t *testing.T) {
 		t.Fatalf("aipreset ledger cost = %d, want 20", c)
 	}
 
-	// .naruto (alias, same handler): cost 1 — the trigger's cost wins over the
-	// canonical name's.
+	// .naruto (alias, same handler).
 	p2 := newPipeline(t, route)
 	p2.drainDaily(t)
 	p2.grantCredits(t, 100)
 	if got := p2.d.Dispatch(context.Background(), dmEnv("alias-naruto", "naruto"), time.Now()); got != ResultOK {
 		t.Fatalf("naruto dispatch = %v, want OK", got)
 	}
-	if c := p2.txCost(t); c != 1 {
-		t.Fatalf("naruto ledger cost = %d, want 1 (alias trigger cost, not canonical 20)", c)
+	if c := p2.txCost(t); c != 20 {
+		t.Fatalf("naruto ledger cost = %d, want 20 like aipreset", c)
 	}
 	for _, p := range []*pipeline{p1, p2} {
 		status, refunded := p.txStatusAndRefunded(t)

@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
 // ErrInvalidImageGenerationOptions marks a per-request generation overlay that
@@ -49,7 +50,7 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 
 	if in.Size != nil {
 		raw := strings.TrimSpace(*in.Size)
-		raw = truncateRunes(raw, 16)
+		raw = media.CutRunes(raw, 16)
 		switch {
 		case raw == "":
 			// unset: keep the operator/env size
@@ -68,7 +69,7 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 	}
 
 	if in.NegativePrompt != nil {
-		v := truncateRunes(strings.TrimSpace(*in.NegativePrompt), 500)
+		v := media.CutRunes(strings.TrimSpace(*in.NegativePrompt), 500)
 		if v != "" {
 			out.NegativePrompt = &v
 		}
@@ -91,7 +92,7 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 		out.Watermark = &v
 	}
 	if in.PromptExtendMode != nil {
-		raw := strings.ToLower(strings.TrimSpace(truncateRunes(*in.PromptExtendMode, 16)))
+		raw := strings.ToLower(strings.TrimSpace(media.CutRunes(*in.PromptExtendMode, 16)))
 		switch raw {
 		case "":
 		case "direct", "agent":
@@ -112,31 +113,6 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 		out.ThinkingMode = &v
 	}
 	return out, nil
-}
-
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	if utf8.ValidString(s) {
-		// Count runes without allocating; return the original string when it
-		// already fits (the common case for the 16/500 caps).
-		n := 0
-		for i := range s {
-			if n == max {
-				return s[:i]
-			}
-			n++
-		}
-		return s
-	}
-	// Invalid UTF-8: keep the exact []rune conversion semantics (each invalid
-	// byte becomes U+FFFD) for the clipped result.
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
 }
 
 type imageGenerationContextKey struct{}

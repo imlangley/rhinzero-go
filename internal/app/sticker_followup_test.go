@@ -12,7 +12,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 type followUpRNG struct {
@@ -107,6 +106,8 @@ type followUpCall struct {
 }
 
 type followUpSenderFake struct {
+	noopMessenger
+
 	mu         sync.Mutex
 	calls      []followUpCall
 	stickerErr error
@@ -117,11 +118,6 @@ type followUpSenderFake struct {
 func (f *followUpSenderFake) ReplyText(context.Context, string, string, string, string) error {
 	return nil
 }
-func (f *followUpSenderFake) React(context.Context, string, string, string) error { return nil }
-func (f *followUpSenderFake) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
-func (f *followUpSenderFake) Send(context.Context, string, *waE2E.Message) error { return nil }
 
 func (f *followUpSenderFake) SendFollowUpSticker(ctx context.Context, chat, quote string, webp []byte) error {
 	f.mu.Lock()

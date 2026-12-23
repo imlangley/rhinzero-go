@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -21,19 +22,18 @@ type Env struct {
 	GOMemLimit      string   // GO_MEM_LIMIT (Go runtime GOMEMLIMIT format, e.g. "512MiB")
 
 	// WhatsApp session
-	SessionID         string        // WA_SESSION_ID fallback ZAPO_SESSION_ID (default "default")
-	AuthDir           string        // WA_AUTH_DIR (default ".auth")
-	MaxReconnect      int           // WA_MAX_RECONNECT fallback ZAPO_MAX_RECONNECT (default 10)
-	PairingMode       string        // WA_PAIRING_MODE normalized to "code"|"qr"
-	PairingRetry      time.Duration // WA_PAIRING_RETRY_MS (default 90s)
-	PairingRetryMax   int           // WA_PAIRING_RETRY_MAX (default 8)
-	QRPNGPath         string        // WA_QR_PNG_PATH (default ".auth/wa-qr.png")
-	MarkOnline        bool          // WA_MARK_ONLINE (default true)
-	DeviceBrowser     string        // WA_DEVICE_BROWSER
-	DeviceOSName      string        // WA_DEVICE_OS_NAME
-	DeviceOSVersion   string        // WA_DEVICE_OS_VERSION
-	MediaFetchTimeout time.Duration // WA_MEDIA_FETCH_TIMEOUT_MS (default 90s)
-	GroupMetaTTL      time.Duration // WA_GROUP_META_TTL_MS (default 5m)
+	SessionID       string        // WA_SESSION_ID fallback ZAPO_SESSION_ID (default "default")
+	AuthDir         string        // WA_AUTH_DIR (default ".auth")
+	MaxReconnect    int           // WA_MAX_RECONNECT fallback ZAPO_MAX_RECONNECT (default 10)
+	PairingMode     string        // WA_PAIRING_MODE normalized to "code"|"qr"
+	PairingRetry    time.Duration // WA_PAIRING_RETRY_MS (default 90s)
+	PairingRetryMax int           // WA_PAIRING_RETRY_MAX (default 8)
+	QRPNGPath       string        // WA_QR_PNG_PATH (default ".auth/wa-qr.png")
+	MarkOnline      bool          // WA_MARK_ONLINE (default true)
+	DeviceBrowser   string        // WA_DEVICE_BROWSER
+	DeviceOSName    string        // WA_DEVICE_OS_NAME
+	DeviceOSVersion string        // WA_DEVICE_OS_VERSION
+	GroupMetaTTL    time.Duration // WA_GROUP_META_TTL_MS (default 5m)
 	// WA_PROCESS_AFTER_MS drops inbound events older than this epoch-ms cutoff;
 	// 0 (unset) disables the filter and keeps default behaviour.
 	ProcessAfterMS int64
@@ -78,19 +78,6 @@ type Env struct {
 	ImageEditCompression int    // IMAGE_EDIT_COMPRESSION (default 80, clamped 0-100)
 	ImageEditMaxOutputMB int    // IMAGE_EDIT_MAX_OUTPUT_MB (default 15, clamped <=16)
 
-	// Storage (Cloudflare R2; v1 toolkit/storage/r2.js). Uploads stay off until
-	// R2_ENABLED is true and every credential below is present; R2_BACKUP_ENABLED
-	// is intentionally NOT modeled (no automatic live-data backup consumer).
-	R2Enabled         bool   // R2_ENABLED
-	R2AccountID       string // R2_ACCOUNT_ID
-	R2AccessKeyID     string // R2_ACCESS_KEY_ID
-	R2SecretAccessKey string // R2_SECRET_ACCESS_KEY
-	R2Bucket          string // R2_BUCKET (default "rhinzero")
-	R2PublicBaseURL   string // R2_PUBLIC_BASE_URL (no default: public URL only when set)
-	R2SignedURLTTL    int    // R2_SIGNED_URL_TTL_SECONDS (default 3600)
-	R2MaxUploadMB     int    // R2_MAX_UPLOAD_MB (default 16, hard cap 32 for bot RAM)
-	R2PublicStickers  bool   // R2_PUBLIC_STICKERS (opt-in public sticker visibility)
-
 	// Downloaders
 	YTDLPConcurrency     int    // YTDLP_CONCURRENCY (default 2)
 	YTDLPMaxQueue        int    // YTDLP_MAX_QUEUE (default 50)
@@ -119,13 +106,11 @@ type Env struct {
 	// Keys
 	XTermAPIKey       string // XTERM_API_KEY / TERMAI_API_KEY
 	XTermAPIURL       string // XTERM_API_URL / TERMAI_API_URL
-	TermauCDNKey      string // TERMAI_CDN_KEY
 	TenorAPIKey       string // TENOR_API_KEY
 	PixivRefreshToken string // PIXIV_REFRESH_TOKEN
 
 	// Observability
 	LogLevel                string        // LOG_LEVEL: debug|info|warn|error (default info)
-	PanelRedaction          string        // PANEL_REDACTION: off|full (default off)
 	HealthReadinessCacheTTL time.Duration // HEALTH_READINESS_CACHE_MS (default 30s)
 
 	// DiagnosticRecording opts into the private bot-interaction transcript
@@ -221,20 +206,19 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		StrictPreflight: gb("STRICT_PREFLIGHT", false),
 		GOMemLimit:      strings.TrimSpace(g("GO_MEM_LIMIT")),
 
-		SessionID:         firstNonEmpty(g("WA_SESSION_ID"), g("ZAPO_SESSION_ID"), "default"),
-		AuthDir:           firstNonEmpty(g("WA_AUTH_DIR"), ".auth"),
-		MaxReconnect:      giFallback(g("WA_MAX_RECONNECT"), g("ZAPO_MAX_RECONNECT"), 10),
-		PairingMode:       normalizePairingMode(g("WA_PAIRING_MODE")),
-		PairingRetry:      gd("WA_PAIRING_RETRY_MS", 90*time.Second),
-		PairingRetryMax:   gi("WA_PAIRING_RETRY_MAX", 8),
-		QRPNGPath:         firstNonEmpty(g("WA_QR_PNG_PATH"), ".auth/wa-qr.png"),
-		MarkOnline:        gb("WA_MARK_ONLINE", true),
-		DeviceBrowser:     g("WA_DEVICE_BROWSER"),
-		DeviceOSName:      g("WA_DEVICE_OS_NAME"),
-		DeviceOSVersion:   g("WA_DEVICE_OS_VERSION"),
-		MediaFetchTimeout: gd("WA_MEDIA_FETCH_TIMEOUT_MS", 90*time.Second),
-		GroupMetaTTL:      gd("WA_GROUP_META_TTL_MS", 5*time.Minute),
-		ProcessAfterMS:    epochMS(g("WA_PROCESS_AFTER_MS")),
+		SessionID:       cmp.Or(g("WA_SESSION_ID"), g("ZAPO_SESSION_ID"), "default"),
+		AuthDir:         cmp.Or(g("WA_AUTH_DIR"), ".auth"),
+		MaxReconnect:    giFallback(g("WA_MAX_RECONNECT"), g("ZAPO_MAX_RECONNECT"), 10),
+		PairingMode:     normalizePairingMode(g("WA_PAIRING_MODE")),
+		PairingRetry:    gd("WA_PAIRING_RETRY_MS", 90*time.Second),
+		PairingRetryMax: gi("WA_PAIRING_RETRY_MAX", 8),
+		QRPNGPath:       cmp.Or(g("WA_QR_PNG_PATH"), ".auth/wa-qr.png"),
+		MarkOnline:      gb("WA_MARK_ONLINE", true),
+		DeviceBrowser:   g("WA_DEVICE_BROWSER"),
+		DeviceOSName:    g("WA_DEVICE_OS_NAME"),
+		DeviceOSVersion: g("WA_DEVICE_OS_VERSION"),
+		GroupMetaTTL:    gd("WA_GROUP_META_TTL_MS", 5*time.Minute),
+		ProcessAfterMS:  epochMS(g("WA_PROCESS_AFTER_MS")),
 
 		APIKey:                g("RHIN_API_KEY"),
 		APIBaseURL:            g("RHIN_API_BASE_URL"),
@@ -270,16 +254,6 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		ImageEditCompression: giClamped("IMAGE_EDIT_COMPRESSION", 80, 0, 100),
 		ImageEditMaxOutputMB: giClamped("IMAGE_EDIT_MAX_OUTPUT_MB", 15, 1, maxImageOutputMB),
 
-		R2Enabled:         gb("R2_ENABLED", false),
-		R2AccountID:       strings.TrimSpace(g("R2_ACCOUNT_ID")),
-		R2AccessKeyID:     strings.TrimSpace(g("R2_ACCESS_KEY_ID")),
-		R2SecretAccessKey: strings.TrimSpace(g("R2_SECRET_ACCESS_KEY")),
-		R2Bucket:          firstNonEmpty(strings.TrimSpace(g("R2_BUCKET")), "rhinzero"),
-		R2PublicBaseURL:   strings.TrimSuffix(strings.TrimSpace(g("R2_PUBLIC_BASE_URL")), "/"),
-		R2SignedURLTTL:    gi("R2_SIGNED_URL_TTL_SECONDS", 3600),
-		R2MaxUploadMB:     giClamped("R2_MAX_UPLOAD_MB", 16, 1, maxR2UploadMB),
-		R2PublicStickers:  gb("R2_PUBLIC_STICKERS", false),
-
 		YTDLPConcurrency: gi("YTDLP_CONCURRENCY", 2),
 		YTDLPMaxQueue:    gi("YTDLP_MAX_QUEUE", 50),
 		// v1 uses === "1"; ParseBool in gb would also accept "true".
@@ -297,19 +271,17 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		GalleryDLAutoUpdate:               autoOn("GALLERY_DL_AUTO_UPDATE"),
 		GalleryDLAutoUpdateHours:          gi("GALLERY_DL_AUTO_UPDATE_HOURS", 24),
 		GalleryDLAutoUpdateInitialSeconds: gi("GALLERY_DL_AUTO_UPDATE_INITIAL_SECONDS", 180),
-		ToolBinDir:                        firstNonEmpty(strings.TrimSpace(g("RHIN_TOOL_BIN_DIR")), "/opt/rhinzero-go/.bin"),
+		ToolBinDir:                        cmp.Or(strings.TrimSpace(g("RHIN_TOOL_BIN_DIR")), "/opt/rhinzero-go/.bin"),
 
 		RhinAPIBaseURL: g("RHINAPI_BASE_URL"),
 		RhinAPIAPIKey:  g("RHINAPI_API_KEY"),
 
-		XTermAPIKey:       firstNonEmpty(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
-		XTermAPIURL:       strings.TrimSpace(firstNonEmpty(g("XTERM_API_URL"), g("TERMAI_API_URL"))),
-		TermauCDNKey:      g("TERMAI_CDN_KEY"),
+		XTermAPIKey:       cmp.Or(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
+		XTermAPIURL:       strings.TrimSpace(cmp.Or(g("XTERM_API_URL"), g("TERMAI_API_URL"))),
 		TenorAPIKey:       g("TENOR_API_KEY"),
 		PixivRefreshToken: g("PIXIV_REFRESH_TOKEN"),
 
-		LogLevel:                firstNonEmpty(strings.ToLower(strings.TrimSpace(g("LOG_LEVEL"))), "info"),
-		PanelRedaction:          firstNonEmpty(strings.ToLower(strings.TrimSpace(g("PANEL_REDACTION"))), "off"),
+		LogLevel:                cmp.Or(strings.ToLower(strings.TrimSpace(g("LOG_LEVEL"))), "info"),
 		HealthReadinessCacheTTL: gd("HEALTH_READINESS_CACHE_MS", 30*time.Second),
 
 		DiagnosticRecording: gb("DIAGNOSTIC_RECORDING", false),
@@ -330,9 +302,6 @@ const (
 	// maxImageOutputMB bounds IMAGE_EDIT_MAX_OUTPUT_MB (v1 default 15; this bot
 	// caps at 16 MiB so one decoded result fits the bot's RAM budget).
 	maxImageOutputMB = 16
-	// maxR2UploadMB hard-caps R2_MAX_UPLOAD_MB regardless of operator input, so a
-	// configured value can never force a multi-hundred-MiB in-memory buffer.
-	maxR2UploadMB = 32
 )
 
 // imageEnum trims/lowercases and keeps only a source-listed value, else the
@@ -391,15 +360,6 @@ func splitList(s string) []string {
 		}
 	}
 	return out
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // Validate cross-checks env values that cannot default sanely.

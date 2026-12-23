@@ -39,20 +39,6 @@ var ErrAmbiguousReminderDelivery = errors.New("jobs: ambiguous reminder delivery
 // ReminderMessagePrefix is v1 formatReminderMessage's heading.
 const ReminderMessagePrefix = "*Pengingat*\n\n"
 
-// SendFunc delivers one validated reminder message to chatJID.
-//
-// messageID is stable and reminder-derived: the same reminder retried after a
-// crash reuses it, so a transport that honors caller-supplied IDs (whatsmeow
-// SendRequestExtra.ID) makes the resend idempotent. A transport that ignores
-// it will deliver a duplicate; that is the documented at-least-once boundary.
-//
-// Parent wiring: v1 started the dispatcher on a 30s interval
-// (DEFAULT_REMINDER_DISPATCH_INTERVAL_MS) once WhatsApp was up. v2 runs it as
-// a janitor cleanup callback, so it inherits the janitor's 1m SweepInterval;
-// register it only while WA is present, and build the real sender over
-// wa.Service.Sender(), passing messageID as SendRequestExtra.ID.
-type SendFunc func(ctx context.Context, chatJID, messageID, text string) error
-
 // ReminderDelivery is one validated reminder send handed to an
 // OccurrenceSendFunc. It carries the whole row so a series occurrence can be
 // rendered as a structured notification while a legacy one-shot still resolves
@@ -63,8 +49,7 @@ type ReminderDelivery struct {
 	Text      string
 }
 
-// OccurrenceSendFunc delivers one ReminderDelivery. The new production path uses
-// it to distinguish a legacy one-shot (plain conversation) from a recurring
+// OccurrenceSendFunc delivers one ReminderDelivery and distinguishes a legacy one-shot (plain conversation) from a recurring
 // series occurrence (native-flow notification with snooze/done/cancel buttons).
 type OccurrenceSendFunc func(ctx context.Context, delivery ReminderDelivery) error
 
@@ -82,46 +67,19 @@ type DispatchReport struct {
 // two, capping the worst case at roughly one provider timeout per pass.
 const DeliveryPassBudget = 90 * time.Second
 
-// DispatchDueReminders runs one pass: recover crash-stale claims, then claim
-// and send up to ReminderBatchLimit due reminders. A send error bumps the
-// attempt and backdates the retry; after MaxReminderSendAttempts the reminder
-// is marked failed. The transaction is never held across a send. A pass cut by
-// DeliveryPassBudget mid-send leaves that claimed row to stale-claim recovery,
-// exactly like shutdown cancellation does today; the stable message ID keeps
-// the retry on the documented at-least-once boundary.
-//
-// This is the legacy one-shot entry point: it adapts a SendFunc into an
-// OccurrenceSendFunc and runs the same shared pass,
-// DispatchDueReminderOccurrences.
-func DispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
-	pctx, cancel := context.WithTimeout(ctx, DeliveryPassBudget)
-	defer cancel()
-	return dispatchDueReminders(pctx, db, send, now)
-}
-
-// DispatchDueReminderOccurrences runs the same pass as DispatchDueReminders but
-// hands each claimed row to an OccurrenceSendFunc, so a recurring-series
-// occurrence can be delivered as a structured notification. Budget and bounds
-// are identical.
+// DispatchDueReminderOccurrences runs one pass: recover crash-stale claims, then
+// claim and send up to ReminderBatchLimit due reminders. A send error bumps the
+// attempt and backdates the retry; after MaxReminderSendAttempts the reminder is
+// marked failed. The transaction is never held across a send. A pass cut by
+// DeliveryPassBudget mid-send leaves that row to stale-claim recovery; the stable
+// message ID keeps the retry on the documented at-least-once boundary.
 func DispatchDueReminderOccurrences(ctx context.Context, db *store.DB, send OccurrenceSendFunc, now time.Time) (DispatchReport, error) {
 	pctx, cancel := context.WithTimeout(ctx, DeliveryPassBudget)
 	defer cancel()
 	return dispatchOccurrences(pctx, db, send, now)
 }
 
-// dispatchDueReminders adapts the legacy SendFunc API onto the shared pass so
-// the existing tests and callers keep their behavior unchanged.
-func dispatchDueReminders(ctx context.Context, db *store.DB, send SendFunc, now time.Time) (DispatchReport, error) {
-	var occ OccurrenceSendFunc
-	if send != nil {
-		occ = func(ctx context.Context, d ReminderDelivery) error {
-			return send(ctx, d.Reminder.ChatJID, d.MessageID, d.Text)
-		}
-	}
-	return dispatchOccurrences(ctx, db, occ, now)
-}
-
-// dispatchOccurrences is the one pass body shared by both entry points; the
+// dispatchOccurrences is the one pass body; the
 // caller owns the budget so a test can prove cancellation without waiting out
 // DeliveryPassBudget.
 func dispatchOccurrences(ctx context.Context, db *store.DB, send OccurrenceSendFunc, now time.Time) (DispatchReport, error) {

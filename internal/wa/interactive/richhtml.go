@@ -16,8 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/imlangley/rhinzero-go/internal/media"
 	waAICommon "go.mau.fi/whatsmeow/proto/waAICommon"
 	waAICommonDeprecated "go.mau.fi/whatsmeow/proto/waAICommonDeprecated"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -70,16 +70,6 @@ type richPrimitive struct {
 	TrustedSources []string `json:"trusted_sources"`
 }
 
-// truncateRunes caps s to max runes (byte slicing would split multi-byte
-// characters).
-func truncateRunes(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	runes := []rune(s)
-	return string(runes[:max])
-}
-
 // BuildRichHTML assembles the bot-forwarded rich-HTML message: the raw HTML
 // rides a GenAIaeacdsnwHtmlPrimitive inside the unifiedResponse JSON, whose
 // bytes are stored directly in the proto data field (bytes on the wire,
@@ -119,8 +109,8 @@ func BuildRichHTML(html, title, fallbackText string) (*waE2E.Message, error) {
 	if strings.TrimSpace(messageText) == "" {
 		messageText = "game"
 	}
-	messageText = truncateRunes(messageText, 400)
-	disclaimer := truncateRunes(title, 120)
+	messageText = media.CutRunes(messageText, 400)
+	disclaimer := media.CutRunes(title, 120)
 
 	msgType := waAICommonDeprecated.AIRichResponseMessageType_AI_RICH_RESPONSE_TYPE_STANDARD
 	subType := waAICommonDeprecated.AIRichResponseSubMessageType_AI_RICH_RESPONSE_TEXT

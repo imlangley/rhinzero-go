@@ -153,12 +153,12 @@ func (o *AIOutputs) RememberDownloadPlatform(env ingest.Envelope, platform strin
 			}
 		}
 		if _, exists := o.platforms[scope]; !exists && len(o.platforms) >= aiOutputMaxChoices {
-			return &dispatch.UsageError{Message: "pilihan download yang nunggu kebanyakan nih; coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "pilihan unduhan yang nunggu kebanyakan nih; coba lagi bentar ya."}
 		}
 		o.platforms[scope] = aiPlatformChoice{platform: platform, expires: now.Add(aiOutputChoiceTTL)}
 		return nil
 	}
-	return &dispatch.UsageError{Message: "platform atau konteks download-nya ga valid nih."}
+	return &dispatch.UsageError{Message: "platform atau konteks unduhannya ga valid nih."}
 }
 
 // PreparePlatformDownload peeks before admission: duplicates cannot consume a
@@ -301,7 +301,7 @@ func (o *AIOutputs) takePending(env ingest.Envelope, token string) (*aiPendingCh
 
 func (o *AIOutputs) sendButtons(ctx context.Context, env ingest.Envelope, text, footer string, buttons []interactive.QuickReply) error {
 	if o.deps == nil || o.deps.InteractiveSender == nil {
-		return &dispatch.UsageError{Message: "tombol interaktifnya belum siap nih."}
+		return &dispatch.UsageError{Message: "tombol interaktifnya" + NotReady}
 	}
 	actions := make([]interactive.QuickReply, len(buttons))
 	for i, button := range buttons {
@@ -519,7 +519,7 @@ func (o *AIOutputs) sendList(ctx context.Context, reply dispatch.ReplyMessenger,
 
 func (o *AIOutputs) replyText(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, text string) error {
 	if reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih."}
+		return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 	}
 	return reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 }
@@ -558,7 +558,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 	switch cmd {
 	case "", "text":
 		if text == "" {
-			return false, &dispatch.UsageError{Message: "jawabannya kosong nih, coba lagi ya"}
+			return false, &dispatch.UsageError{Message: "jawabannya kosong nih, coba lagi ya."}
 		}
 		if !shouldOfferAnswerDelivery(text, cfg) {
 			return false, nil // parent keeps its plain short reply
@@ -605,7 +605,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		return true, nil
 	case "send_button":
 		if o.resume == nil || len(cfg.Buttons) == 0 || len(cfg.Buttons) > aiOutputMaxButtons {
-			return false, &dispatch.UsageError{Message: "tombol AI-nya belum siap."}
+			return false, &dispatch.UsageError{Message: "tombol AI-nya" + NotReady}
 		}
 		buttons := make([]interactive.QuickReply, 0, len(cfg.Buttons))
 		tokens := make([]string, 0, len(cfg.Buttons))
@@ -644,7 +644,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 			sections = downloadPlatformSections()
 		}
 		if o.resume == nil || len(sections) == 0 {
-			return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya belum siap."}
+			return false, &dispatch.UsageError{Message: "daftar pilihan AI-nya" + NotReady}
 		}
 		normalized := make([]aiListSection, 0, len(sections))
 		for _, sec := range sections {
@@ -686,7 +686,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 	case "download_format", "download_choice":
 		url := sourceDownloadURL(env)
 		if url == "" || o.resume == nil {
-			return false, &dispatch.UsageError{Message: "link aslinya belum ada buat pilih formatnya nih."}
+			return false, &dispatch.UsageError{Message: "tautan aslinya belum ada buat pilih formatnya nih."}
 		}
 		choices := []struct{ label, kind string }{{"MP4", "download_mp4"}, {"MP3", "download_mp3"}, {"Batal", "cancel"}}
 		buttons := make([]interactive.QuickReply, 0, len(choices))

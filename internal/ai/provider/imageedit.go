@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -213,7 +214,7 @@ func decodeImageResult(body []byte, maxBytes int64) (data []byte, url string, er
 		return nil, "", errors.New("provider: image response carried no image data")
 	}
 	item := items[0]
-	if b64 := firstNonEmpty(item.B64JSON, item.Base64, item.ImageBase64); b64 != "" {
+	if b64 := cmp.Or(item.B64JSON, item.Base64, item.ImageBase64); b64 != "" {
 		decoded, derr := decodeBase64Bounded(b64, maxBytes)
 		if derr != nil {
 			return nil, "", derr

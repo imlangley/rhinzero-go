@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/imlangley/rhinzero-go/internal/ai"
+	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"net/url"
 	"regexp"
 	"sort"
@@ -230,7 +231,7 @@ func expandTopicSynonyms(q string) []string {
 }
 
 func resolveRelativeDateHints(now time.Time) (today, yesterday string, year int) {
-	wib := now.In(time.FixedZone("WIB", 7*3600))
+	wib := now.In(composer.JakartaLocation)
 	return wib.Format("2006-01-02"), wib.AddDate(0, 0, -1).Format("2006-01-02"), wib.Year()
 }
 
@@ -328,7 +329,7 @@ func buildSearchEmptyRetryVariants(query string, tried []string, now time.Time) 
 		}
 	}
 	if len(out) == 0 && stripped != "" {
-		year := now.In(time.FixedZone("WIB", 7*3600)).Year()
+		year := now.In(composer.JakartaLocation).Year()
 		push(fmt.Sprintf("%s %d OR %d OR %d", stripped, year-1, year, year+1))
 	}
 	limit := 3
@@ -720,7 +721,7 @@ func extractSearchCandidates(results []gatewaySearchResult) []searchCandidate {
 		seen[key] = true
 		out = append(out, searchCandidate{
 			Title: first(r.Title, r.Name, "Result"), URL: u,
-			Host: hostOf(u), Snippet: truncateRunes(first(r.KeyPoints, r.Content, r.Snippet, r.Description), 280),
+			Host: hostOf(u), Snippet: ai.CutUTF16(first(r.KeyPoints, r.Content, r.Snippet, r.Description), 280),
 		})
 	}
 	return out
@@ -791,7 +792,7 @@ func formatSearchContext(results []gatewaySearchResult, query string) string {
 		hb.WriteString("\nIf none match the user subject, web_search again with tighter quotes/context instead of fetching a wrong entity.")
 		hints = hb.String()
 	}
-	baseBudget := searchContextBudget - utf16Len(hints) - 2
+	baseBudget := searchContextBudget - ai.UTF16Len(hints) - 2
 	if baseBudget < 0 {
 		baseBudget = 0
 	}
@@ -801,7 +802,7 @@ func formatSearchContext(results []gatewaySearchResult, query string) string {
 	}
 	fixedText := strings.Join(fixed, "\n\n")
 	labelLen := len(candidates) * len("\n   Key points: ")
-	snippetBudget := (baseBudget - utf16Len(fixedText) - labelLen) / len(candidates)
+	snippetBudget := (baseBudget - ai.UTF16Len(fixedText) - labelLen) / len(candidates)
 	if snippetBudget < 0 {
 		snippetBudget = 0
 	}
@@ -811,16 +812,16 @@ func formatSearchContext(results []gatewaySearchResult, query string) string {
 			sb.WriteString("\n\n")
 		}
 		sb.WriteString(fixed[i])
-		if snippet := truncateRunes(c.Snippet, snippetBudget); snippet != "" {
+		if snippet := ai.CutUTF16(c.Snippet, snippetBudget); snippet != "" {
 			sb.WriteString("\n   Key points: " + snippet)
 		}
 	}
-	out := truncateRunes(sb.String(), baseBudget)
+	out := ai.CutUTF16(sb.String(), baseBudget)
 	if hints != "" {
 		if out != "" {
 			out += "\n\n"
 		}
 		out += hints
 	}
-	return truncateRunes(out, searchContextBudget)
+	return ai.CutUTF16(out, searchContextBudget)
 }

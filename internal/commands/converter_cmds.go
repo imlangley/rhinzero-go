@@ -76,7 +76,7 @@ type AudioMimeSender interface {
 
 // converterAdapterNotReady is the no-work hint when the live WhatsApp adapter is
 // absent, matching the shared phrasing used across the media families.
-const converterAdapterNotReady = "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"
+const converterAdapterNotReady = "koneksi WhatsApp-nya" + NotReady
 
 // ── registration ───────────────────────────────────────────────────────────
 
@@ -317,7 +317,7 @@ func (d *Deps) textDocCmd() dispatch.HandlerFunc {
 		}
 		sender, okCap := d.Media.(DocumentMessenger)
 		if !okCap {
-			return &dispatch.UsageError{Message: "gua belum bisa kirim pdf-nya nih"}
+			return &dispatch.UsageError{Message: "gua belum bisa kirim pdf-nya nih."}
 		}
 		// Helvetica (a built-in Type1 font) can only draw the Windows-1252 set
 		// without embedding a font we do not ship. Refuse honestly rather than

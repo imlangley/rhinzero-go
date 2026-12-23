@@ -650,7 +650,7 @@ func TestDelWithoutQuotePrompts(t *testing.T) {
 	h := newHarness(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: userJID, SenderJID: userJID}, Reply: h.msgr}
 	out := requireUsage(t, h.deps.del()(context.Background(), cc)).Message
-	if !strings.Contains(out, "reply") {
+	if !strings.Contains(out, "balas pesan bot") {
 		t.Fatalf("del without quote reply = %q", out)
 	}
 	if len(h.msgr.revoked) != 0 {

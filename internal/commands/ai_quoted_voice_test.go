@@ -88,12 +88,12 @@ func lastUserText(p *fakeAIProvider) string {
 
 func TestTruncateAICharsUsesV1UTF16Cap(t *testing.T) {
 	long := strings.Repeat("a", quotedVoiceTranscriptLimit+100)
-	if got := truncateAIChars(long, quotedVoiceTranscriptLimit); utf16Length(got) != quotedVoiceTranscriptLimit {
-		t.Fatalf("capped length = %d, want %d", utf16Length(got), quotedVoiceTranscriptLimit)
+	if got := ai.CutUTF16(long, quotedVoiceTranscriptLimit); ai.UTF16Len(got) != quotedVoiceTranscriptLimit {
+		t.Fatalf("capped length = %d, want %d", ai.UTF16Len(got), quotedVoiceTranscriptLimit)
 	}
 	emoji := "😀" + strings.Repeat("b", quotedVoiceTranscriptLimit)
-	if got := truncateAIChars(emoji, quotedVoiceTranscriptLimit); !strings.HasPrefix(got, "😀") || utf16Length(got) != quotedVoiceTranscriptLimit {
-		t.Fatalf("surrogate cap = %q (%d units)", got, utf16Length(got))
+	if got := ai.CutUTF16(emoji, quotedVoiceTranscriptLimit); !strings.HasPrefix(got, "😀") || ai.UTF16Len(got) != quotedVoiceTranscriptLimit {
+		t.Fatalf("surrogate cap = %q (%d units)", got, ai.UTF16Len(got))
 	}
 }
 

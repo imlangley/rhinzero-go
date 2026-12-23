@@ -105,7 +105,7 @@ func (oe *operatorExtra) aiDiagCmd() dispatch.HandlerFunc {
 			return err
 		}
 		if cc == nil || cc.Reply == nil {
-			return &dispatch.UsageError{Message: "jalur balasannya belum siap, coba lagi bentar ya."}
+			return &dispatch.UsageError{Message: "jalur balasannya" + NotReady}
 		}
 		// Canceled admission: read no snapshot and send no card.
 		if err := ctx.Err(); err != nil {
@@ -249,7 +249,7 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 		cards = append(cards, uiNote(fmt.Sprintf("Menampilkan %d dari %d aktivitas terakhir.", diagMaxTools, total)))
 	}
 	if !wired {
-		cards = append(cards, uiNote("info kondisi bot belum tersedia nih."))
+		cards = append(cards, uiNote("info kondisi bot"+NotReady))
 	}
 	return uiJoin(cards...)
 }

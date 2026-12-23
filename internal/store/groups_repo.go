@@ -219,8 +219,6 @@ func (db *DB) CheckAndIncrementRateLimit(ctx context.Context, scopeKey string, l
 			scopeKey, newCount, newEnd); err != nil {
 			return fmt.Errorf("store: bump rate limit: %w", err)
 		}
-		rem := newEnd - nowMS
-		_ = rem
 		remaining = int(int64(limit) - newCount)
 		if remaining < 0 {
 			remaining = 0

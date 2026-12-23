@@ -103,7 +103,7 @@ func marshalChatResult(data map[string]any, listKey string, max int) (string, er
 		if err != nil {
 			return "", fmt.Errorf("result encode failed")
 		}
-		if utf16Len(string(b)) <= max {
+		if ai.UTF16Len(string(b)) <= max {
 			return string(b), nil
 		}
 		inner, ok := data["data"].(map[string]any)
@@ -304,7 +304,7 @@ func sanitizeChatField(s string, max int) string {
 		}
 		return r
 	}, s)
-	return truncateRunes(strings.Join(strings.Fields(s), " "), max)
+	return ai.CutUTF16(strings.Join(strings.Fields(s), " "), max)
 }
 
 // sanitizeGroupInfo keeps untrusted metadata as plain text, never as an
@@ -356,7 +356,7 @@ func newGroupInfoTool(c *Catalog) ai.Tool {
 					if i >= chatAdminListMax {
 						break
 					}
-					fmt.Fprintf(&sb, "  %s\n", truncateRunes(admin, 120))
+					fmt.Fprintf(&sb, "  %s\n", ai.CutUTF16(admin, 120))
 				}
 			}
 			fmt.Fprintf(&sb, "\nSettings:\n  Announce: %s\n  Locked: %s\n  Ephemeral: %s\n  Join approval: %s\n",
@@ -368,9 +368,9 @@ func newGroupInfoTool(c *Catalog) ai.Tool {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				fmt.Fprintf(&sb, "\n  %s: %s", truncateRunes(k, 40), yesNo(info.BotFeatures[k]))
+				fmt.Fprintf(&sb, "\n  %s: %s", ai.CutUTF16(k, 40), yesNo(info.BotFeatures[k]))
 			}
-			return truncateRunes(sb.String(), chatToolOutputMax), nil
+			return ai.CutUTF16(sb.String(), chatToolOutputMax), nil
 		},
 	}
 }
@@ -437,9 +437,9 @@ func newUserInfoTool(c *Catalog) ai.Tool {
 				return "", fmt.Errorf("user info denied: unverified target")
 			}
 			out := fmt.Sprintf("User: %s (%s)\nRole: %s\nAbout: %s",
-				truncateRunes(mention.Token(target), 41), sanitizeChatField(info.Name, 80),
-				truncateRunes(first(info.Role, "member"), 40), sanitizeChatField(info.About, 600))
-			return truncateRunes(out, chatToolOutputMax), nil
+				ai.CutUTF16(mention.Token(target), 41), sanitizeChatField(info.Name, 80),
+				ai.CutUTF16(first(info.Role, "member"), 40), sanitizeChatField(info.About, 600))
+			return ai.CutUTF16(out, chatToolOutputMax), nil
 		},
 	}
 }
@@ -872,7 +872,7 @@ func newGroupMembersTool(c *Catalog) ai.Tool {
 				sb.WriteString(line)
 				sb.WriteByte('\n')
 			}
-			return truncateRunes(sb.String(), chatToolOutputMax), nil
+			return ai.CutUTF16(sb.String(), chatToolOutputMax), nil
 		},
 	}}
 }
@@ -890,7 +890,7 @@ func marshalLeaderboard(data map[string]any, max int) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("result encode failed")
 		}
-		if utf16Len(string(b)) <= max {
+		if ai.UTF16Len(string(b)) <= max {
 			return string(b), nil
 		}
 		items, ok := inner["entries"].([]map[string]any)

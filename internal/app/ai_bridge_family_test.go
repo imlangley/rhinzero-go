@@ -191,7 +191,7 @@ func TestAIParityCommandCatalogRoutes(t *testing.T) {
 	a, _ := e2eApp(t)
 	missing := []string{}
 	for _, d := range actions.All() {
-		if !d.Routed() || d.NotOffered {
+		if !d.Routed() {
 			continue
 		}
 		if d.Command != "" {
@@ -217,6 +217,10 @@ func bridgeComputedCommands(t *testing.T, d actions.Descriptor) []string {
 	switch d.Source {
 	case "toggle":
 		return []string{"on", "off"}
+	case "setwelcome":
+		return []string{"setwelcome", "setleave"}
+	case "closetime":
+		return []string{"closetime", "opentime"}
 	case "convert_media":
 		return []string{"tomp4", "togif", "toimage", "webp2jpg", "webp2png", "toaudio", "tomp3", "tovn"}
 	case "ytdlp":

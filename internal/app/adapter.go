@@ -59,6 +59,8 @@ type waAdapter struct {
 	// inline until the inline cap, then a document, sticker inline-only.
 	normalizeMedia     func(wapkg.MediaSpec) (wapkg.MediaSpec, error)
 	setAnnounce        func(context.Context, types.JID, bool) error
+	groupInfo          func(context.Context, types.JID) (*types.GroupInfo, error)
+	admins             groupAdmins
 	updateParticipants func(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	leaveGroup         func(context.Context, types.JID) error
 	sendMedia          func(context.Context, types.JID, wapkg.MediaSpec) (wapkg.SendResult, error)
@@ -91,7 +93,7 @@ func newWAAdapter(svc *wapkg.Service, db *store.DB, botJID string, logger *slog.
 		logger = slog.New(slog.DiscardHandler)
 	}
 	sender := svc.Sender()
-	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: func(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) { return c.Download(ctx, m) }, downloadToFile: c.DownloadToFile, prepareDocumentReader: sender.PrepareDocumentReader, setAnnounce: c.SetGroupAnnounce,
+	return &waAdapter{sender: sender, client: c, db: db, botJID: botJID, logger: logger, download: func(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) { return c.Download(ctx, m) }, downloadToFile: c.DownloadToFile, prepareDocumentReader: sender.PrepareDocumentReader, setAnnounce: c.SetGroupAnnounce, groupInfo: c.GetGroupInfo,
 		updateParticipants: c.UpdateGroupParticipants, leaveGroup: c.LeaveGroup, sendMedia: sender.SendMedia, sendProto: sender.SendProto}
 }
 
@@ -964,7 +966,7 @@ func (w *waAdapter) GroupSetOpen(ctx context.Context, groupJID string, locked bo
 
 // ── dispatch.GroupInspector ────────────────────────────────────────────────
 
-// IsGroupAdmin resolves both admin flags from one GetGroupInfo round-trip.
+// IsGroupAdmin resolves both admin flags from the cached admin set.
 // LID and phone fallbacks match mixed-addressing groups (v1 group.js admin
 // set carries both shapes).
 func (w *waAdapter) IsGroupAdmin(ctx context.Context, groupJID, userJID string) (bool, bool, error) {
@@ -972,29 +974,17 @@ func (w *waAdapter) IsGroupAdmin(ctx context.Context, groupJID, userJID string) 
 	if err != nil {
 		return false, false, fmt.Errorf("wa adapter: parse group jid: %w", err)
 	}
-	info, err := w.client.GetGroupInfo(ctx, jid)
+	admins, err := w.admins.lookup(ctx, jid, w.groupInfo)
 	if err != nil {
-		return false, false, fmt.Errorf("wa adapter: group info: %w", err)
+		return false, false, err
 	}
 	isAdmin := func(member string) bool {
 		mj, err := types.ParseJID(member)
 		if err != nil || mj.IsEmpty() {
 			return false
 		}
-		me := mj.ToNonAD().String()
-		for _, p := range info.Participants {
-			matched := false
-			for _, id := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
-				if !id.IsEmpty() && id.ToNonAD().String() == me {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				return p.IsAdmin || p.IsSuperAdmin
-			}
-		}
-		return false
+		_, ok := admins[mj.ToNonAD()]
+		return ok
 	}
 	return isAdmin(userJID), isAdmin(w.botJID), nil
 }
@@ -1034,6 +1024,7 @@ func (w *waAdapter) groupMemberMutation(ctx context.Context, groupJID, userJID s
 	}
 	want := ujid.ToNonAD()
 	results, err := w.updateParticipants(ctx, gjid, []types.JID{ujid}, action)
+	w.admins.forget(gjid)
 	if err != nil {
 		return fmt.Errorf("wa adapter: %s participant: %w", action, err)
 	}
@@ -1076,9 +1067,7 @@ func (w *waAdapter) GroupDemote(ctx context.Context, groupJID, userJID string) e
 
 // ── commands.DownloadMediaFunc ─────────────────────────────────────────────
 
-// mediaFetchTimeout bounds one media download; the runtime env carries a
-// MediaFetchTimeout field but the adapter (constructed without Env) uses this
-// conservative fixed cap instead.
+// mediaFetchTimeout bounds one media download.
 const mediaFetchTimeout = 80 * time.Second
 
 // Shared caps for the adapter's own guards. Every generic inline cap comes from
@@ -1149,13 +1138,6 @@ func videoMime(data []byte) string {
 		return m
 	}
 	return "video/mp4"
-}
-
-// mediaDownloader is the typed-download seam onto *whatsmeow.Client; the
-// interface lets a test prove which concrete message type is selected without
-// a live socket (client.Download fits it directly).
-type mediaDownloader interface {
-	Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
 }
 
 // downloadMedia resolves the command's media bytes: the quoted target when it
@@ -1290,17 +1272,6 @@ func selectDownloadable(msg *waE2E.Message) whatsmeow.DownloadableMessage {
 	}
 }
 
-// downloadLeaf resolves msg's unwrapped leaf to its concrete downloadable type
-// and calls the typed Download. Kept as a small seam for tests that prove the
-// selected concrete type without a live socket.
-func downloadLeaf(ctx context.Context, cli mediaDownloader, msg *waE2E.Message) ([]byte, error) {
-	leaf := selectDownloadable(msg)
-	if leaf == nil {
-		return nil, whatsmeow.ErrNothingDownloadableFound
-	}
-	return cli.Download(ctx, leaf)
-}
-
 // ── Group archive hygiene (v1 connection/chatArchive.js) ──────────────────
 
 // forgetOnBotLeave is the events.GroupInfo hook: when THIS bot appears in
@@ -1409,7 +1380,11 @@ func (p pruneInspector) GroupStillExists(ctx context.Context, groupJID string) (
 // (non-zero → <ephemeral expiration>, 0 → the boolean <not_ephemeral> IQ),
 // and SetDefaultDisappearingTimer is the account default.
 type ephemeralTransport struct {
-	client  *whatsmeow.Client
+	client interface {
+		SetDisappearingTimer(ctx context.Context, chat types.JID, timer time.Duration, settingTS time.Time) error
+		SetDefaultDisappearingTimer(ctx context.Context, timer time.Duration) error
+		GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
+	}
 	selfJID string
 }
 
@@ -1450,16 +1425,7 @@ func (t ephemeralTransport) QueryGroupMetadata(ctx context.Context, groupJID str
 	if err != nil {
 		return ephemeral.GroupMeta{}, fmt.Errorf("ephemeral transport: group info: %w", err)
 	}
-	isAdmin := false
-	me := parseJID(t.selfJID).ToNonAD().String()
-	for _, p := range info.Participants {
-		for _, id := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
-			if !id.IsEmpty() && id.ToNonAD().String() == me {
-				isAdmin = p.IsAdmin || p.IsSuperAdmin
-				break
-			}
-		}
-	}
+	_, isAdmin := adminIdentities(info)[parseJID(t.selfJID).ToNonAD()]
 	return ephemeral.GroupMeta{JID: groupJID, Ephemeral: info.DisappearingTimer, IsBotAdmin: isAdmin}, nil
 }
 

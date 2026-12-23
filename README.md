@@ -2,18 +2,29 @@
 
 Generation 2 of [rhinzero](https://github.com/imlangley/rhinzero) — a WhatsApp automation bot rewritten in **pure Go**, built on [`whatsmeow`](https://github.com/tulir/whatsmeow) for the WhatsApp multi-device protocol and [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite) (CGO-free SQLite) for storage.
 
-**Single static binary. No Node.js, no CGO, no external database server.** Target footprint: 40–80 MB RSS.
+**Single static binary. No Node.js, no CGO, no external database server.**
 
 ## Architecture
 
 ```
-cmd/rhinzero/        entrypoint: flags, JSON slog logging, HTTP health server, graceful shutdown
+cmd/rhinzero/        the bot: flags, config, health server, graceful shutdown
+cmd/chatlog/         reads the private diagnostic recording
 internal/
-  buildinfo/         version/commit/date stamped at build time
-  ...                later blueprint steps add: config, store, dispatch, wa, ai, credits, ...
+  app/               lifecycle, message pipeline, scheduler, WhatsApp adapters
+  wa/                whatsmeow session, pairing, message parsing, interactive messages
+  dispatch/          command routing, permissions, rate limits, credits per command
+  commands/          every command and its texts
+  ai/                chat providers, prompt, tools, actions the AI may run
+  credits/ store/    prices and the SQLite data
+  media/ download/   ffmpeg, stickers, documents, search, yt-dlp and gallery-dl
+  rhinapi/ xterm/    clients for the capability gateway and Termai
+  groups/ jobs/      moderation rules, reminders, cleanup
+  config/ health/    settings, readiness
+  netguard/          blocks private and local addresses
+persona/             the bot's prompt, loaded at start
 ```
 
-The runtime boots an HTTP server (default `:8080`, override with `PORT`) exposing health endpoints, then runs the WhatsApp session and command pipeline as later milestones land. Everything is staged against the [v2 blueprint](plans/rhinzero-go-v2-blueprint.md) with decision records in [`docs/adr/`](docs/adr/).
+The bot opens an HTTP server (default `:8080`, override with `PORT`) for the health endpoints, then connects to WhatsApp and starts handling messages.
 
 ### Health endpoints
 
@@ -21,11 +32,11 @@ The runtime boots an HTTP server (default `:8080`, override with `PORT`) exposin
 |-----------|------------------------------------------|
 | `/health` | Overall status + uptime (JSON)           |
 | `/livez`  | Liveness probe for orchestrators         |
-| `/readyz` | Readiness probe (once dependencies land) |
+| `/readyz` | Readiness probe |
 
 ## Quick start
 
-Prerequisites: Go 1.27.5 (`GOTOOLCHAIN=auto`), `make`, `golangci-lint` for linting.
+Prerequisites: Go (version in `go.mod`, `GOTOOLCHAIN=auto`), `make`, `golangci-lint` for linting.
 
 ```bash
 cp .env.example .env                      # then fill in your values locally — never commit .env
@@ -88,7 +99,7 @@ Without cwebp, the pure-Go/FFmpeg fallback remains. Animated/video/audio paths
 still use FFmpeg. The cwebp input safety cap is 16 MiB, 8192px per side and
 32 Mi pixels; static stickers must fit 100 KiB including EXIF. No CGO is needed.
 
-CI runs these gates on every PR. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the one-PR-per-blueprint-step workflow, Conventional Commits rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
+CI runs these gates on every push. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow, commit rules, and secret hygiene. Security issues go through [`SECURITY.md`](SECURITY.md) — never a public issue.
 
 ## Update an existing server
 

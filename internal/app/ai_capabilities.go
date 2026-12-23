@@ -77,35 +77,7 @@ func buildCapabilityGuide(routes []dispatch.CompiledRoute, prefix, query string,
 	hintCats := capabilityHintCategories(routes, query)
 	relevant := capabilityRelevantLines(visible, prefix, query, hintCats)
 	var b strings.Builder
-	// A user asking about a public command may lack permission here. Explain
-	// its existence without adding it to the executable catalog or tool set.
-	terms := capabilityQueryTerms(query)
-	for _, r := range routes {
-		spec := r.Spec
-		if spec.Hidden || spec.OwnerOnly || spec.PrivateOnly || capabilityAllowed(spec, acc) {
-			continue
-		}
-		for _, term := range terms {
-			if len(term) < 2 || !capabilityExactRoute(spec, term) {
-				continue
-			}
-			var requirements []string
-			if spec.GroupOnly {
-				requirements = append(requirements, "di grup")
-			}
-			if spec.AdminOnly {
-				requirements = append(requirements, "admin grup")
-			}
-			if spec.BotAdminRequired {
-				requirements = append(requirements, "bot harus admin")
-			}
-			line := "Fitur tersedia, hanya untuk penjelasan (" + strings.Join(requirements, ", ") + "); jangan jalankan di sini: " + capabilityRouteLine(spec, prefix, term) + "\n"
-			if b.Len()+len(line) <= capabilityGuideBudget/5 {
-				b.WriteString(line)
-			}
-			break
-		}
-	}
+	b.WriteString(capabilityBlockedLines(routes, prefix, query, acc))
 	if prefix == "" {
 		b.WriteString("Tanpa prefix: panggil nama perintah langsung.\n")
 	}
@@ -124,6 +96,61 @@ func buildCapabilityGuide(routes []dispatch.CompiledRoute, prefix, query string,
 		b.WriteString(capabilityCategoryCounts(visible, prefix))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// capabilityBlockedLines covers public commands the sender cannot run here
+// (group only, admin only): the best matches for the question in full, then
+// every name, so the model can teach them instead of denying they exist. It
+// never adds them to the executable catalog or tool set.
+func capabilityBlockedLines(routes []dispatch.CompiledRoute, prefix, query string, acc capabilityAccess) string {
+	type match struct {
+		spec  dispatch.RouteSpec
+		term  string
+		score int
+	}
+	var names []string
+	var matches []match
+	terms := capabilityQueryTerms(query)
+	for _, r := range routes {
+		spec := r.Spec
+		if spec.Hidden || spec.OwnerOnly || spec.PrivateOnly || capabilityAllowed(spec, acc) {
+			continue
+		}
+		names = append(names, prefix+capabilityClean(spec.Name, 32))
+		m := match{spec: spec}
+		for _, term := range terms {
+			if capabilityExactRoute(spec, term) {
+				m.term = term
+			}
+			m.score += capabilityScoreTerm(spec, term)
+		}
+		if m.score > 0 {
+			matches = append(matches, m)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].score > matches[j].score })
+	var b strings.Builder
+	for _, m := range matches[:min(len(matches), featureRelevantLimit)] {
+		var requirements []string
+		if m.spec.GroupOnly {
+			requirements = append(requirements, "di grup")
+		}
+		if m.spec.AdminOnly {
+			requirements = append(requirements, "admin grup")
+		}
+		if m.spec.BotAdminRequired {
+			requirements = append(requirements, "bot harus admin")
+		}
+		line := "Fitur tersedia, hanya untuk penjelasan (" + strings.Join(requirements, ", ") + "); jangan jalankan di sini: " + capabilityRouteLine(m.spec, prefix, m.term) + "\n"
+		if b.Len()+len(line) <= capabilityGuideBudget/5 {
+			b.WriteString(line)
+		}
+	}
+	b.WriteString("Ada juga, tapi butuh grup atau admin (jelaskan saja): " + strings.Join(names, " ") + "\n")
+	return b.String()
 }
 
 // capabilityAllowed mirrors the dispatcher permission guards exactly:
@@ -382,7 +409,7 @@ func buildCapabilityActionMeta() map[string]capabilityActionMeta {
 	ambiguous := make(map[string]bool)
 	for _, d := range actions.All() {
 		cmd := strings.ToLower(strings.TrimSpace(d.Command))
-		if cmd == "" || d.NotOffered || d.Output || d.Native {
+		if cmd == "" || d.Output || d.Native {
 			continue
 		}
 		if _, exists := out[cmd]; exists {

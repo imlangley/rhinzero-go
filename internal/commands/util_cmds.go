@@ -13,8 +13,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf16"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
@@ -27,7 +27,7 @@ import (
 
 // uploadUnavailableHint is the regular-member copy when the upload service is
 // absent/unconfigured. It names the feature, never the env variable.
-const uploadUnavailableHint = "fitur upload ini belum aktif nih, bilang owner ya buat ngaktifinnya"
+const uploadUnavailableHint = "fitur upload ini" + NotEnabled
 
 // utilDeps is the per-handler fetch seam: tests override the func fields,
 // production uses the default HTTP implementations.
@@ -141,10 +141,10 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if parsed, err := url.Parse(target); err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return &dispatch.UsageError{Message: "link-nya ga valid atau ga aman buat di-screenshot"}
+			return &dispatch.UsageError{Message: "tautannya ga valid atau ga aman buat di-screenshot."}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		// v1: https://image.thum.io/get/width/1900/crop/1000/fullpage/<url>
 		screenshotURL := "https://image.thum.io/get/width/1900/crop/1000/fullpage/" + target
@@ -153,7 +153,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("ssweb: %w", err)
 		}
-		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "nih, screenshot dari link lu ya", data); err != nil {
+		if err := u.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, "nih, screenshot dari tautan lu ya", data); err != nil {
 			return fmt.Errorf("ssweb send: %w", err)
 		}
 		return nil
@@ -278,14 +278,6 @@ func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, 
 	}, nil
 }
 
-func isHTTPSPublicURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" || u.User != nil {
-		return false
-	}
-	return strings.EqualFold(u.Scheme, "https")
-}
-
 // ── .emojimix / .mix — tenor emoji kitchen (v1 maker.js:870). ───────────────
 
 func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
@@ -301,10 +293,10 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			key = u.deps.Env.TenorAPIKey
 		}
 		if key == "" {
-			return &dispatch.UsageError{Message: "emojimix-nya belum aktif nih, bilang owner ya buat ngaktifinnya"}
+			return &dispatch.UsageError{Message: "emojimix-nya" + NotEnabled}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		// v1 maker.js:881 requests png_transparent (a still PNG) and renders a
 		// sticker from it — NOT a GIF video.
@@ -325,13 +317,13 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("emojimix response: %w", err)
 		}
 		if len(payload.Results) < 1 {
-			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya"}
+			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya."}
 		}
 		// v1 maker.js:886 reads the result's top-level `url` (the requested
 		// png_transparent media), not media_formats.
 		pngURL := payload.Results[0].URL
 		if pngURL == "" {
-			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya"}
+			return &dispatch.UsageError{Message: "kombinasi emoji ini ga ada nih, coba yang lain ya."}
 		}
 		png, err := u.ud.fetchGet(ctx, pngURL, 10<<20, regexp.MustCompile(`(?i)^image/`))
 		if err != nil {
@@ -418,7 +410,7 @@ func gttsChunks(text string, max int) []string {
 		if part == "" {
 			continue
 		}
-		if utf16Length(cur)+utf16Length(part) < max {
+		if ai.UTF16Len(cur)+ai.UTF16Len(part) < max {
 			if cur != "" {
 				cur += " "
 			}
@@ -426,7 +418,7 @@ func gttsChunks(text string, max int) []string {
 			continue
 		}
 		flush()
-		if utf16Length(part) >= max {
+		if ai.UTF16Len(part) >= max {
 			pieces, rest := gttsHardSplit(part, max)
 			out = append(out, pieces...)
 			cur = rest
@@ -460,8 +452,6 @@ func gttsHardSplit(part string, max int) ([]string, string) {
 
 var gttsSplitRe = regexp.MustCompile(`[¡!()\[\]¶;|°•—«»≤≥‹›\n ]+`)
 
-func utf16Length(s string) int { return len(utf16.Encode([]rune(s))) }
-
 func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -473,7 +463,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usage}
 		}
 		if u.deps.Media == nil {
-			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "koneksi WhatsApp-nya" + NotReady}
 		}
 		// v1 services/tts/gtts.js: chunk at MAX_CHARS=200 and fetch each part
 		// with total/idx/textlen so long text is never silently truncated.
@@ -481,7 +471,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 		if _, ok := gttsLanguages[lang]; !ok {
 			return &dispatch.UsageError{Message: usage}
 		}
-		if utf16Length(text) > gttsMaxInputUnits {
+		if ai.UTF16Len(text) > gttsMaxInputUnits {
 			return &dispatch.UsageError{Message: fmt.Sprintf("teksnya kepanjangan nih (maks %d karakter ya)", gttsMaxInputUnits)}
 		}
 		var audio []byte
@@ -496,7 +486,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 			}
 			// v1 gtts.js:185: ie, tl, q, total, idx, client, textlen.
 			api := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&q=%s&total=%d&idx=%d&client=tw-ob&textlen=%d",
-				url.QueryEscape(lang), url.QueryEscape(chunk), len(chunks), idx, utf16Length(chunk))
+				url.QueryEscape(lang), url.QueryEscape(chunk), len(chunks), idx, ai.UTF16Len(chunk))
 			part, err := u.ud.fetchGetUA(ctx, api, gttsUAs[idx%len(gttsUAs)], gttsPartBytes)
 			if err != nil {
 				cc.MarkMediaFailed()
@@ -668,7 +658,7 @@ func LyricsLookupText(ctx context.Context, deps *Deps, query string) (string, er
 		fmt.Fprintf(&b, "Rilis: %s\n", t.FirstReleaseDate)
 	}
 	if t.TrackLength > 0 {
-		fmt.Fprintf(&b, "Durasi: %d:%02d\n", t.TrackLength/60, t.TrackLength%60)
+		fmt.Fprintf(&b, "Durasi: %s\n", uiClock(int64(t.TrackLength)))
 	}
 	if t.TrackShareURL != "" {
 		fmt.Fprintf(&b, "URL: %s\n", t.TrackShareURL)
@@ -690,10 +680,10 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 		t, err := u.fetchLyrics(ctx, query)
 		if err != nil {
 			if errors.Is(err, errLyricsUnconfigured) {
-				return &dispatch.UsageError{Message: "fitur lirik belum aktif nih, bilang owner ya buat ngaktifinnya"}
+				return &dispatch.UsageError{Message: "fitur lirik" + NotEnabled}
 			}
 			if errors.Is(err, errLyricsNotFound) {
-				return &dispatch.UsageError{Message: "gua ga nemu liriknya nih. coba cari pake judul lagu + nama penyanyinya ya"}
+				return &dispatch.UsageError{Message: "gua ga nemu liriknya nih. coba cari pake judul lagu + nama penyanyinya ya."}
 			}
 			// Preserve transport/context/bad-envelope/service errors and their
 			// cause chain instead of masking them as "not found".
@@ -713,10 +703,10 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			rows = append(rows, uiFact("Rilis", uiDate(v)))
 		}
 		if t.TrackLength > 0 {
-			rows = append(rows, uiFact("Durasi", fmt.Sprintf("%d:%02d", t.TrackLength/60, t.TrackLength%60)))
+			rows = append(rows, uiFact("Durasi", uiClock(int64(t.TrackLength))))
 		}
 		card := uiCard("Lirik Lagu", rows...)
-		lyrics := truncate(decodeProviderText(t.Lyrics), 6000)
+		lyrics := clampRunes(decodeProviderText(t.Lyrics), 6000)
 		b := uiJoin(card, lyrics)
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b)
 	}
@@ -752,17 +742,17 @@ func (u *utilRegistry) viewOnceCmd() dispatch.HandlerFunc {
 			}
 		}
 		if env.Quoted == nil || (!fromStore && !viewOnceWrapper(raw)) || u.deps.Media == nil || u.deps.DownloadMedia == nil {
-			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat, coba reply atau tag dulu ya"}
+			return &dispatch.UsageError{Message: "gua ga bisa ngintip foto/video 1x lihat, coba balas atau tag dulu ya."}
 		}
 		// v1 others.js:902 isMention: getMentions falls back to the quoted participant, so a reply counts.
 		if len(env.MentionedJIDs) == 0 && env.Quoted.Participant == "" {
-			return &dispatch.UsageError{Message: "tag atau bales pesannya, atau masukin nomornya langsung"}
+			return &dispatch.UsageError{Message: "tag atau bales pesannya, atau masukin nomornya langsung."}
 		}
 		kind := ingest.DetectMediaKind(raw)
 		switch kind {
 		case ingest.MediaImage, ingest.MediaVideo, ingest.MediaGif, ingest.MediaAudio, ingest.MediaVoiceNote:
 		default:
-			return &dispatch.UsageError{Message: "jenis media ini ga bisa dibuka dari sekali lihat"}
+			return &dispatch.UsageError{Message: "jenis media ini ga bisa dibuka dari sekali lihat."}
 		}
 		q := *env.Quoted
 		q.RawQuoted = raw
@@ -807,11 +797,4 @@ func orDash(s string) string {
 		return "?"
 	}
 	return s
-}
-
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
 }

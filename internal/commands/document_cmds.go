@@ -112,20 +112,20 @@ func (d *documentCommands) resolveDocBytes(ctx context.Context, env ingest.Envel
 func classifyExtractErr(err error, size int) error {
 	switch {
 	case errors.Is(err, document.ErrEncrypted):
-		return &dispatch.UsageError{Message: "pdf-nya kekunci password nih, buka kuncinya dulu terus kirim ulang ya"}
+		return &dispatch.UsageError{Message: "pdf-nya kekunci password nih, buka kuncinya dulu terus kirim ulang ya."}
 	case errors.Is(err, document.ErrNoText):
-		return &dispatch.UsageError{Message: "pdf ini ga ada teks yang kebaca nih, kemungkinan scan/gambar bukan pdf teks"}
+		return &dispatch.UsageError{Message: "pdf ini ga ada teks yang kebaca nih, kemungkinan scan/gambar bukan pdf teks."}
 	case errors.Is(err, document.ErrNotPDF):
-		return &dispatch.UsageError{Message: "ini bukan pdf yang bener ya"}
+		return &dispatch.UsageError{Message: "ini bukan pdf yang bener ya."}
 	case errors.Is(err, document.ErrEmpty):
-		return &dispatch.UsageError{Message: "file pdf-nya kosong atau ga kebaca nih"}
+		return &dispatch.UsageError{Message: "file pdf-nya kosong atau ga kebaca nih."}
 	case errors.Is(err, document.ErrTooLarge):
 		return &dispatch.UsageError{Message: "pdf-nya kegedean nih. " +
 			media.SizeHint(uint64(size), document.MaxPDFBytes)}
 	case errors.Is(err, document.ErrDependencyMissing):
-		return &dispatch.UsageError{Message: "baca pdf-nya belum aktif nih, bilang owner ya buat ngaktifinnya"}
+		return &dispatch.UsageError{Message: "baca pdf-nya" + NotEnabled}
 	case errors.Is(err, document.ErrRange):
-		return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
+		return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya."}
 	default:
 		return fmt.Errorf("document: %w", err)
 	}
@@ -137,7 +137,7 @@ func classifyExtractErr(err error, size int) error {
 // automatic docask scan/rank path.
 func (d *documentCommands) runExtract(ctx context.Context, env ingest.Envelope, data []byte, name, mime string, rng *document.PageRange, question string) (document.Result, error) {
 	if !document.IsPDFDocument(mime, name, data) {
-		return document.Result{}, &dispatch.UsageError{Message: "file ini bukan pdf yang bisa gua baca ya"}
+		return document.Result{}, &dispatch.UsageError{Message: "file ini bukan pdf yang bisa gua baca ya."}
 	}
 	// Magic-check the real bytes too: a .pdf name with non-PDF bytes must not
 	// reach the extractor (task: InputPDF must magic validate before extract).
@@ -180,7 +180,7 @@ func (d *documentCommands) sendText(ctx context.Context, cc *dispatch.CommandCon
 	}
 	doc, ok := d.deps.Media.(DocumentMessenger)
 	if !ok {
-		return &dispatch.UsageError{Message: "hasilnya kepanjangan buat jadi pesan nih, dan kirim dokumennya belum bisa di chat ini"}
+		return &dispatch.UsageError{Message: "hasilnya kepanjangan buat jadi pesan nih, dan kirim dokumennya belum bisa di chat ini."}
 	}
 	fileName := document.SanitizeMeta(baseName, "pdf") + ".txt"
 	if err := doc.SendDocument(ctx, env.ChatJID, env.MessageID, fileName, "text/plain", []byte(text)); err != nil {
@@ -222,7 +222,7 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 		env := cc.Envelope
 		rng, err := document.ParsePageRange(env.RawArgs)
 		if err != nil {
-			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
+			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya."}
 		}
 		if !documentPresent(env) {
 			prefix := menuPrefix(env.Prefix)
@@ -232,7 +232,7 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 		if derr != nil {
 			// Adapter absent is a usage hint; a real download error is not.
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya"}
+				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya."}
 			}
 			return derr
 		}
@@ -254,7 +254,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		env := cc.Envelope
 		rawQuestion, rng, aerr := document.SplitDocAskArgs(env.RawArgs)
 		if aerr != nil {
-			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya"}
+			return &dispatch.UsageError{Message: "range halamannya ga bener nih, cek angkanya ya."}
 		}
 		question, verr := document.ValidateQuestion(rawQuestion)
 		if verr != nil {
@@ -269,12 +269,12 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: usageText("Balas PDF dengan pertanyaan tentang isinya.", []string{prefix + "docask 23-30|ringkas isi dokumen ini"}, []string{prefix + "askpdf hal 23-30 apa poin pentingnya?"})}
 		}
 		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil || d.deps.AI.DB == nil || d.deps.AI.Tools == nil {
-			return &dispatch.UsageError{Message: "AI-nya lagi ga bisa dipakai nih, bentar ya"}
+			return &dispatch.UsageError{Message: "fitur AI" + NotReady}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
 		if derr != nil {
 			if d.deps == nil || d.deps.DownloadMedia == nil {
-				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya"}
+				return &dispatch.UsageError{Message: "gua belum bisa ngambil dokumennya nih, bentar ya."}
 			}
 			return derr
 		}
@@ -307,13 +307,13 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		})
 		if rerr != nil {
 			if errors.Is(rerr, pel.ErrEmptyCompletion) {
-				return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya"}
+				return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya."}
 			}
 			return aiConfigError(fmt.Errorf("document: docask completion: %w", rerr))
 		}
 		answer := strings.TrimSpace(result.Text)
 		if answer == "" {
-			return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya"}
+			return &dispatch.UsageError{Message: "gua belum dapet jawabannya nih, ulang pertanyaannya ya."}
 		}
 		ctx = resultRefContext(ctx, "document_analysis", answer, "")
 		return d.sendText(ctx, cc, answer, name)

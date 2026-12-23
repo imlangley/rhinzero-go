@@ -947,11 +947,18 @@ func TestDeduperPruneExpiresEntries(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	d := NewDeduper(0, 0, time.Minute)
 	assertEqual(t, "pre-prune", d.Acquire("chat1", "m1", now), AcquireProcess)
+	assertEqual(t, "second message", d.Acquire("chat1", "m2", now), AcquireProcess)
+	d.Mark("chat1", "m1", OutcomeSucceeded, now)
 	d.Prune(now.Add(90 * time.Second))
+	if c := d.chats["chat1"]; c == nil || len(c.entries) != 1 || len(c.order) != 1 || c.order[0] != "m2" {
+		t.Fatalf("prune must drop the finished message from both lists and keep the running one: %+v", c)
+	}
+	assertEqual(t, "running message redelivered", d.Acquire("chat1", "m2", now.Add(90*time.Second)), AcquireDuplicate)
+	d.Prune(now.Add(5 * time.Minute))
 	if len(d.chats) != 0 {
 		t.Errorf("chats after prune = %d, want 0", len(d.chats))
 	}
-	assertEqual(t, "post-prune redelivery", d.Acquire("chat1", "m1", now.Add(91*time.Second)), AcquireProcess)
+	assertEqual(t, "post-prune redelivery", d.Acquire("chat1", "m1", now.Add(6*time.Minute)), AcquireProcess)
 }
 
 func TestDeduperConcurrentAcquire(t *testing.T) {

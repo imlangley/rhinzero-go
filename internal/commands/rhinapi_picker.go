@@ -83,7 +83,7 @@ const (
 )
 
 const (
-	rhinapiPickStale      = "pilihan ini ga dikenal atau udah kedaluwarsa nih. mulai lagi dari menu command ya."
+	rhinapiPickStale      = "pilihan ini ga dikenal atau udah kedaluwarsa nih. mulai lagi dari menu perintah ya."
 	rhinapiPickNoMenu     = "menu pilihannya belum nyala nih, coba lagi bentar ya."
 	rhinapiPickNoExecutor = "aksi ini belum bisa dijalanin dari tombol."
 )
@@ -977,7 +977,7 @@ func (p *RhinAPIPicker) sendCards(ctx context.Context, cc *dispatch.CommandConte
 // replyComplete sends the one complete text message of this request.
 func (p *RhinAPIPicker) replyComplete(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc.Reply == nil {
-		return &dispatch.UsageError{Message: "pengirim pesannya belum siap nih, coba lagi bentar ya."}
+		return &dispatch.UsageError{Message: "pengirim pesannya" + NotReady}
 	}
 	cc.MarkNoRetry()
 	if err := cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text); err != nil {

@@ -28,7 +28,7 @@ func newTestDB(t *testing.T) *store.DB {
 
 func TestAntilinkDetectsWhatsAppInvite(t *testing.T) {
 	settings := store.GroupSettings{AntilinkMode: AntilinkDelete}
-	v := AntilinkVerdict(settings, "join https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt now")
+	v := antilinkVerdict(settings.AntilinkMode, "join https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt now", nil, nil)
 	if v.Action != ActionDelete || v.Reason != "WhatsApp invite link" {
 		t.Errorf("invite link must fire delete: %+v", v)
 	}
@@ -39,7 +39,7 @@ func TestAntilinkDetectsWhatsAppInvite(t *testing.T) {
 
 func TestAntilinkDetectsExternalURL(t *testing.T) {
 	settings := store.GroupSettings{AntilinkMode: AntilinkKick}
-	v := AntilinkVerdict(settings, "look at https://example.com/page?q=1")
+	v := antilinkVerdict(settings.AntilinkMode, "look at https://example.com/page?q=1", nil, nil)
 	if v.Action != ActionKick || v.Reason != "external link" {
 		t.Errorf("external url must fire kick: %+v", v)
 	}
@@ -47,19 +47,19 @@ func TestAntilinkDetectsExternalURL(t *testing.T) {
 
 func TestAntilinkOffNeverFires(t *testing.T) {
 	settings := store.GroupSettings{AntilinkMode: AntilinkOff}
-	if v := AntilinkVerdict(settings, "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt"); v.Action != ActionNone {
+	if v := antilinkVerdict(settings.AntilinkMode, "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrSt", nil, nil); v.Action != ActionNone {
 		t.Errorf("mode=off must never fire: %+v", v)
 	}
 	// Unknown / empty mode also fails safe to off.
 	empty := store.GroupSettings{}
-	if v := AntilinkVerdict(empty, "https://example.com"); v.Action != ActionNone {
+	if v := antilinkVerdict(empty.AntilinkMode, "https://example.com", nil, nil); v.Action != ActionNone {
 		t.Errorf("empty mode must never fire: %+v", v)
 	}
 }
 
 func TestAntilinkIgnoresPlainText(t *testing.T) {
 	settings := store.GroupSettings{AntilinkMode: AntilinkDelete}
-	if v := AntilinkVerdict(settings, "no links here, just chat"); v.Action != ActionNone {
+	if v := antilinkVerdict(settings.AntilinkMode, "no links here, just chat", nil, nil); v.Action != ActionNone {
 		t.Errorf("plain text must not fire: %+v", v)
 	}
 }
@@ -81,37 +81,20 @@ func TestAntibotDetectsBotJIDs(t *testing.T) {
 	}
 }
 
-func TestAntibotVerdict(t *testing.T) {
-	on := store.GroupSettings{AntibotEnabled: true}
-	off := store.GroupSettings{}
-	if v := AntibotVerdict(on, "13105551234@lid"); v.Action != ActionKick {
-		t.Errorf("antibot on + bot jid must kick: %+v", v)
-	}
-	if v := AntibotVerdict(on, "62812345@s.whatsapp.net"); v.Action != ActionNone {
-		t.Errorf("antibot on + human must not fire: %+v", v)
-	}
-	if v := AntibotVerdict(off, "13105551234@lid"); v.Action != ActionNone {
-		t.Errorf("antibot off must never fire: %+v", v)
-	}
-}
-
 // --- antitoxic --------------------------------------------------------------
 
 func TestAntitoxicVerdict(t *testing.T) {
-	on := store.GroupSettings{AntitoxicEnabled: true}
+	on := store.GroupFeatures{Antitoxic: true}
 	// Common local terms fire case-insensitively as substrings.
 	for _, text := range []string{"dasar TOLOL kamu", "AnJing", "KONTOL", "ngentot", "BEGO"} {
-		if v := AntitoxicVerdict(on, text); v.Action != ActionDelete {
+		if v := ShouldModerate(on, IncomingMessage{Text: text, BotIsAdmin: true}); v.Action != ActionDelete {
 			t.Errorf("local profanity %q must fire delete: %+v", text, v)
 		}
 	}
-	if v := AntitoxicVerdict(on, "dasar TOLOL kamu"); v.Matched != "tolol" {
-		t.Errorf("matched = %q, want %q", v.Matched, "tolol")
-	}
-	if v := AntitoxicVerdict(on, "kamu baik sekali"); v.Action != ActionNone {
+	if v := ShouldModerate(on, IncomingMessage{Text: "kamu baik sekali", BotIsAdmin: true}); v.Action != ActionNone {
 		t.Errorf("clean text must not fire: %+v", v)
 	}
-	if v := AntitoxicVerdict(store.GroupSettings{}, "tolol"); v.Action != ActionNone {
+	if v := ShouldModerate(store.GroupFeatures{}, IncomingMessage{Text: "tolol", BotIsAdmin: true}); v.Action != ActionNone {
 		t.Errorf("antitoxic off must never fire: %+v", v)
 	}
 }

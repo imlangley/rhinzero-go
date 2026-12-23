@@ -44,7 +44,7 @@ func (d *Deps) replyResultChoices(ctx context.Context, cc *dispatch.CommandConte
 	p := d.RhinAPIPicker
 	// Tokens must be stored in the same live picker that handles the tap.
 	if p == nil {
-		return &dispatch.UsageError{Message: "pilihannya belum siap. coba lagi nanti ya."}
+		return &dispatch.UsageError{Message: "pilihannya" + NotReady}
 	}
 	return p.Show(ctx, cc, title, []RhinAPIPage{{Body: body, Choices: choices}})
 }

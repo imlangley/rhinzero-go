@@ -204,7 +204,7 @@ func TestAIDiagNilDiagnosticsIsHonest(t *testing.T) {
 		t.Fatalf("replies = %d, want exactly one", len(d.h.msgr.replies))
 	}
 	out := d.h.msgr.replies[0]
-	diagRequireAll(t, out, diagCard, "belum tersedia", "belum diamati")
+	diagRequireAll(t, out, diagCard, "belum siap", "belum diamati")
 	diagRequireNone(t, out, "sehat", "aman", "SECRET")
 }
 

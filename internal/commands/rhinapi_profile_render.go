@@ -254,14 +254,7 @@ func rhinapiProfileDuration(raw string) string {
 	if err != nil || d <= 0 {
 		return raw
 	}
-	seconds := int(d.Seconds())
-	if seconds < 60 {
-		return fmt.Sprintf("%d detik", seconds)
-	}
-	if seconds%60 == 0 {
-		return fmt.Sprintf("%d menit", seconds/60)
-	}
-	return fmt.Sprintf("%d menit %d detik", seconds/60, seconds%60)
+	return DurationWords(d)
 }
 
 func rhinapiProfileMatchResult(m map[string]any) string {

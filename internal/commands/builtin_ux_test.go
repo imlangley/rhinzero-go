@@ -306,7 +306,7 @@ func TestSetNilConfigIsExplicit(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set"), true); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "belum dimuat") {
+	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "belum siap") {
 		t.Fatal("missing nil-config explanation")
 	}
 }
@@ -545,8 +545,8 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 			t.Fatalf("menu row hierarchy invalid: %+v", section)
 		}
 	}
-	if !strings.HasPrefix(listPayload.Sections[0].HighlightLabel, "✦ ") {
-		t.Fatalf("menu feature badge = %q, want ✦ count", listPayload.Sections[0].HighlightLabel)
+	if !strings.HasSuffix(listPayload.Sections[0].HighlightLabel, " Fitur") {
+		t.Fatalf("menu feature badge = %q, want a feature count", listPayload.Sections[0].HighlightLabel)
 	}
 	body := menuInteractive(sent[0]).GetBody().GetText()
 	if !strings.Contains(body, "allmenu") {

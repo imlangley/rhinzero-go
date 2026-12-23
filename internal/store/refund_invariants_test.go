@@ -173,7 +173,7 @@ func TestRefundReservationExpiredIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now += 31 * time.Minute.Milliseconds()
+	now += expiredAfterMS
 	if count, err := db.ExpireStaleReservations(ctx, now); err != nil || count != 1 {
 		t.Fatalf("expiry = %d, %v; want 1, nil", count, err)
 	}
@@ -191,5 +191,26 @@ func TestRefundReservationExpiredIsNoop(t *testing.T) {
 	p, err := db.GetProfile(ctx, before.JID)
 	if err != nil || p.DailyCredits != 40 || p.Credits != 0 {
 		t.Fatalf("expired buckets = %+v, %v; want 40/0", p, err)
+	}
+}
+
+// expiredAfterMS is just past the reservation TTL.
+const expiredAfterMS = int64((reservationTTL + time.Minute) / time.Millisecond)
+
+// One ffmpeg conversion may run 30 minutes; its command must still be charged.
+func TestReservationOutlivesTheLongestCommand(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	now := time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC).UnixMilli()
+	res, err := db.ReserveCredits(ctx, ReserveRequest{JID: "long@s.whatsapp.net", Command: "burik", Cost: 5, NowMS: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now += 45 * time.Minute.Milliseconds()
+	if count, err := db.ExpireStaleReservations(ctx, now); err != nil || count != 0 {
+		t.Fatalf("expiry = %d, %v; want 0, nil", count, err)
+	}
+	if err := db.CommitReservation(ctx, res.TxID, now); err != nil {
+		t.Fatalf("commit after 45 minutes: %v", err)
 	}
 }

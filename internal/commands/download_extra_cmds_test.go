@@ -220,11 +220,11 @@ func TestExtraDownloadRegistrationCoexistsWithRegisterAll(t *testing.T) {
 
 func TestExtraDownloadTriggerCosts(t *testing.T) {
 	cases := map[string]int{
-		"spotify": 4, "spotdl": 4, "spodl": 4, "spdl": 1,
-		"mediafire": 4, "mediafiredl": 4,
-		"gitclone": 5,
-		"ytdl":     5, "youtubedl": 5, "youtubedownloader": 5,
-		"ytdlpstatus": 0, "ytdlpcek": 0,
+		"spotify":     4,
+		"mediafire":   4,
+		"gitclone":    5,
+		"ytdl":        5,
+		"ytdlpstatus": 0,
 	}
 	for trigger, want := range cases {
 		if got := credits.CommandCost(trigger); got.Cost != want {
@@ -1056,7 +1056,7 @@ func TestYTDLPickerRoutesTypedFormatThroughQueue(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
 	q := download.NewQueue("extra-ytdl", 1, 4)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 	deps.Queue = q
 
 	cc, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc", "mp4")
@@ -1083,7 +1083,7 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 	})
 	deps := extraDeps(t, &fakeMedia{})
 	q := download.NewQueue("extra-status", 1, 4)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { _ = q.CloseContext(context.Background()) })
 	deps.Queue = q
 
 	cc, msgr := extraCommandContext("ytdlpstatus", "version", "version")

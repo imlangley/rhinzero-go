@@ -25,7 +25,7 @@ func TestManualWarnRoutes(t *testing.T) {
 		names := strings.Fields(family)
 		for _, name := range names {
 			r, ok := h.router.Lookup(name)
-			if !ok || r.Name() != names[0] || !r.Spec.GroupOnly || !r.Spec.AdminOnly || r.Spec.Hidden != (name == "warn_confirm") || credits.CommandCost(name).Cost != 0 {
+			if !ok || r.Name() != names[0] || !r.Spec.GroupOnly || !r.Spec.AdminOnly || r.Spec.Hidden != (name == "warn_confirm") || credits.CommandCost(r.Name()).Cost != 0 {
 				t.Errorf("%s: missing free admin group route for %s", name, names[0])
 			}
 		}
@@ -686,7 +686,7 @@ func TestManualWarnListFull(t *testing.T) {
 	if res != dispatch.ResultOK {
 		t.Fatalf("warn without target = %v", res)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "reply pesan orangnya") {
+	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "balas pesan orangnya") {
 		t.Fatalf("no-target reply = %v", msgr.replies)
 	}
 }

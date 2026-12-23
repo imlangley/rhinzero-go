@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/imlangley/rhinzero-go/internal/observability"
 )
 
 func writeSegment(t *testing.T, dir, name, body string) string {
@@ -93,7 +95,7 @@ func TestReadFiltersAndLimit(t *testing.T) {
 	}
 	ctx := context.Background()
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	chatA, chatB, senderX := HashID("A"), HashID("B"), HashID("X")
+	chatA, chatB, senderX := observability.HashSender("A"), observability.HashSender("B"), observability.HashSender("X")
 	for i := 0; i < 5; i++ {
 		ch := chatA
 		if i%2 == 0 {

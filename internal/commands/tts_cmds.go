@@ -129,7 +129,7 @@ func (v *voiceCommands) client() *tts.Client {
 
 // voiceUnavailableHint is the regular-member copy when the provider credential
 // is absent. It names the feature status, never the env variable behind it.
-const voiceUnavailableHint = "fitur suara belum aktif nih, bilang owner ya buat ngaktifinnya"
+const voiceUnavailableHint = "fitur suara" + NotEnabled
 
 // catalog renders the `.voice list` card, lowercasing each entry the way v1 does
 // (Data.voices.map(v => v.toLowerCase())). The title and count are Indonesian
@@ -166,7 +166,7 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 		return &dispatch.UsageError{Message: "teksnya kosong setelah dibersihin, coba tulis lagi tanpa wkwk."}
 	}
 	if v.deps == nil || v.deps.Media == nil {
-		return &dispatch.UsageError{Message: "gua belum bisa nerima medianya nih, bentar ya"}
+		return &dispatch.UsageError{Message: "gua belum bisa nerima medianya nih, bentar ya."}
 	}
 	client := v.client()
 	if !client.Configured() {
@@ -226,7 +226,7 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 			}
 			voice = tts.ResolveVoice(voice, v.voices)
 			if voice == "" {
-				return &dispatch.UsageError{Message: "voice ai-nya lagi ga ada nih"}
+				return &dispatch.UsageError{Message: "voice ai-nya lagi ga ada nih."}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, args)
 		}
@@ -255,7 +255,7 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 				return &dispatch.UsageError{Message: fmt.Sprintf("voice-nya ga ada nih, ketik %s buat liat pilihannya", uiCommand(prefix+"voice list"))}
 			}
 			if args == "" {
-				return &dispatch.UsageError{Message: "tulis teks yang mau diomongin dulu ya"}
+				return &dispatch.UsageError{Message: "tulis teks yang mau diomongin dulu ya."}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, args)
 		}

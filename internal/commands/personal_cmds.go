@@ -42,7 +42,7 @@ const (
 	personalReminderListFetchMax = 1000
 	personalChecklistPreview     = 5
 
-	personalDMFailureNote = "detail personal gagal gua kirim ke DM lu. coba command-nya dari DM gua ya."
+	personalDMFailureNote = "detail personal gagal gua kirim ke DM lu. coba perintahnya dari DM gua ya."
 )
 
 var (
@@ -105,12 +105,6 @@ func personalOwner(cc *dispatch.CommandContext) string {
 	return credits.CanonicalUserJID(cc.Envelope.SenderJID)
 }
 
-// personalPrefix returns the invoking prefix exactly: an explicit empty prefix
-// is no-prefix mode, so hints render "remind ...", never ".remind ...".
-func personalPrefix(prefix string) string {
-	return strings.TrimSpace(prefix)
-}
-
 // replyPersonalPrivate renders private detail output without leaking it into a
 // group: in a DM it replies in place (v1 exact); in a group it DM-delivers the
 // detail to the owner's canonical sender and sends groupAck to the group. A
@@ -136,7 +130,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("remind: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data pengingatnya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "data pengingatnya" + NotReady}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {
@@ -288,7 +282,7 @@ func (d *Deps) remindAdd(ctx context.Context, cc *dispatch.CommandContext, args 
 	body = strings.TrimSpace(body)
 	sep := strings.Index(body, "|")
 	if sep < 0 {
-		p := personalPrefix(cc.Envelope.Prefix)
+		p := menuPrefix(cc.Envelope.Prefix)
 		return &dispatch.UsageError{Message: "formatnya: " + p + "remind 1m minum obat atau " + p + "remind add 1m|minum obat. tulis durasi dulu lalu isi reminder-nya."}
 	}
 	return d.remindSchedule(ctx, cc, strings.TrimSpace(body[:sep]), strings.TrimSpace(body[sep+1:]), time.Now())
@@ -344,7 +338,7 @@ func (d *Deps) remindSchedule(ctx context.Context, cc *dispatch.CommandContext, 
 func (d *Deps) remindAddSeries(ctx context.Context, cc *dispatch.CommandContext, durationText, text string, now time.Time) error {
 	schedule, dueTimes, ok := parsePersonalReminderSeries(durationText, now)
 	if !ok {
-		return &dispatch.UsageError{Message: "jadwal reminder berulang ga kebaca. contoh: " + personalPrefix(cc.Envelope.Prefix) + "remind add tiap senin jam 7 pagi 4 kali|rapat"}
+		return &dispatch.UsageError{Message: "jadwal reminder berulang ga kebaca. contoh: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"remind add tiap senin jam 7 pagi 4 kali|rapat")}
 	}
 	if msg := validateReminderText(text, dueTimes[0], now.UnixMilli()); msg != "" {
 		return &dispatch.UsageError{Message: msg}
@@ -670,7 +664,7 @@ func formatReminderList(rems []store.Reminder) string {
 }
 
 func remindHelp(prefix string) string {
-	p := personalPrefix(prefix)
+	p := menuPrefix(prefix)
 	return uiJoin(
 		commandUsage("Buat pengingat yang dikirim ke chat pribadi.",
 			p+"remind 10 menit minum obat",
@@ -689,7 +683,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("checklist: %w", err)
 		}
 		if d.DB == nil {
-			return &dispatch.UsageError{Message: "data checklist-nya belum siap nih, coba bentar lagi ya"}
+			return &dispatch.UsageError{Message: "data checklist-nya" + NotReady}
 		}
 		args := cc.Envelope.RawArgs
 		switch personalSubcommand(args) {
@@ -773,7 +767,7 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	body = strings.TrimSpace(body)
 	sep := strings.Index(body, "|")
 	if sep < 0 {
-		return &dispatch.UsageError{Message: "formatnya: " + personalPrefix(cc.Envelope.Prefix) + "checklist add Judul|item 1, item 2"}
+		return &dispatch.UsageError{Message: "formatnya: " + menuPrefix(cc.Envelope.Prefix) + "checklist add Judul|item 1, item 2"}
 	}
 	title := strings.TrimSpace(body[:sep])
 	var items []string
@@ -909,7 +903,7 @@ func formatChecklistList(lists []store.Checklist, prefix string) string {
 		}
 		if len(c.Items) > shown {
 			rows = append(rows, fmt.Sprintf("%d item lagi: %s", len(c.Items)-shown,
-				uiCommand(personalPrefix(prefix)+"checklist show "+c.ChecklistID)))
+				uiCommand(menuPrefix(prefix)+"checklist show "+c.ChecklistID)))
 		}
 		cards = append(cards, strings.Join(rows, "\n"))
 	}
@@ -928,7 +922,7 @@ func personalChecklistItemRow(it store.ChecklistItem) string {
 }
 
 func checklistHelp(prefix string) string {
-	p := personalPrefix(prefix)
+	p := menuPrefix(prefix)
 	return uiJoin(
 		commandUsage("Simpan daftar yang bisa dicentang satu per satu.",
 			p+"checklist add Belanja|beras, telur, susu",
@@ -973,29 +967,4 @@ var personalDurationUnits = map[string]int64{
 	"w": 604800000, "week": 604800000, "weeks": 604800000, "minggu": 604800000,
 	"mo": 2592000000, "month": 2592000000, "bulan": 2592000000,
 	"y": 31536000000, "year": 31536000000, "tahun": 31536000000,
-}
-
-// personalDurationRe mirrors v1 parseTimeString's alternation order so "mo"
-// wins over "m" and "month" over "mo" (leftmost-first, as in the JS regexp).
-var personalDurationRe = regexp.MustCompile(`(?i)(\d+)\s*(second|seconds|detik|minute|minutes|menit|hour|hours|jam|day|days|hari|week|weeks|minggu|month|mo|bulan|year|years|tahun|s|m|h|d|w|y)`)
-
-// parsePersonalDuration sums every "<number><unit>" pair in text, matching v1
-// parseTimeString (returns ok=false when nothing matches or the total is 0).
-func parsePersonalDuration(text string) (int64, bool) {
-	matches := personalDurationRe.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return 0, false
-	}
-	var total int64
-	for _, m := range matches {
-		var value int64
-		for _, ch := range m[1] {
-			value = value*10 + int64(ch-'0')
-		}
-		total += value * personalDurationUnits[strings.ToLower(m[2])]
-	}
-	if total == 0 {
-		return 0, false
-	}
-	return total, true
 }

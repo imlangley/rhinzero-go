@@ -654,7 +654,7 @@ func catalogValidateParam(def catalogParam, val string) (string, error) {
 		return "", fmt.Errorf("maksimal %d karakter ya", def.maxLen)
 	}
 	if (def.name == "url" || def.name == "id" && strings.Contains(val, "://")) &&
-		(len(val) > 2048 || catalogSafeURL(val) == "") {
+		(len(val) > 2048 || publicURL(val) == "") {
 		return "", errors.New("link-nya harus URL http/https publik yang valid")
 	}
 	if len(def.enum) > 0 {
@@ -1111,23 +1111,6 @@ func catalogSafeArg(v string) bool {
 	return true
 }
 
-func catalogSafeURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 2048 {
-		return ""
-	}
-	for _, r := range raw {
-		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
-			return ""
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || download.ValidatePublicURL(raw) != nil {
-		return ""
-	}
-	return raw
-}
-
 func catalogPathSegment(v string, maxLen int) bool {
 	v = strings.TrimSpace(v)
 	if v == "" || v == "." || v == ".." || len(v) > maxLen {
@@ -1168,9 +1151,9 @@ func (c *catalogDomain) rawChoice(opName, title, raw string) (RhinAPIChoice, boo
 func (c *catalogDomain) detailChoice(flags map[string]string, id, itemURL, title string) (RhinAPIChoice, bool) {
 	value, param := "", "id"
 	switch {
-	case catalogSafeURL(itemURL) != "":
+	case publicURL(itemURL) != "":
 		value, param = itemURL, "url"
-	case catalogSafeURL(id) != "":
+	case publicURL(id) != "":
 		value, param = id, "url"
 	case catalogSafeArg(id):
 		value = id
@@ -1209,7 +1192,7 @@ func catalogLinkSegment(label, raw string) (catalogSegment, bool) {
 	if raw == "" {
 		return catalogSegment{}, false
 	}
-	safe := catalogSafeURL(raw)
+	safe := publicURL(raw)
 	if safe != "" {
 		return catalogSegment{cta: &interactive.CTA{Text: label, URL: safe}}, true
 	}
@@ -1235,7 +1218,7 @@ func catalogMirrorSegments(mirrors []catalogMirror) []catalogSegment {
 }
 
 func catalogCTAs(rawURL, label string) []interactive.CTA {
-	safe := catalogSafeURL(rawURL)
+	safe := publicURL(rawURL)
 	if safe == "" {
 		return nil
 	}
@@ -1295,11 +1278,11 @@ func (c *catalogDomain) listPage(op catalogOp, meta rhinapi.Meta, flags map[stri
 			chunks := resultCardChunks(strings.Join(facts, "\n"))
 			body := chunks[0]
 			card = &rhinapiCard{Title: title, Body: body}
-			if safe := catalogSafeURL(it.URL.String()); safe != "" {
+			if safe := publicURL(it.URL.String()); safe != "" {
 				card.CTAURL = safe
 				card.CTALabel = "Buka Halaman"
 			}
-			if poster := catalogSafeURL(it.Poster.String()); poster != "" {
+			if poster := publicURL(it.Poster.String()); poster != "" {
 				card.MediaURLs = []string{poster}
 			}
 		}

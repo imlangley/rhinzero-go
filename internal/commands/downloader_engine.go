@@ -106,16 +106,6 @@ func (c *downloadModeCache) invalidate(key string) {
 	c.mu.Unlock()
 }
 
-// size is a test/telemetry helper; callers never depend on eviction order.
-func (c *downloadModeCache) size() int {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.entries)
-}
-
 func (d *Deps) downloadModeCache() *downloadModeCache {
 	if d == nil {
 		return nil

@@ -22,6 +22,8 @@ import (
 var quizSecrets = []string{"kunci-rahasia-sintetis", "jawaban-sintetis", "tebakan-sintetis"}
 
 type quizFakeReply struct {
+	noopMessenger
+
 	texts  []string
 	native []*waE2E.Message
 	err    error
@@ -34,10 +36,7 @@ func (m *quizFakeReply) ReplyText(_ context.Context, _, _, _, text string) error
 	m.texts = append(m.texts, text)
 	return nil
 }
-func (m *quizFakeReply) React(context.Context, string, string, string) error { return nil }
-func (m *quizFakeReply) RevokeMessage(context.Context, string, string, string) error {
-	return nil
-}
+
 func (m *quizFakeReply) Send(_ context.Context, _ string, msg *waE2E.Message) error {
 	m.native = append(m.native, msg)
 	return m.err
@@ -697,4 +696,11 @@ func TestRhinAPIQuizNormalizeAnswer(t *testing.T) {
 			t.Fatalf("normalize(%q)=%q want %q", in, got, want)
 		}
 	}
+}
+
+func (s *rhinapiQuizStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(time.Now())
+	return len(s.rounds)
 }

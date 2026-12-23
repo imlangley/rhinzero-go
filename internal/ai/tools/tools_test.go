@@ -469,7 +469,7 @@ func TestToolResultTruncationMarked(t *testing.T) {
 	if !strings.HasSuffix(res.Content, resultTruncMarker) {
 		t.Fatalf("truncated result missing marker")
 	}
-	if n := utf16Len(res.Content); n > budget {
+	if n := ai.UTF16Len(res.Content); n > budget {
 		t.Fatalf("marked result %d units exceeds budget %d", n, budget)
 	}
 

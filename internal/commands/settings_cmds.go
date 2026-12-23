@@ -225,7 +225,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if dp.Config == nil || dp.Config.Snapshot() == nil {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"pengaturan bot belum siap, konfigurasinya belum dimuat. bentar ya.")
+				"pengaturan bot"+NotReady)
 		}
 		args := cc.Envelope.Args
 		// Legacy --page tokens are ignored: the settings hub is one full list.
@@ -323,8 +323,8 @@ var setHubCategories = []setHubCategory{
 	}},
 	{id: "grup", title: "Grup", items: []setHubItem{
 		{label: "Pesan sambutan", key: "setwelcome"},
-		{label: "Tambah link grup", key: "addlinkgc"},
-		{label: "Daftar link grup", key: "listlinkgc"},
+		{label: "Tambah tautan grup", key: "addlinkgc"},
+		{label: "Daftar tautan grup", key: "listlinkgc"},
 	}},
 	{id: "respon", title: "Respons", items: []setHubItem{
 		{label: "Atur respons", key: "setrespon"},

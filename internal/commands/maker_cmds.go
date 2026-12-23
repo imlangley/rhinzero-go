@@ -201,7 +201,7 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 		if errors.Is(err, errSoundNoAudio) {
 			// No audio is a no-work outcome: one clear hint and a full refund,
 			// never the generic media-failure line.
-			return &dispatch.UsageError{Message: "video ini ga ada suaranya nih, jadi ga bisa gua jadiin stiker suara ya. kirim video yang ada suaranya ya"}
+			return &dispatch.UsageError{Message: "video ini ga ada suaranya nih, jadi ga bisa gua jadiin stiker suara ya. kirim video yang ada suaranya ya."}
 		}
 		if err != nil {
 			cc.MarkMediaFailed()
