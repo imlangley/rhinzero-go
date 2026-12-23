@@ -90,7 +90,7 @@ func TestGalleryDownloadAllOverCapReportsSize(t *testing.T) {
 	if !errors.As(err, &size) || size.Size != 64 || size.Cap != 32 || size.Minimum {
 		t.Fatalf("err = %v, want an exact 64-byte size against the 32-byte cap", err)
 	}
-	if !strings.Contains(size.Hint(), "64 byte") || !strings.Contains(size.Hint(), "32 byte") {
-		t.Fatalf("hint = %q, want the real size and limit", size.Hint())
+	if strings.Contains(size.Hint(), "byte") || !strings.Contains(size.Hint(), "kompres") {
+		t.Fatalf("hint = %q, want recovery without exposing the typed sizes", size.Hint())
 	}
 }

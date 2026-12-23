@@ -367,7 +367,7 @@ func TestAIParityBridgeFamilyGroup(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_grouplink") {
 		t.Fatal("grouplink not offered")
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "https://chat.whatsapp.com/abc") {
+	if len(replies.texts) != 0 || len(replies.sent) != 1 || !strings.Contains(replies.sent[0].String(), "cta_url") || !strings.Contains(replies.sent[0].String(), "https://chat.whatsapp.com/abc") {
 		t.Fatalf("group reply=%q", replies.texts)
 	}
 }

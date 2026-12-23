@@ -54,12 +54,12 @@ func TestListUserHugePageRejectedBeforeMultiply(t *testing.T) {
 	// Fits in int64 but far past the page cap: must be rejected with the bound
 	// message, not an Atoi error and not a wrapped offset.
 	out := h.reply(ownerEnv("listuser", "461168601842738790"))
-	if !strings.Contains(out, "halaman kegedean") {
+	if !strings.Contains(out, "listuser afk") || strings.Contains(out, "*Paket*:") {
 		t.Fatalf("huge page reply = %q, want bounded rejection", out)
 	}
-	// A non-numeric page is the usage error, distinct from the bound.
+	// Non-numeric input also gets valid filter examples, not a query.
 	out = h.reply(ownerEnv("listuser", "abc"))
-	if !strings.Contains(out, "nomor halaman") {
+	if !strings.Contains(out, "listuser banned") || strings.Contains(out, "*Paket*:") {
 		t.Fatalf("non-numeric page reply = %q", out)
 	}
 }
@@ -113,7 +113,7 @@ func TestBanCmdExtendsActiveDeadline(t *testing.T) {
 	env := ownerEnv("banned", "@6281234567890", "2h")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "dibanned") || !strings.Contains(out, "jadwal sampai:") || strings.Contains(out, "belum ngeblokir") {
+	if !strings.Contains(out, "6281234567890 diblokir selama 2 jam.") || strings.Contains(out, "belum ngeblokir") {
 		t.Fatalf("banned reply = %q", out)
 	}
 	p, err := h.db.GetProfile(ctx, ownerTargetJID)
@@ -131,8 +131,11 @@ func TestBanCmdExtendsActiveDeadline(t *testing.T) {
 	if !ok {
 		t.Fatalf("bannedUntil missing: %s", p.ExtraJSON)
 	}
-	if int64(until) <= first {
-		t.Fatalf("second ban did not extend: got %d, want > %d", int64(until), first)
+	if want := first + (2 * time.Hour).Milliseconds(); int64(until) != want {
+		t.Fatalf("extended ban deadline = %d, want %d", int64(until), want)
+	}
+	if !strings.Contains(out, "*Hingga*: "+formatPersonalTime(int64(until))) || !strings.HasSuffix(out, " WIB") {
+		t.Fatalf("reply does not match persisted deadline: %q", out)
 	}
 }
 
@@ -146,7 +149,7 @@ func TestBanCmdDelimiterForm(t *testing.T) {
 		Command: "banned", Args: []string{"6281234567890|1d"},
 	}
 	out := h.reply(env)
-	if !strings.Contains(out, "dibanned") {
+	if !strings.Contains(out, "6281234567890 diblokir selama 1 hari.") {
 		t.Fatalf("pipe-form banned reply = %q", out)
 	}
 	p, err := h.db.GetProfile(ctx, "6281234567890@s.whatsapp.net")
@@ -155,6 +158,9 @@ func TestBanCmdDelimiterForm(t *testing.T) {
 	}
 	if !p.Banned {
 		t.Fatalf("pipe form did not ban: %+v", p)
+	}
+	if until, ok := profileBanDeadline(p.ExtraJSON); !ok || !strings.Contains(out, "*Hingga*: "+formatPersonalTime(until)) {
+		t.Fatalf("pipe-form reply does not match persisted deadline: %q", out)
 	}
 }
 
@@ -165,7 +171,7 @@ func TestBanCmdOverflowRejected(t *testing.T) {
 	env := ownerEnv("banned", "@6281234567890", "9999999999999999d")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "tag/reply/isi nomor") {
+	if !strings.Contains(out, "atau isi nomornya dulu ya") {
 		t.Fatalf("overflow banned reply = %q", out)
 	}
 	if _, err := h.db.GetProfile(context.Background(), ownerTargetJID); err != store.ErrNotFound {

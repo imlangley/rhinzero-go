@@ -253,10 +253,10 @@ func TestSearchCarouselGlobalNumberingAndProviderBody(t *testing.T) {
 		t.Fatalf("cards = %d, want %d", cardsSent, len(results))
 	}
 	cards := carouselCards(t, sent[0])
-	if got := cards[0].GetBody().GetText(); got != "Hasil #6\nby artist" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil 6\nby artist" {
 		t.Fatalf("card 0 body = %q", got)
 	}
-	if got := cards[1].GetBody().GetText(); got != "Hasil #7" {
+	if got := cards[1].GetBody().GetText(); got != "Hasil 7" {
 		t.Fatalf("card 1 body = %q", got)
 	}
 }
@@ -317,7 +317,7 @@ func TestGalleryCarouselAllImages(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the carousel", len(sent))
 	}
-	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "*DOWNLOAD*") || !strings.Contains(body, "*Judul*: a.png") {
+	if body := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(body, "*Hasil Unduhan*") || !strings.Contains(body, "*Judul*: a.png") {
 		t.Fatalf("carousel body = %q, want the metadata caption inside it", body)
 	}
 	cards := carouselCards(t, sent[0])
@@ -391,21 +391,21 @@ func TestGalleryCarouselPlatformLabels(t *testing.T) {
 		platform download.Platform
 		footer   string
 	}{
-		{download.PlatformYouTube, "YOUTUBE"},
-		{download.PlatformTikTok, "TIKTOK"},
-		{download.PlatformFacebook, "FACEBOOK"},
-		{download.PlatformSoundCloud, "SOUNDCLOUD"},
-		{download.PlatformBandcamp, "BANDCAMP"},
-		{download.PlatformMixcloud, "MIXCLOUD"},
-		{download.PlatformInstagram, "INSTAGRAM"},
+		{download.PlatformYouTube, "YouTube"},
+		{download.PlatformTikTok, "TikTok"},
+		{download.PlatformFacebook, "Facebook"},
+		{download.PlatformSoundCloud, "SoundCloud"},
+		{download.PlatformBandcamp, "Bandcamp"},
+		{download.PlatformMixcloud, "Mixcloud"},
+		{download.PlatformInstagram, "Instagram"},
 		{download.PlatformX, "X"},
-		{download.PlatformReddit, "REDDIT"},
-		{download.PlatformPinterest, "PINTEREST"},
-		{download.PlatformSpotify, "SPOTIFY"},
-		{download.PlatformMediaFire, "MEDIAFIRE"},
-		{download.PlatformGitHub, "GITHUB"},
-		{download.PlatformRednote, "REDNOTE"},
-		{download.PlatformUnknown, "UNDUHAN"},
+		{download.PlatformReddit, "Reddit"},
+		{download.PlatformPinterest, "Pinterest"},
+		{download.PlatformSpotify, "Spotify"},
+		{download.PlatformMediaFire, "MediaFire"},
+		{download.PlatformGitHub, "GitHub"},
+		{download.PlatformRednote, "RedNote"},
+		{download.PlatformUnknown, "Hasil Unduhan"},
 	} {
 		t.Run(string(tc.platform), func(t *testing.T) {
 			media := &carouselMedia{fakeMedia: &fakeMedia{}}
@@ -726,10 +726,10 @@ func TestSearchCarouselSkipsFailedCandidate(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("cards = %d, want 2 (one candidate skipped)", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); got != "Hasil #1" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil 1" {
 		t.Fatalf("card 0 body = %q", got)
 	}
-	if got := cards[1].GetBody().GetText(); got != "Hasil #3" {
+	if got := cards[1].GetBody().GetText(); got != "Hasil 3" {
 		t.Fatalf("card 1 body = %q, want the original index", got)
 	}
 	if got := sent[0].GetInteractiveMessage().GetBody().GetText(); !strings.Contains(got, "(1-3)") {
@@ -888,7 +888,7 @@ func TestSearchCarouselPrefetchKeepsIndexOrder(t *testing.T) {
 	if len(cards) != 3 {
 		t.Fatalf("cards = %d, want 3 (two candidates skipped)", len(cards))
 	}
-	for i, want := range []string{"Hasil #1", "Hasil #3", "Hasil #5"} {
+	for i, want := range []string{"Hasil 1", "Hasil 3", "Hasil 5"} {
 		if got := cards[i].GetBody().GetText(); got != want {
 			t.Fatalf("card %d body = %q, want %q", i, got, want)
 		}
@@ -942,7 +942,7 @@ func TestSearchCarouselPinPagination(t *testing.T) {
 		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
 	}
 	cards := carouselCards(t, sent[0])
-	if got := cards[0].GetBody().GetText(); got != "Hasil #3" {
+	if got := cards[0].GetBody().GetText(); got != "Hasil 3" {
 		t.Fatalf("card 0 body = %q, want the page offset", got)
 	}
 	if got := carouselNextIDOf(t, cards); got != ".pin kucing --geser 2 --page 3" {

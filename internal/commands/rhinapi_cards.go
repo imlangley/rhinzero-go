@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"strings"
@@ -20,12 +19,13 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
 	rhinapiCardMaxCards = 10
 	rhinapiCardMaxBody  = resultCardMaxRunes
-	rhinapiCardMaxLines = resultCardMaxLines
+	rhinapiCardMaxLines = 10
 	rhinapiCardMaxTitle = 60
 	rhinapiCardMaxIntro = 900
 )
@@ -38,10 +38,12 @@ type rhinapiCard struct {
 	Body      string
 	CTAURL    string
 	CTALabel  string
+	MoreCTAs  []interactive.CTA
 	MediaURLs []string
 	Buttons   []interactive.QuickReply
 
 	image             *waE2E.ImageMessage
+	mediaLabel        string
 	mediaOnly         bool
 	generatedHeader   bool
 	suppressBodyTitle bool
@@ -55,13 +57,15 @@ type rhinapiCard struct {
 // handled=false means nothing was sent and the fallback is safe; handled=true
 // with err means the send was attempted and must not replay.
 func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, heading, intro, footer string, cards []rhinapiCard) (bool, error) {
-	if cc == nil || deps == nil || deps.InteractiveSender == nil || len(cards) == 0 || len(cards) > rhinapiCardMaxCards {
+	if cc == nil || deps == nil || len(cards) == 0 {
 		return false, nil
 	}
-	// WhatsApp carousel needs 2..10 cards. A one-card carousel is unsupported
-	// on the device client; callers keep the complete text fallback.
-	if len(cards) < 2 {
+	if len(cards) > rhinapiCardMaxCards || (len(cards) > 1 && deps.InteractiveSender == nil) {
 		return false, nil
+	}
+	// A one-card result is delivered as one native media message below.
+	if len(cards) == 1 {
+		return rhinapiSendSingleCard(ctx, cc, deps, heading, cards[0])
 	}
 	if strings.TrimSpace(heading) == "" {
 		heading = "Hasil"
@@ -96,9 +100,8 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 		return false, err
 	}
 
-	// Real media is best-effort; cards that still have no media get a generated
-	// thin banner because the device client rejects text-only carousel cards.
-	// Media-only cards are dropped when their real media cannot be prepared.
+	// Real media is best-effort. Media-only cards require a prepared real image;
+	// other cards receive a generated title panel when no image is available.
 	var prep menuHeaderPreparer
 	if deps.Media != nil {
 		prep, _ = deps.Media.(menuHeaderPreparer)
@@ -107,6 +110,9 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 		mediaCtx := ai.WithArtifactBatch(ctx)
 		for i := range prepared {
 			if len(prepared[i].MediaURLs) == 0 {
+				if prepared[i].mediaOnly {
+					return false, nil
+				}
 				continue
 			}
 			if err := ctx.Err(); err != nil {
@@ -143,7 +149,12 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 				return false, err
 			}
 			brand := deps.botDisplayName()
-			header, err := rhinapiCardHeaderJPEG(heading, prepared[i].Title, brand)
+			panelTitle := prepared[i].Title
+			if prepared[i].suppressBodyTitle {
+				// The body opens with this card's own title already.
+				panelTitle = heading
+			}
+			header, titleDrawn, err := rhinapiCardPanelJPEG(heading, panelTitle, []string{brand}, prepared[i].Body)
 			if err != nil {
 				return false, nil
 			}
@@ -152,18 +163,17 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 				return false, nil
 			}
 			prepared[i].image = leaf.GetImageMessage()
-			prepared[i].generatedHeader = true
+			prepared[i].generatedHeader = titleDrawn
 		}
 	}
 
 	built := make([]interactive.CarouselCard, 0, len(prepared))
+	if len(prepared) > rhinapiCardMaxCards {
+		return false, nil
+	}
 	for _, card := range prepared {
-		if card.mediaOnly && card.image == nil {
-			continue
-		}
 		if card.image == nil {
-			// No prepared media header means the client would show this carousel
-			// card as unsupported; use the caller's complete text fallback instead.
+			// No prepared image means no carousel send; fallback remains safe.
 			return false, nil
 		}
 		title := clampRunes(card.Title, rhinapiCardMaxTitle)
@@ -173,12 +183,14 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 			ImageLeaf: card.image,
 			Buttons:   append([]interactive.QuickReply(nil), card.Buttons...),
 			CTAURL:    card.CTAURL,
+			MoreCTAs:  card.MoreCTAs,
 			CTALabel:  card.CTALabel,
 		}
 		switch {
 		case card.suppressBodyTitle:
 			out.Body = card.Body
 		case card.generatedHeader:
+			// The panel already shows the title; never repeat it below.
 			out.Body = card.Body
 			if out.Body == "" {
 				out.Body = "*" + title + "*"
@@ -215,6 +227,75 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 	return true, nil
 }
 
+func rhinapiSendSingleCard(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, heading string, card rhinapiCard) (bool, error) {
+	if cc == nil || deps == nil || deps.InteractiveSender == nil || len(card.MediaURLs) == 0 {
+		return false, nil
+	}
+	var ctas []interactive.CTA
+	if card.CTAURL != "" {
+		safe, err := rhinapiResearchPublicURL(card.CTAURL)
+		if err != nil || safe == "" || strings.TrimSpace(card.CTALabel) == "" {
+			return false, nil
+		}
+		ctas = append(ctas, interactive.CTA{Text: card.CTALabel, URL: safe})
+	}
+	prep, ok := deps.Media.(menuHeaderPreparer)
+	if !ok {
+		return false, nil
+	}
+	var image *waE2E.ImageMessage
+	for _, raw := range card.MediaURLs {
+		safe, err := rhinapiResearchPublicURL(raw)
+		if err != nil || safe == "" {
+			continue
+		}
+		body, err := httpGetBoundedVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, safe, maxSendImageBytes, nil)
+		if err != nil || validateImageBytes(body) != nil {
+			continue
+		}
+		if card.profileFit {
+			body, err = rhinapiProfileFitJPEG(body)
+			if err != nil {
+				continue
+			}
+		}
+		leaf, err := prep.PrepareMediaLeaf(ai.WithArtifactBatch(ctx), "image", body)
+		if err == nil && leaf != nil && leaf.GetImageMessage() != nil {
+			image = leaf.GetImageMessage()
+			break
+		}
+	}
+	if image == nil {
+		return false, nil
+	}
+	msg, err := interactive.BuildNativeFlowActions(clampRunes(heading, rhinapiCardMaxTitle), card.Body, "", card.Buttons, ctas)
+	if err != nil {
+		return false, nil
+	}
+	inner := msg.GetInteractiveMessage()
+	if inner == nil {
+		return false, nil
+	}
+	header := card.Title
+	if card.suppressBodyTitle {
+		header = heading
+	}
+	inner.Header = &waE2E.InteractiveMessage_Header{
+		Title:              proto.String(clampRunes(header, rhinapiCardMaxTitle)),
+		HasMediaAttachment: proto.Bool(true),
+		Media:              &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: image},
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	cc.MarkNoRetry()
+	if err := deps.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		return true, fmt.Errorf("kartu hasil: %w", err)
+	}
+	cc.MarkEffect()
+	return true, nil
+}
+
 const rhinapiProfileFitWidth = 1000
 const rhinapiProfileFitHeight = 750
 
@@ -223,9 +304,20 @@ func rhinapiProfileFitJPEG(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode profile image: %w", err)
 	}
-	fit := imaging.Fit(img, rhinapiProfileFitWidth, rhinapiProfileFitHeight, imaging.Lanczos)
+	fill := imaging.Fill(img, rhinapiProfileFitWidth, rhinapiProfileFitHeight, imaging.Center, imaging.Lanczos)
+	background := imaging.Blur(fill, 24)
+	background = imaging.AdjustBrightness(background, -30)
+	fitWidth, fitHeight := img.Bounds().Dx(), img.Bounds().Dy()
+	if fitWidth > fitHeight {
+		fitHeight = max(1, fitHeight*rhinapiProfileFitWidth/fitWidth)
+		fitWidth = rhinapiProfileFitWidth
+	} else {
+		fitWidth = max(1, fitWidth*rhinapiProfileFitHeight/fitHeight)
+		fitHeight = rhinapiProfileFitHeight
+	}
+	fit := imaging.Resize(img, fitWidth, fitHeight, imaging.Lanczos)
 	canvas := image.NewRGBA(image.Rect(0, 0, rhinapiProfileFitWidth, rhinapiProfileFitHeight))
-	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{C: color.NRGBA{R: 18, G: 24, B: 38, A: 255}}, image.Point{}, draw.Src)
+	draw.Draw(canvas, canvas.Bounds(), background, image.Point{}, draw.Src)
 	offset := image.Pt((rhinapiProfileFitWidth-fit.Bounds().Dx())/2, (rhinapiProfileFitHeight-fit.Bounds().Dy())/2)
 	draw.Draw(canvas, image.Rectangle{Min: offset, Max: offset.Add(fit.Bounds().Size())}, fit, fit.Bounds().Min, draw.Src)
 	var out bytes.Buffer

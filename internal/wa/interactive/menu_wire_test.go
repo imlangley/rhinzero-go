@@ -3,6 +3,7 @@ package interactive
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"testing"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -10,7 +11,23 @@ import (
 )
 
 func wireSections() []ListSection {
-	return []ListSection{{Title: "S", Rows: []ListRow{{Title: ".menu", RowID: ".menu"}}}}
+	return []ListSection{{Title: "S", Rows: []ListRow{{Title: ".menu", Description: "Buka menu", RowID: ".menu"}}}}
+}
+
+func imListRowDescription(t *testing.T, msg *waE2E.Message) string {
+	t.Helper()
+	var params struct {
+		Sections []struct {
+			Rows []struct {
+				Description string `json:"description"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	button := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetNativeFlowMessage().GetButtons()[0]
+	if err := json.Unmarshal([]byte(button.GetButtonParamsJSON()), &params); err != nil {
+		t.Fatal(err)
+	}
+	return params.Sections[0].Rows[0].Description
 }
 
 // wireProductHeader carries synthetic prepared-upload fields (URL/directPath/
@@ -64,6 +81,9 @@ func TestListHeaderProductOneof(t *testing.T) {
 		t.Fatalf("BuildListMessageWithHeader: %v", err)
 	}
 	im := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage()
+	if got := imListRowDescription(t, msg); got != "Buka menu" {
+		t.Fatalf("row description = %q, want Buka menu", got)
+	}
 	if !im.GetHeader().GetHasMediaAttachment() {
 		t.Fatal("product header must set hasMediaAttachment")
 	}

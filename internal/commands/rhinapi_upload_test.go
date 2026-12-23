@@ -89,10 +89,11 @@ func TestRhinAPIUploadAliasesUseSharedTourlAndShowActualProvider(t *testing.T) {
 			if cc.MediaFailed() {
 				t.Fatal("successful upload marked media failed")
 			}
-			out := msgr.replies[len(msgr.replies)-1]
-			if out != tc.rawURL {
-				t.Fatalf("reply = %q, want URL only %q", out, tc.rawURL)
+			if len(msgr.sent) != 1 || len(msgr.replies) != 0 {
+				t.Fatal("want exactly one native action")
 			}
+			out := msgr.sent[0].GetInteractiveMessage().GetBody().GetText()
+			assertResultCTA(t, msgr.sent[0], "Buka Media", tc.rawURL)
 			for _, banned := range []string{"provider", "penyedia", "provider:"} {
 				if strings.Contains(strings.ToLower(out), strings.ToLower(banned)) {
 					t.Fatalf("reply %q leaked provider attribution %q", out, banned)
@@ -140,8 +141,8 @@ func TestRhinAPIUploadOversizeRejectedBeforePOST(t *testing.T) {
 	if !errors.As(err, &size) || size.Cap != uploadServiceMaxInput {
 		t.Fatalf("oversize err = %v, want SizeError cap %d", err, uploadServiceMaxInput)
 	}
-	if !strings.Contains(size.Hint(), "64 MiB") {
-		t.Fatalf("oversize hint = %q, want honest 64 MiB service cap", size.Hint())
+	if strings.Contains(size.Hint(), "MiB") || !strings.Contains(size.Hint(), "kompres") {
+		t.Fatalf("oversize hint = %q, want actionable guidance", size.Hint())
 	}
 	if calls != 0 {
 		t.Fatalf("oversize made %d HTTP calls, want 0", calls)
@@ -349,9 +350,10 @@ func TestRhinAPIUploadSetDataAudioProviderDurability(t *testing.T) {
 				if len(got) != 1 || got[0] != uploadURL {
 					t.Fatalf("stored = %v, want [%s]", got, uploadURL)
 				}
-				if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], uploadURL) {
-					t.Fatalf("replies = %v, want stored URL", h.msgr.replies)
+				if len(h.msgr.sent) != 1 {
+					t.Fatal("missing audio receipt")
 				}
+				assertResultCTA(t, h.msgr.sent[0], "Buka Audio", uploadURL)
 			} else {
 				if err == nil {
 					t.Fatal("non-durable provider result must be rejected")

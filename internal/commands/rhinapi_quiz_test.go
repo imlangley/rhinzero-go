@@ -22,8 +22,9 @@ import (
 var quizSecrets = []string{"kunci-rahasia-sintetis", "jawaban-sintetis", "tebakan-sintetis"}
 
 type quizFakeReply struct {
-	texts []string
-	err   error
+	texts  []string
+	native []*waE2E.Message
+	err    error
 }
 
 func (m *quizFakeReply) ReplyText(_ context.Context, _, _, _, text string) error {
@@ -37,7 +38,10 @@ func (m *quizFakeReply) React(context.Context, string, string, string) error { r
 func (m *quizFakeReply) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
-func (m *quizFakeReply) Send(context.Context, string, *waE2E.Message) error { return nil }
+func (m *quizFakeReply) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	m.native = append(m.native, msg)
+	return m.err
+}
 
 func quizSetup(t *testing.T, fetch rhinapiQuizFetchFunc, media MediaMessenger) (*rhinapiQuiz, *dispatch.Router, *quizFakeReply, *Deps) {
 	t.Helper()
@@ -408,7 +412,7 @@ func TestRhinAPIQuizListViaPickerNoFetch(t *testing.T) {
 			t.Fatalf("list %q replies=%d", raw, len(reply.texts))
 		}
 		// Full fallback mirror: first and last types present in one complete list.
-		if !strings.Contains(reply.texts[0], "family100") || !strings.Contains(reply.texts[0], "tebakemoji") {
+		if !strings.Contains(reply.texts[0], "Family 100") || !strings.Contains(reply.texts[0], "Tebak Emoji") {
 			t.Fatalf("list %q incomplete = %q", raw, reply.texts[0])
 		}
 		if strings.Contains(reply.texts[0], "Berikutnya") || strings.Contains(reply.texts[0], "Sebelumnya") {
@@ -469,7 +473,7 @@ func TestRhinAPIQuizImageAndAudioPrompts(t *testing.T) {
 		t.Fatalf("image captions=%q", media.images)
 	}
 	quizRequireLeakFree(t, nil, media.images, "image prompt")
-	// Cancel, then audio round: text prompt with the playable link, no media send.
+	// Cancel, then audio round: one prompt with a validated audio button.
 	if err := quizCall(t, router, quizCC("c@g.us", "u@s.whatsapp.net", "batalkuis", "", nil, reply)); err != nil {
 		t.Fatal(err)
 	}
@@ -477,10 +481,11 @@ func TestRhinAPIQuizImageAndAudioPrompts(t *testing.T) {
 	if err := quizCall(t, router, quizCC("c@g.us", "u@s.whatsapp.net", "kuis", "tebaklagu", []string{"tebaklagu"}, reply)); err != nil {
 		t.Fatal(err)
 	}
-	if len(reply.texts) != 1 || !strings.Contains(reply.texts[0], "https://example.invalid/song.mp3") {
+	if len(reply.texts) != 0 || len(reply.native) != 1 || len(media.images) != 1 {
 		t.Fatalf("audio prompt=%q", reply.texts)
 	}
-	quizRequireLeakFree(t, nil, reply.texts, "audio prompt")
+	assertResultCTA(t, reply.native[0], "Dengarkan Audio", "https://example.invalid/song.mp3")
+	quizRequireLeakFree(t, nil, []string{nativeBody(t, reply.native[0])}, "audio prompt")
 }
 
 // TestRhinAPIQuizTypesCanonical guards the canonical type list. Tariff

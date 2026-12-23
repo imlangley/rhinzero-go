@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,6 +54,7 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		}
 		arg := ""
 		submenu := false
+		var tokens []string
 		if len(cc.Envelope.Args) > 0 {
 			// v1 matches the category on the first token; --content may ride the
 			// same token ("umum --content") or follow it. Legacy --page tokens
@@ -66,18 +68,18 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 				if strings.HasPrefix(f, "--page=") {
 					continue
 				}
-				if arg == "" {
-					arg = strings.ToLower(f)
-				}
+				tokens = append(tokens, strings.ToLower(f))
 			}
+			if len(tokens) > 0 {
+				arg = tokens[0]
+			}
+		}
+		if arg == "help" && len(tokens) > 1 {
+			return dp.sendMenuCommandHelp(ctx, cc, prefix, tokens[1])
 		}
 		categories := visibleMenuCategories(dp.Router, cc.IsOwner, cc.Envelope.IsGroup)
 
 		switch {
-		case arg == "all":
-			// Same stored-media + full-text path as .allmenu (operator: media in
-			// both), plus the route pointer notice.
-			return dp.menuAllBody(ctx, cc, prefix, true)
 		case arg != "" && menuTypes[arg]:
 			// Menu type is a GLOBAL owner decision (.set menu). A non-owner
 			// typing `.menu <type>` gets the active type, never a per-user
@@ -91,19 +93,23 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 		}
 
 		filtered := make([]dispatch.CatalogEntry, 0, 1)
-		category := canonicalMenuCategory(arg)
+		category := matchMenuCategory(tokens, categories)
 		for _, cat := range categories {
 			if canonicalMenuCategory(cat.Category) == category {
 				filtered = append(filtered, cat)
 			}
 		}
 		if len(filtered) == 0 {
+			if !cc.Envelope.IsGroup && matchMenuCategory(tokens, visibleMenuCategories(dp.Router, cc.IsOwner, true)) == menuGroupCategory {
+				return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+					"menu grup cuma bisa dibuka di dalam grup ya. daftar lengkapnya ada di "+uiCommand(prefix+"allmenu")+".")
+			}
 			rows := make([]string, 0, len(categories))
 			for _, cat := range categories {
 				rows = append(rows, uiItem(menuCategoryLabel(cat.Category)))
 			}
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				fmt.Sprintf("gua ga nemu kategori %q nih.\n\n%s", arg, uiCard("KATEGORI", rows...)))
+				fmt.Sprintf("gua ga nemu kategori %q nih. pilih salah satu di bawah, atau ketik %s buat semua perintah.\n\n%s", strings.Join(tokens, " "), uiCommand(prefix+"allmenu"), uiCard("Kategori Menu", rows...)))
 		}
 		// --content ports v1's submenu: the command list quotes the per-category
 		// order card (others.js:341-370).
@@ -130,21 +136,15 @@ func (dp *Deps) menu() dispatch.HandlerFunc {
 			}
 			return nil
 		}
-		return dp.replyMenuText(ctx, cc, renderMenuList(prefix, category, filtered)+menuFallbackNotice(prefix))
+		return dp.sendMenuCategoryHelp(ctx, cc, prefix, category, filtered)
 	}
 }
 
-// menuAllBody is the shared full-menu body of `.menu all`, `.allmenu` and
-// `.menuall`. The stored media carries the COMPLETE menu as its caption in the
-// one native image/video leaf (the pinned whatsmeow paired-device path adds no
-// caption bound — internal/wa/send.go writes Caption verbatim), so media and
-// full text never split into two bubbles. Without stored media the text follows
-// the app-level chunk cap below.
-func (dp *Deps) menuAllBody(ctx context.Context, cc *dispatch.CommandContext, prefix string, withNotice bool) error {
-	text := renderMenuList(prefix, "all", visibleMenuCategories(dp.Router, cc.IsOwner, cc.Envelope.IsGroup))
-	if withNotice {
-		text += menuFallbackNotice(prefix)
-	}
+// menuAllBody sends the complete text menu. It lists the group category in
+// private chats too: this is the only complete list for users whose client
+// shows no buttons, and listing a command never relaxes its own guards.
+func (dp *Deps) menuAllBody(ctx context.Context, cc *dispatch.CommandContext, prefix string) error {
+	text := renderFullMenu(prefix, cc.Envelope.IsGroup, visibleMenuCategories(dp.Router, cc.IsOwner, true))
 	if dp.Media != nil {
 		if kind, data, ok := dp.menuMedia(); ok {
 			if err := dp.sendMenuMedia(ctx, cc, kind, data, text); err != nil {
@@ -166,7 +166,7 @@ func (dp *Deps) menuAll() dispatch.HandlerFunc {
 		if dp.Router == nil {
 			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, "menu-nya belum siap nih, coba lagi bentar ya.")
 		}
-		return dp.menuAllBody(ctx, cc, menuPrefix(cc.Envelope.Prefix), false)
+		return dp.menuAllBody(ctx, cc, menuPrefix(cc.Envelope.Prefix))
 	}
 }
 
@@ -258,6 +258,13 @@ func chunkMenuText(text string) []string {
 	var cur []string
 	curRunes := 0
 	flush := func() {
+		// A category separator at a chunk edge would render as an empty line.
+		for len(cur) > 0 && cur[0] == "" {
+			cur = cur[1:]
+		}
+		for len(cur) > 0 && cur[len(cur)-1] == "" {
+			cur = cur[:len(cur)-1]
+		}
 		if len(cur) == 0 {
 			return
 		}
@@ -353,7 +360,7 @@ func unsupportedMenuVariant(variant string) string {
 // construction fails before any send, or the server definitively rejects the
 // stanza. An ambiguous send error is returned without replaying the menu.
 func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext, prefix, botName, role, variant string, categories []dispatch.CatalogEntry) error {
-	summary := uiJoin(dp.menuHeaderCard(botName, cc.Envelope.PushName, role, prefix, categories),
+	summary := uiJoin(dp.menuHeaderCard(cc.Envelope.PushName, prefix, categories),
 		renderMenuSummary(botName, cc.Envelope.PushName, role, prefix, categories))
 
 	if variant == "location" || variant == "interactive-product" || variant == "interactive-order" {
@@ -364,7 +371,7 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 		if sent {
 			return nil
 		}
-		return dp.replyMenuText(ctx, cc, summary)
+		return dp.sendMenuCaptionOrText(ctx, cc, summary)
 	}
 	if !menuMediaTypes[variant] {
 		// document does not consume stored menu media.
@@ -411,13 +418,13 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 	}
 
 	if variant == "catalog" {
-		// v1 keeps the product-quoted summary as its own bubble; the picker
-		// follows only when interactive delivery is available.
-		if err := dp.replyMenuCatalogText(ctx, cc, summary); err != nil {
+		// Keep the documented product-quoted menu summary as the list body so
+		// the category choice remains one complete deliverable.
+		sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, summary, interactive.ListHeaderMedia{}, categories)
+		if err != nil || sent {
 			return err
 		}
-		_, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, "", interactive.ListHeaderMedia{}, categories)
-		return err
+		return dp.replyMenuCatalogText(ctx, cc, summary)
 	}
 
 	// default / linkpreview: one picker bubble with the v1 product/video header
@@ -425,8 +432,8 @@ func (dp *Deps) sendMenuVariant(ctx context.Context, cc *dispatch.CommandContext
 	header := dp.menuHeaderMedia(ctx, variant, botName)
 	body := summary
 	if variant == "linkpreview" {
-		if url := dp.menuWebURL(); url != "" {
-			body = "Web: " + url + "\n" + body
+		if dp.menuWebURL() != "" {
+			body = "Buka tautan kanal lewat tombol di menu.\n" + body
 		}
 	}
 	sent, err := dp.sendMenuList(ctx, cc, prefix, botName, variant, body, header, categories)
@@ -596,28 +603,130 @@ func quoteParticipant(env ingest.Envelope) string {
 	return env.SenderJID
 }
 
-// menuPickerRow builds one category row: native list rows carry title+id only
-// (a description field would collapse the row into a divergent two-line entry).
+// menuPickerRow keeps a stable command ID and concise, distinct category copy.
 func menuPickerRow(prefix string, cat dispatch.CatalogEntry) interactive.ListRow {
+	label := menuCategoryLabel(cat.Category)
+	title, fullLabel := listRowTitleDescription(label)
+	description := "Buka daftar perintah kategori ini."
+	if fullLabel != "" {
+		description = fullLabel + " · " + description
+	}
 	return interactive.ListRow{
-		Title: menuCategoryLabel(cat.Category),
-		RowID: prefix + "menu " + cat.Category,
+		Title:       title,
+		Description: description,
+		RowID:       prefix + "menu " + cat.Category,
 	}
 }
 
-// menuPickerSections renders the FULL category picker as one single-row section
-// per category. The highlight badge is that row's own visible command count
-// ("8 Fitur"), never a section/list total, and there are no navigation rows.
+// menuCategoryHeading starts the typed category block of the menu summary.
+const menuCategoryHeading = "*Kategori Menu*"
+
+func menuPickerBody(body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "Pilih kategori untuk melihat perintah yang tersedia."
+	}
+	if i := strings.Index(body, menuCategoryHeading); i >= 0 {
+		body = strings.TrimSpace(body[:i])
+	}
+	if body == "" {
+		return "Pilih kategori untuk melihat perintah yang tersedia."
+	}
+	return body
+}
+
+func menuCategoryDescription(category string) string {
+	descriptions := map[string]string{
+		"umum": "Perintah umum dan informasi bot", "owner": "Pengelolaan bot dan akses owner",
+		"ai": "Percakapan AI dan alat gambar", "maker": "Buat stiker, gambar, dan efek",
+		"download": "Unduh media dari tautan", "utility": "Alat bantu dan pemeriksaan",
+		"group": "Moderasi dan pengelolaan grup", "media": "Olah audio, gambar, dan video",
+		"game": "Permainan dan data game", "lainnya": "Perintah lainnya",
+		"profil": "Lihat profil publik", "converter": "Ubah format dan jenis media",
+		"hiburan": "Hiburan dan konten acak", "info": "Informasi dan layanan data",
+		"personal": "Pengingat dan daftar pribadi", "religi": "Jadwal dan teks religi",
+		"rhinapi": "Katalog dan pencarian data", "search": "Cari gambar, video, dan lainnya",
+	}
+	if description := descriptions[canonicalMenuCategory(category)]; description != "" {
+		return description
+	}
+	return "Perintah kategori " + menuCategoryLabel(category)
+}
+
+// menuPickerSections is one complete category list with unique category titles,
+// purpose-descriptive section headings, and row-owned visible feature counts.
 func menuPickerSections(prefix string, categories []dispatch.CatalogEntry) []interactive.ListSection {
 	sections := make([]interactive.ListSection, 0, len(categories))
 	for _, cat := range categories {
+		row := menuPickerRow(prefix, cat)
 		sections = append(sections, interactive.ListSection{
-			Title:          menuCategoryLabel(cat.Category),
-			HighlightLabel: fmt.Sprintf("%d Fitur", len(cat.Commands)),
-			Rows:           []interactive.ListRow{menuPickerRow(prefix, cat)},
+			Title:          menuCategoryDescription(cat.Category),
+			HighlightLabel: fmt.Sprintf("✦ %d Fitur", len(cat.Commands)),
+			Rows:           []interactive.ListRow{row},
 		})
 	}
 	return sections
+}
+
+func (dp *Deps) sendMenuCategoryHelp(ctx context.Context, cc *dispatch.CommandContext, prefix, category string, entries []dispatch.CatalogEntry) error {
+	rows := make([]interactive.ListRow, 0)
+	for _, entry := range entries {
+		for _, command := range entry.Commands {
+			title := prefix + command.Name
+			rows = append(rows, interactive.ListRow{Title: title, Description: command.Description, RowID: prefix + "menu help " + command.Name})
+		}
+	}
+	textBody := renderMenuList(prefix, category, entries)
+	if dp.InteractiveSender == nil || len(rows) == 0 {
+		return dp.replyMenuText(ctx, cc, textBody)
+	}
+	body := uiCard(menuCategoryLabel(category), "Pilih perintah untuk melihat cara pakai.")
+	msg, err := interactive.BuildListMessage(menuCategoryLabel(category), body, "Lihat Bantuan", dp.botDisplayName(), listSingleRowSections("Bantuan", rows), "Bantuan perintah")
+	if err != nil {
+		return dp.replyMenuText(ctx, cc, textBody)
+	}
+	cc.MarkNoRetry()
+	if err := dp.InteractiveSender.SendInteractive(ctx, cc.Envelope.ChatJID, msg); err != nil {
+		if errors.Is(err, whatsmeow.ErrServerReturnedError) {
+			return dp.replyMenuText(ctx, cc, textBody)
+		}
+		return fmt.Errorf("menu category help: %w", err)
+	}
+	cc.MarkEffect()
+	return nil
+}
+
+// sendMenuCommandHelp answers a help row without running the command. It is
+// safe on tap: only the registered route metadata is rendered. Hidden routes
+// and owner routes requested by someone else answer like an unknown command, so
+// help never confirms what the menu leaves out.
+func (dp *Deps) sendMenuCommandHelp(ctx context.Context, cc *dispatch.CommandContext, prefix, name string) error {
+	name = strings.ToLower(strings.TrimSpace(name))
+	route, ok := dp.Router.Lookup(name)
+	if !ok || route.Spec.Hidden || (route.Spec.OwnerOnly && !cc.IsOwner) {
+		return &dispatch.UsageError{Message: "perintah itu belum terdaftar di menu."}
+	}
+	spec := route.Spec
+	lines := []string{uiFact("Perintah", uiCommand(prefix+spec.Name))}
+	if desc := strings.TrimSpace(spec.Description); desc != "" {
+		lines = append(lines, uiFact("Fungsi", desc))
+	}
+	if len(spec.Aliases) > 0 {
+		aliases := make([]string, 0, len(spec.Aliases))
+		for _, alias := range spec.Aliases {
+			aliases = append(aliases, uiCommand(prefix+alias))
+		}
+		lines = append(lines, uiFact("Alias", strings.Join(aliases, ", ")))
+	}
+	usages := []string{uiItem(uiCommand(prefix + spec.Name))}
+	if len(spec.Usage) > 0 {
+		usages = usages[:0]
+		for _, usage := range spec.Usage {
+			usages = append(usages, uiItem(uiCommand(strings.ReplaceAll(usage, "{c}", prefix))))
+		}
+	}
+	text := uiJoin(uiCard("Bantuan Perintah", lines...), uiCard("Cara Pakai", usages...))
+	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 }
 
 // menuInteractiveLeaf returns the interactive node whether the builder wrapped
@@ -640,17 +749,18 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 		return false, nil
 	}
 	sections := menuPickerSections(prefix, categories)
+	body = menuPickerBody(body)
 	var quickReplies []interactive.QuickReply
 	if _, ok := dp.Router.Lookup("owner"); ok {
 		quickReplies = append(quickReplies, interactive.QuickReply{Title: "Kontak owner", ID: prefix + "owner"})
 	}
-	quickReplies = append(quickReplies, interactive.QuickReply{Title: "Semua perintah", ID: prefix + "allmenu"})
+	quickReplies = append(quickReplies, interactive.QuickReply{Title: "Semua Menu", ID: prefix + "allmenu"})
 	var ctas []interactive.CTA
 	if url := dp.menuWebURL(); url != "" {
 		ctas = append(ctas, interactive.CTA{Text: "Kanal WhatsApp", URL: url})
 	}
 	if body == "" {
-		body = "Pilih kategori di bawah."
+		body = "Pilih kategori untuk melihat perintah yang tersedia."
 	}
 	title := botName
 	if variant == "catalog" {
@@ -658,7 +768,7 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 		// interactive after it (others.js:669-680).
 		title = ""
 	}
-	msg, err := interactive.BuildListMessageWithHeader(title, body, "Menu", botName, header, sections, quickReplies, ctas, "Pilih kategori")
+	msg, err := interactive.BuildListMessageWithHeader(title, menuPickerBody(body), "Semua Menu", botName, header, sections, quickReplies, ctas, "Semua Menu")
 	if err != nil {
 		slog.Warn("menu_build_failed", "variant", variant, "err", err.Error())
 		return false, nil
@@ -668,7 +778,7 @@ func (dp *Deps) sendMenuList(ctx context.Context, cc *dispatch.CommandContext, p
 	// variants quote the actual inbound command leaf, or ship without any quote
 	// when no leaf was resolved — provenance is never fabricated.
 	switch variant {
-	case "interactive-product":
+	case "catalog", "interactive-product":
 		thumbnail := dp.menuThumbnail(ctx)
 		ci, err := interactive.BuildProductMenuQuote(thumbnail)
 		if err != nil {
@@ -783,6 +893,74 @@ func canonicalMenuCategory(category string) string {
 	return cat
 }
 
+// menuGroupCategory is the catalog key hidden from the private-chat picker.
+const menuGroupCategory = "group"
+
+// matchMenuCategory resolves what the user typed after .menu to a catalog key.
+// The menu shows labels ("Grup", "Stiker & gambar"), so the key, the full label
+// and the label's first word all select the category. Empty means no match.
+func matchMenuCategory(tokens []string, categories []dispatch.CatalogEntry) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	typed := strings.Join(tokens, " ")
+	key := canonicalMenuCategory(tokens[0])
+	for _, cat := range categories {
+		if canonicalMenuCategory(cat.Category) == key {
+			return key
+		}
+	}
+	for _, cat := range categories {
+		label := strings.ToLower(menuCategoryLabel(cat.Category))
+		first, _, _ := strings.Cut(label, " ")
+		if typed == label || tokens[0] == first {
+			return canonicalMenuCategory(cat.Category)
+		}
+	}
+	return ""
+}
+
+// menuCompanions names the aliases that do something their main command name
+// does not say (.add under .kick, a voice under .voice). The full text menu
+// prints them beside the command; plain synonyms stay in `.menu help`.
+var menuCompanions = map[string][]string{
+	"addlinkgc":  {"dellinkgc"},
+	"burik":      {"blur"},
+	"closetime":  {"opentime"},
+	"group":      {"open", "close", "linkgc", "resetlink"},
+	"hextorgba":  {"rgbatohex"},
+	"kick":       {"add"},
+	"on":         {"off"},
+	"promote":    {"demote"},
+	"setthumb":   {"setvideo"},
+	"setwelcome": {"setleave"},
+	"tagall":     {"hidetag"},
+	"tomp3":      {"tovn"},
+	"tomp4":      {"togif"},
+	"webp2jpg":   {"webp2png"},
+}
+
+// menuVariantSynonyms lists the commands whose aliases are each their own
+// ready-made variant (voice, style, colour), minus these plain synonyms.
+var menuVariantSynonyms = map[string][]string{
+	"aiedit":   nil,
+	"aipreset": nil,
+	"voice":    {"tts", "vn"},
+}
+
+// menuCompanionsFor returns the extra command names one menu row must show.
+func menuCompanionsFor(cmd dispatch.CommandInfo) []string {
+	synonyms, isVariant := menuVariantSynonyms[cmd.Name]
+	companions := menuCompanions[cmd.Name]
+	out := make([]string, 0, len(cmd.Aliases))
+	for _, alias := range cmd.Aliases {
+		if (isVariant && !slices.Contains(synonyms, alias)) || slices.Contains(companions, alias) {
+			out = append(out, alias)
+		}
+	}
+	return out
+}
+
 // mergeMenuCategories merges the duplicated game/games catalog entries into one
 // Permainan presentation carrying BOTH categories' commands (v1 kept one
 // catalog; the router's two registration lanes must not become two rows).
@@ -836,39 +1014,43 @@ func menuCategoryLabel(category string) string {
 	return strings.ToUpper(category[:1]) + category[1:]
 }
 
-// renderMenuSummary is the text menu card: bot identity, one category line per
-// visible category with its command count, and the two action hints. It rides
-// the picker body when interactive delivery works, and is the text fallback
-// otherwise — never a second standalone bubble beside the picker.
-func renderMenuSummary(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
-	rows := []string{botName + " · " + role, "*KATEGORI*"}
-	for _, cat := range categories {
-		rows = append(rows, uiItem(fmt.Sprintf("%s · %d perintah", menuCategoryLabel(cat.Category), len(cat.Commands))))
+// renderMenuSummary is the compact interactive body plus a complete category
+// block appended after menuCategoryHeading for the text fallback. Native pickers strip
+// the block so the list never repeats its own rows in the body.
+func renderMenuSummary(botName, _ string, role, prefix string, categories []dispatch.CatalogEntry) string {
+	rows := []string{botName + " · " + role, "Pilih kategori untuk melihat perintah yang tersedia."}
+	card := uiCard("Menu", rows...) + menuFallbackNotice(prefix)
+	if len(categories) == 0 {
+		return card
 	}
-	rows = append(rows, "Pilih kategori di bawah.", uiFact("Semua perintah", uiCommand(prefix+"menu all")))
-	return uiCard("MENU", rows...) + menuFallbackNotice(prefix)
+	fallbackRows := make([]string, 0, len(categories)+1)
+	fallbackRows = append(fallbackRows, menuCategoryHeading)
+	for _, cat := range categories {
+		fallbackRows = append(fallbackRows, uiItem(fmt.Sprintf("%s · %d perintah", menuCategoryLabel(cat.Category), len(cat.Commands))))
+	}
+	return uiJoin(card, uiCard("", fallbackRows...))
 }
 
 // menuHeaderCard restores the v1 runtime-facts block (messageText.js
 // buildMenuHeader): bot uptime, access mode, prefix, command/category totals,
-// date and the requesting user. It is a separate card joined to the theme
-// summary, which keeps renderMenuSummary pinned to its fixed signature.
-func (dp *Deps) menuHeaderCard(botName, pushName, role, prefix string, categories []dispatch.CatalogEntry) string {
+// date and the requesting user. The joined summary already names the bot and the
+// role, so this card does not repeat them.
+func (dp *Deps) menuHeaderCard(pushName, prefix string, categories []dispatch.CatalogEntry) string {
 	cmdCount := 0
 	for _, cat := range categories {
 		cmdCount += len(cat.Commands)
 	}
 	rows := []string{
-		uiFact("Bot", botName),
-		uiFact("Uptime", menuUptime(dp.StartedAt)),
+		uiFact("Lama aktif", menuUptime(dp.StartedAt)),
 		uiFact("Mode", menuModeLabel(dp)),
 		uiFact("Prefix", prefix),
 		uiFact("Perintah", fmt.Sprintf("%d · %d kategori", cmdCount, len(categories))),
 		uiFact("Tanggal", menuDate()),
-		uiFact("Pengguna", pushName),
-		uiFact("Peran", role),
 	}
-	return uiCard("INFO", rows...)
+	if name := strings.TrimSpace(pushName); name != "" {
+		rows = append(rows, uiFact("Pengguna", name))
+	}
+	return uiCard("Info Bot", rows...)
 }
 
 // menuUptime renders since-start uptime; a zero start time renders "-".
@@ -892,60 +1074,80 @@ func menuDate() string {
 	return fmt.Sprintf("%s, %d %s %d", menuHari[now.Weekday()], now.Day(), menuBulan[now.Month()], now.Year())
 }
 
-// menuModeLabel maps the Go tri-state access mode back to the v1 mode label
-// (cfg.mode). The v1 default "public" corresponds to Go's "on"; the default
-// "off" state is what v1 called "self".
+// menuModeLabel names who can use the bot. An unloaded config or the default
+// "off" state (v1 "self") serves the owner only.
 func menuModeLabel(dp *Deps) string {
+	const ownerOnly = "Khusus pemilik bot"
 	if dp.Config == nil {
-		return "SELF"
+		return ownerOnly
 	}
 	snap := dp.Config.Snapshot()
 	if snap == nil {
-		return "SELF"
+		return ownerOnly
 	}
 	switch snap.Cfg.PublicAccessMode() {
 	case "on":
-		return "PUBLIC"
+		return "Semua chat"
 	case "onlypc":
-		return "PRIVATE"
+		return "Chat pribadi"
 	case "onlygc":
-		return "GROUP"
+		return "Semua grup"
 	case "onlyjoingc":
-		return "JOIN GROUP"
+		return "Grup terdaftar"
 	default:
-		return "SELF"
+		return ownerOnly
 	}
 }
 
-// renderMenuList is the text view: one section heading per visible category,
-// commands as monospace rows with their description after a middle dot.
-func renderMenuList(prefix, filter string, categories []dispatch.CatalogEntry) string {
-	heading := "MENU"
-	if filter != "" && filter != "all" {
-		heading = "MENU · " + strings.ToUpper(filter)
+// menuCommandRow is one text-menu row: the command and its full description.
+func menuCommandRow(prefix string, cmd dispatch.CommandInfo) string {
+	line := uiCommand(prefix + cmd.Name)
+	if cmd.Description != "" {
+		line += " · " + cmd.Description
 	}
-	// Exact row count: one heading per category, one row per command, plus the
-	// optional all-menu hint. Avoids repeated slice growth on the full menu.
-	rowCount := 1
+	return line
+}
+
+// renderMenuList is the text view of one category.
+func renderMenuList(prefix, category string, categories []dispatch.CatalogEntry) string {
+	var rows []string
 	for _, cat := range categories {
-		rowCount += 1 + len(cat.Commands)
-	}
-	if filter == "all" {
-		rowCount++
-	}
-	rows := make([]string, 0, rowCount)
-	for _, cat := range categories {
-		rows = append(rows, "*"+strings.ToUpper(menuCategoryLabel(cat.Category))+"*")
 		for _, cmd := range cat.Commands {
-			line := uiCommand(prefix + cmd.Name)
-			if cmd.Description != "" {
-				line += " · " + clampRunes(cmd.Description, 40)
+			rows = append(rows, uiItem(menuCommandRow(prefix, cmd)))
+		}
+	}
+	return uiCard("Menu "+menuCategoryLabel(category), rows...)
+}
+
+// renderFullMenu is the complete text menu behind .allmenu and .menuall: every
+// category and command with nothing shortened, readable without any button.
+func renderFullMenu(prefix string, inGroup bool, categories []dispatch.CatalogEntry) string {
+	total := 0
+	for _, cat := range categories {
+		total += len(cat.Commands)
+	}
+	rows := make([]string, 0, total+3*len(categories)+5)
+	rows = append(rows, uiItem(fmt.Sprintf("%d perintah · %d kategori", total, len(categories))))
+	for _, cat := range categories {
+		heading := menuCategoryLabel(cat.Category)
+		if !inGroup && canonicalMenuCategory(cat.Category) == menuGroupCategory {
+			heading += " (khusus di dalam grup)"
+		}
+		rows = append(rows, "", uiBold(heading))
+		for _, cmd := range cat.Commands {
+			line := menuCommandRow(prefix, cmd)
+			if companions := menuCompanionsFor(cmd); len(companions) > 0 {
+				names := make([]string, len(companions))
+				for i, name := range companions {
+					names[i] = uiCommand(prefix + name)
+				}
+				line += " · juga " + strings.Join(names, ", ")
 			}
 			rows = append(rows, uiItem(line))
 		}
 	}
-	if filter == "all" {
-		rows = append(rows, "ketik "+uiCommand(prefix+"menu <kategori>")+" buat nyaring daftar ya.")
-	}
-	return uiCard(heading, rows...)
+	rows = append(rows, "", uiBold("Cara Pakai"),
+		uiItem("Detail satu perintah: "+uiCommand(prefix+"menu help <perintah>")),
+		uiItem("Satu kategori saja: "+uiCommand(prefix+"menu <kategori>")))
+	return uiCard("Semua Menu", rows...)
 }

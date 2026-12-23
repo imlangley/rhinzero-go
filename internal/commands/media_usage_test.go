@@ -237,18 +237,18 @@ func TestMakerDownloaderNoWorkIsFullRefundOneReplyNoWork(t *testing.T) {
 		prep    func(h *usageHarness)
 		wantSub string
 	}{
-		{name: "s-missing-media", cmd: "s", media: ingest.MediaNone, wantSub: "reply/attach"},
-		{name: "burik-missing-media", cmd: "burik", media: ingest.MediaNone, wantSub: "reply/attach"},
-		{name: "triggered-missing-media", cmd: "triggered", media: ingest.MediaNone, wantSub: "reply/attach"},
+		{name: "s-missing-media", cmd: "s", media: ingest.MediaNone, wantSub: "balas gambar"},
+		{name: "burik-missing-media", cmd: "burik", media: ingest.MediaNone, wantSub: "balas gambar"},
+		{name: "triggered-missing-media", cmd: "triggered", media: ingest.MediaNone, wantSub: "balas gambar"},
 		{name: "smeme-missing-text", cmd: "smeme", media: ingest.MediaImage, wantSub: "teks meme"},
-		{name: "swm-missing-pack", cmd: "swm", media: ingest.MediaImage, wantSub: "watermark"},
+		{name: "swm-missing-pack", cmd: "swm", media: ingest.MediaImage, wantSub: "nama paket"},
 		{name: "qc-missing-text", cmd: "qc", media: ingest.MediaNone, wantSub: "qc"},
 		{name: "brat-missing-text", cmd: "brat", media: ingest.MediaNone, wantSub: "brat"},
 		{name: "burik-unsupported-document", cmd: "burik", media: ingest.MediaDocument, wantSub: "gambar"},
 		{name: "burik-nil-adapter", cmd: "burik", media: ingest.MediaImage,
-			prep: func(h *usageHarness) { h.deps.Media = nil }, wantSub: "reply/attach"},
-		{name: "ytdlp-no-url", cmd: "ytdlp", media: ingest.MediaNone, wantSub: "kasih link"},
-		{name: "ytmp3-no-url", cmd: "ytmp3", media: ingest.MediaNone, wantSub: "kasih link"},
+			prep: func(h *usageHarness) { h.deps.Media = nil }, wantSub: "balas gambar"},
+		{name: "ytdlp-no-url", cmd: "ytdlp", media: ingest.MediaNone, wantSub: "<tautan YouTube>"},
+		{name: "ytmp3-no-url", cmd: "ytmp3", media: ingest.MediaNone, wantSub: "<tautan YouTube>"},
 		{name: "playvn-no-url", cmd: "playvn", media: ingest.MediaNone, wantSub: "playvn"},
 		{
 			name: "qc-no-adapter", cmd: "qc", media: ingest.MediaNone, args: "halo dunia",
@@ -343,8 +343,10 @@ func TestBurikInputByteLimitRefundAndDedupe(t *testing.T) {
 	if downloads != 1 || h.media.total() != 0 || h.msgr.replies.Load() != 1 {
 		t.Fatalf("downloads=%d sends=%d replies=%d, want 1/0/1", downloads, h.media.total(), h.msgr.replies.Load())
 	}
-	if msg := h.msgr.texts[0]; !strings.Contains(strings.ToLower(msg), "input") {
-		t.Fatalf("hint = %q, want it to name INPUT", msg)
+	msg := h.msgr.texts[0]
+	assertMediaSizeRecovery(t, msg, uint64(ffmpeg.MaxConvertInputBytes+1), "file aslinya", "kecilkan resolusi gambar", "potong video/audio", "`.burik`", "`.blur`")
+	if strings.Contains(msg, "hasil") {
+		t.Fatalf("input rejection must not blame the output: %q", msg)
 	}
 	if got := h.d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
@@ -438,15 +440,15 @@ func TestSuccessfulMakerChargeAndShape(t *testing.T) {
 // `.yt` shape hint. A generic alias keeps the shape fallback.
 func TestDownloaderUsageHintNamesTypedCommand(t *testing.T) {
 	cases := []struct{ cmd, want string }{
-		{"yt", "`.yt <url>` - kasih link yang mau diunduh ya"},
-		{"tt", "`.tt <url>` - kasih link yang mau diunduh ya"},
-		{"tiktok", "`.tiktok <url>` - kasih link yang mau diunduh ya"},
-		{"tiktokdl", "`.tiktokdl <url>` - kasih link yang mau diunduh ya"},
-		{"ig", "`.ig <url>` - kasih link yang mau diunduh ya"},
-		{"instagram", "`.instagram <url>` - kasih link yang mau diunduh ya"},
-		{"igdl", "`.igdl <url>` - kasih link yang mau diunduh ya"},
-		{"fb", "`.fb <url>` - kasih link yang mau diunduh ya"},
-		{"ytdlp", "`.yt <url>` - kasih link yang mau diunduh ya"},
+		{"yt", "- `.yt <tautan>`"},
+		{"tt", "- `.tt <tautan>`"},
+		{"tiktok", "- `.tiktok <tautan>`"},
+		{"tiktokdl", "- `.tiktokdl <tautan>`"},
+		{"ig", "- `.ig <tautan>`"},
+		{"instagram", "- `.instagram <tautan>`"},
+		{"igdl", "- `.igdl <tautan>`"},
+		{"fb", "- `.fb <tautan>`"},
+		{"ytdlp", "- `.yt <tautan YouTube>`"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
@@ -460,7 +462,7 @@ func TestDownloaderUsageHintNamesTypedCommand(t *testing.T) {
 			if n := h.msgr.replies.Load(); n != 1 {
 				t.Fatalf("replies = %d (%q), want exactly 1 usage hint", n, h.msgr.texts)
 			}
-			if got := h.msgr.texts[0]; got != tc.want {
+			if got := h.msgr.texts[0]; !strings.HasSuffix(got, "\n"+tc.want) || strings.Count(got, "\n- ") != 1 {
 				t.Fatalf("usage hint = %q, want %q", got, tc.want)
 			}
 			if after := h.balance(t); after != before {

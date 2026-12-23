@@ -27,8 +27,9 @@ func settingsListRows(t *testing.T, msg *waE2E.Message) []struct{ Title, ID stri
 		Sections []struct {
 			Title string `json:"title"`
 			Rows  []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}

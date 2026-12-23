@@ -134,9 +134,10 @@ func TestSetDataAudioURLAppendAndOwnerGuard(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != url {
 		t.Fatalf("stored = %v, err = %v, want [%s]", got, err, url)
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], url) || !strings.Contains(h.msgr.replies[0], "welcome") {
-		t.Fatalf("reply = %v", h.msgr.replies)
+	if len(h.msgr.sent) != 1 || !strings.Contains(nativeBody(t, h.msgr.sent[0]), "Sambutan") {
+		t.Fatal("missing audio receipt")
 	}
+	assertResultCTA(t, h.msgr.sent[0], "Buka Audio", url)
 	leave, err := h.db.ListAudioURLs(ctx, store.LeaveAudioList)
 	if err != nil || len(leave) != 0 {
 		t.Fatalf("welcome URL leaked to leave list: %v, err = %v", leave, err)
@@ -268,13 +269,15 @@ func TestAudioListRoutesOwnerOnlyAndGetDataOrder(t *testing.T) {
 	if result := h.dispatch(audioCmdEnv("getdata", "audio welcome", nil)); result != dispatch.ResultOK {
 		t.Fatalf("getdata result = %v", result)
 	}
-	if len(h.msgr.replies) != 1 {
-		t.Fatalf("getdata replies = %v", h.msgr.replies)
+	if len(h.msgr.replies) != 0 || len(h.msgr.sent) != 1 {
+		t.Fatal("want one native audio selection")
 	}
-	reply := h.msgr.replies[0]
-	i, j := strings.Index(reply, first), strings.Index(reply, second)
-	if i < 0 || j < 0 || i >= j {
-		t.Fatalf("list order wrong in %q (first=%d second=%d)", reply, i, j)
+	msg := h.msgr.sent[0]
+	assertResultCTA(t, msg, "Buka Audio 1", first)
+	assertResultCTA(t, msg, "Buka Audio 2", second)
+	reply := nativeBody(t, msg)
+	if links := catalogCTALinks(msg); len(links) != 2 || !strings.Contains(links[0], first) || !strings.Contains(links[1], second) {
+		t.Fatal("audio list out of order")
 	}
 	if !strings.Contains(reply, ".deldata audio welcome") {
 		t.Fatalf("delete hint missing: %q", reply)
@@ -302,7 +305,8 @@ func TestAudioListRoutesOwnerOnlyAndGetDataOrder(t *testing.T) {
 func TestSetDataAudioAppendNotReplayedAfterFailedReply(t *testing.T) {
 	h := newAudioDataHarness(t)
 	msgr := &auditMessenger{}
-	msgr.failOnce(1)
+	sender := &pickerTestSender{err: errPickerSendDown}
+	h.deps.InteractiveSender = sender
 	disp := &dispatch.Dispatcher{
 		Router:        h.router,
 		Credits:       h.deps.Credits,
@@ -323,6 +327,9 @@ func TestSetDataAudioAppendNotReplayedAfterFailedReply(t *testing.T) {
 		t.Fatalf("redelivery = %v, want ResultDuplicate", got)
 	}
 	got, err := h.db.ListAudioURLs(context.Background(), store.WelcomeAudioList)
+	if len(sender.sent) != 1 {
+		t.Fatal("ambiguous audio receipt replayed")
+	}
 	if err != nil || len(got) != 1 || got[0] != url {
 		t.Fatalf("stored = %v, err = %v, want one %s", got, err, url)
 	}

@@ -443,6 +443,33 @@ func TestGroupStatusDownloadFailureWrapsCause(t *testing.T) {
 	}
 }
 
+func TestGroupStatusMediaLimitsRefuseBeforePublish(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind ingest.MediaKind
+		data func(t *testing.T) []byte
+		want []string
+	}{
+		{"video-duration", ingest.MediaVideo, func(*testing.T) []byte { return statusTestMP4(0, 90.5, false) }, []string{"video aslinya", "potong jadi maksimal 90 detik"}},
+		{"sticker-size", ingest.MediaSticker, func(t *testing.T) []byte {
+			return webpTestAppendChunk(statusTestAnimatedWebP(t, 100), "XTRA", make([]byte, 500<<10))
+		}, []string{"stiker aslinya", "kompres", "stiker lain"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeStatusSender{}
+			dl := &fakeStatusMedia{data: tc.data(t)}
+			d := &Deps{GroupLister: &gsStatusLister{GroupLister: &fakeNative{}, sender: sender}, DownloadMedia: dl.fn}
+			reply := &captureMessenger{}
+			cc := grpCC(statusEnv("limit-"+tc.name, tc.kind, ""), reply)
+			msg := statusUsageMessage(t, d.groupStatusCmd()(context.Background(), cc))
+			assertMediaSizeRecovery(t, msg, uint64(len(dl.data)), tc.want...)
+			if dl.downloads != 1 || len(sender.sent) != 0 || len(reply.replies) != 0 || cc.MediaFailed() {
+				t.Fatalf("usage limit: downloads=%d publishes=%d replies=%d failed=%v", dl.downloads, len(sender.sent), len(reply.replies), cc.MediaFailed())
+			}
+		})
+	}
+}
+
 // ---------- real dispatcher admin denial ----------
 
 // TestGroupStatusDispatcherAdminDenial proves the AdminOnly guard is enforced by

@@ -187,7 +187,7 @@ func TestMenuRendersCategoriesAndFilter(t *testing.T) {
 func TestAboutIdentityAndUptime(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "a1", userJID, "about")
-	for _, want := range []string{"TestBot", "*Uptime*", "*Latensi dispatch*", "1h 30m"} {
+	for _, want := range []string{"TestBot", "*Lama aktif*", "*Waktu respons*", "1 jam 30 menit"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about missing %q:\n%s", want, out)
 		}
@@ -210,7 +210,7 @@ func TestProfileDMShowsBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.reply(t, "p1", userJID, "profile")
-	for _, want := range []string{"*STATUS*", "Free", "*Topup*: 123", "WIB", "*Nama*: Tester", "*Total Chat*: 7", "*Chat Type*: Private"} {
+	for _, want := range []string{"*Profil Pengguna*", "Free", "*Isi ulang*: 123", "WIB", "*Nama*: Tester", "*Total chat*: 7", "*Jenis chat*: Pribadi"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("profile missing %q:\n%s", want, out)
 		}
@@ -236,13 +236,13 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if strings.Contains(out, "Topup") || strings.Contains(out, "Total sisa") || strings.Contains(out, "Plan") {
+	if strings.Contains(out, "Isi ulang") || strings.Contains(out, "Total sisa") || strings.Contains(out, "Paket") || strings.Contains(out, "Kredit") {
 		t.Fatalf("group profile leaked paid data:\n%s", out)
 	}
-	if !strings.Contains(out, "Affinity") {
+	if !strings.Contains(out, "Kedekatan") {
 		t.Fatalf("group profile dropped public affinity:\n%s", out)
 	}
-	for _, want := range []string{"*Nama*: Tester", "*Total Chat*: 0", "*Chat Type*: Group"} {
+	for _, want := range []string{"*Nama*: Tester", "*Total chat*: 0", "*Jenis chat*: Grup"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("group profile missing public field %q:\n%s", want, out)
 		}
@@ -252,7 +252,7 @@ func TestProfileGroupRedactsBalance(t *testing.T) {
 func TestProfileOwnerShowsSoulbound(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "p3", ownerJID, "profile")
-	if !strings.Contains(out, "*Status*: Owner") || !strings.Contains(out, "*Affinity*: Soulbound (Owner)") || !strings.Contains(out, "owner terverifikasi (") {
+	if !strings.Contains(out, "*Status*: Pemilik bot") || !strings.Contains(out, "*Kedekatan*: Soulbound (Owner)") || !strings.Contains(out, "*Pemilik terverifikasi*:") {
 		t.Fatalf("owner profile missing soulbound:\n%s", out)
 	}
 }
@@ -261,7 +261,7 @@ func TestProfileAliasesDispatchSameCard(t *testing.T) {
 	h := newHarness(t)
 	for i, alias := range []string{"profile", "whoami", "prof", "saldo"} {
 		out := h.reply(t, fmt.Sprintf("pa%d", i), userJID, alias)
-		if !strings.Contains(out, "*STATUS*") || !strings.Contains(out, "6281****11") {
+		if !strings.Contains(out, "*Profil Pengguna*") || !strings.Contains(out, "6281****11") {
 			t.Fatalf("alias %q card = %q", alias, out)
 		}
 	}
@@ -294,10 +294,10 @@ func TestProfileOwnerTargetByMentionAndPhone(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := h.msgr.replies[len(h.msgr.replies)-1]
-			if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Target") || !strings.Contains(out, "*Topup*: 321") {
+			if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Target") || !strings.Contains(out, "*Isi ulang*: 321") {
 				t.Fatalf("owner target card = %q", out)
 			}
-			if strings.Contains(out, "*Status*: Owner") {
+			if strings.Contains(out, "*Status*: Pemilik bot") {
 				t.Fatalf("non-owner target rendered as owner:\n%s", out)
 			}
 		})
@@ -329,7 +329,7 @@ func TestProfileNonOwnerPinnedToSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Self") || !strings.Contains(out, "*Topup*: 7") {
+	if !strings.Contains(out, "6281****11") || !strings.Contains(out, "*Nama*: Self") || !strings.Contains(out, "*Isi ulang*: 7") {
 		t.Fatalf("self-pinned card = %q", out)
 	}
 	if strings.Contains(out, "999") || strings.Contains(out, "628999999999") {
@@ -356,12 +356,12 @@ func TestProfileGroupOwnerTargetStaysRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	for _, leak := range []string{"Topup", "Total sisa", "Plan", "628111111111"} {
+	for _, leak := range []string{"Isi ulang", "Total sisa", "Paket", "Kredit", "628111111111"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("group profile leaked %q:\n%s", leak, out)
 		}
 	}
-	if !strings.Contains(out, "*Status*: Owner") || !strings.Contains(out, "*Affinity*: Soulbound (Owner)") {
+	if !strings.Contains(out, "*Status*: Pemilik bot") || !strings.Contains(out, "*Kedekatan*: Soulbound (Owner)") {
 		t.Fatalf("group profile dropped public fields:\n%s", out)
 	}
 }
@@ -371,12 +371,12 @@ func TestProfileGroupOwnerTargetStaysRedacted(t *testing.T) {
 func TestPricingListsPlansAndTopups(t *testing.T) {
 	h := newHarness(t)
 	out := h.reply(t, "pr1", userJID, "pricing")
-	for _, want := range []string{"Free", "Lite", "VIP", "Mini", "Sultan", "ga ikut reset"} {
+	for _, want := range []string{"Free", "Lite", "*VIP*: Rp75.000 · 5.000 kredit harian", "Mini", "*Sultan*: Rp100.000 · 9.000 kredit permanen", "Kredit isi ulang tidak kedaluwarsa saat kuota diperbarui."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("pricing missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "Owner —") {
+	if strings.Contains(strings.ToLower(out), "owner") {
 		t.Fatalf("pricing must not sell the owner plan:\n%s", out)
 	}
 }
@@ -405,7 +405,7 @@ func TestSetShowsOverview(t *testing.T) {
 
 func TestSetTogglePersists(t *testing.T) {
 	h := newHarness(t)
-	if out := h.reply(t, "s2", ownerJID, "set", "autotyping", "on"); !strings.Contains(out, "On") {
+	if out := h.reply(t, "s2", ownerJID, "set", "autotyping", "on"); !strings.Contains(out, "*Indikator mengetik*: Aktif") {
 		t.Fatalf("toggle reply = %q", out)
 	}
 	if got := h.cfg.Snapshot().Cfg.AutoTyping; !got {
@@ -420,7 +420,7 @@ func TestSetTogglePersists(t *testing.T) {
 		t.Fatal("cfg.public not persisted")
 	}
 
-	if out := h.reply(t, "s3", ownerJID, "set", "autotyping", "off"); !strings.Contains(out, "Off") {
+	if out := h.reply(t, "s3", ownerJID, "set", "autotyping", "off"); !strings.Contains(out, "*Indikator mengetik*: Nonaktif") {
 		t.Fatalf("toggle-off reply = %q", out)
 	}
 	if h.cfg.Snapshot().Cfg.AutoTyping {
@@ -459,8 +459,11 @@ func TestSetEphemeralScopes(t *testing.T) {
 		}
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{Args: []string{"ephemeral", "banana"}}, Reply: h.msgr}
-	if usage := requireUsage(t, h.deps.set()(context.Background(), cc)); !strings.Contains(usage.Message, "cara pake") {
-		t.Fatalf("bad ephemeral arg hint = %q", usage.Message)
+	usage := requireUsage(t, h.deps.set()(context.Background(), cc))
+	for _, want := range []string{"*Cara Pakai*", "`set ephemeral on`", "`set ephemeral group-off`", "`set ephemeral priv-on`"} {
+		if !strings.Contains(usage.Message, want) {
+			t.Fatalf("bad ephemeral arg hint missing %q: %q", want, usage.Message)
+		}
 	}
 }
 
@@ -543,8 +546,8 @@ func TestMenuSendsInteractiveList(t *testing.T) {
 	if err := json.Unmarshal([]byte(menuSectionsButton(t, sent).GetButtonParamsJSON()), &params); err != nil {
 		t.Fatalf("buttonParamsJSON: %v", err)
 	}
-	if params.Title != "Pilih kategori" {
-		t.Fatalf("params title = %q, want Pilih kategori", params.Title)
+	if params.Title != "Semua Menu" {
+		t.Fatalf("params title = %q, want Semua Menu", params.Title)
 	}
 	rowCount := 0
 	for _, s := range params.Sections {

@@ -173,7 +173,7 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		if bounded {
 			number = indexBase + len(built) + 1
 		}
-		cardBody := fmt.Sprintf("Hasil #%d", number)
+		cardBody := fmt.Sprintf("Hasil %d", number)
 		if result.Body != "" {
 			cardBody += "\n" + result.Body
 		}
@@ -309,11 +309,7 @@ func galleryKindLabel(kind wa.MediaKind) string {
 // galleryPlatformLabel titles the card footer; an unknown platform still gets a
 // human label instead of an empty footer.
 func galleryPlatformLabel(platform download.Platform) string {
-	name := strings.TrimSpace(string(platform))
-	if name == "" {
-		return "UNDUHAN"
-	}
-	return strings.ToUpper(name)
+	return downloadPlatformTitle(platform)
 }
 
 // carouselQuoteContextInfo returns the quote for the inbound command leaf the

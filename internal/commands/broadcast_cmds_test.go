@@ -589,7 +589,7 @@ func TestBroadcastDryRunSendsNothing(t *testing.T) {
 	h.reachConfirm("--dry-run pengumuman penting")
 
 	preview := h.msgr.lastReply(t)
-	if !strings.Contains(preview, "*Dry-run*: ya") {
+	if !strings.Contains(preview, "*Simulasi*: Ya") {
 		t.Fatalf("preview missing dry-run marker:\n%s", preview)
 	}
 	if !strings.Contains(preview, "pengumuman penting") {
@@ -677,7 +677,7 @@ func TestBroadcastTextMessageShape(t *testing.T) {
 	if !strings.HasPrefix(text, "baris satu\nbaris dua") {
 		t.Fatalf("multiline body lost:\n%s", text)
 	}
-	if !strings.Contains(text, "_*Broadcast from*_ @628999999999") {
+	if !strings.Contains(text, "*Pengumuman dari* @628999999999") {
 		t.Fatalf("footer missing:\n%s", text)
 	}
 	mentions := msg.GetContextInfo().GetMentionedJID()
@@ -880,10 +880,10 @@ func TestBroadcastCancellationStopsRemainingTargets(t *testing.T) {
 		t.Fatalf("sends after cancel = %d, want 1", got)
 	}
 	usage := requireUsage(t, err)
-	if !strings.Contains(usage.Message, "*Udah kekirim*: 1") {
+	if !strings.Contains(usage.Message, "*Terkirim*: 1") {
 		t.Fatalf("report must count only the ACKed send:\n%s", usage.Message)
 	}
-	if !strings.Contains(usage.Message, "*Kelewat*: 3") {
+	if !strings.Contains(usage.Message, "*Dilewati*: 3") {
 		t.Fatalf("report must state the unsent remainder:\n%s", usage.Message)
 	}
 	if !errors.Is(err, context.Canceled) {
@@ -906,7 +906,7 @@ func TestBroadcastFailuresCountOnlyAckSuccess(t *testing.T) {
 	if got := len(h.msgr.sent()); got != 2 {
 		t.Fatalf("ACKed sends = %d, want 2", got)
 	}
-	if !strings.Contains(usage.Message, "*Udah kekirim*: 2") || !strings.Contains(usage.Message, "*Ga kekirim*: 1") {
+	if !strings.Contains(usage.Message, "*Terkirim*: 2") || !strings.Contains(usage.Message, "*Gagal*: 1") {
 		t.Fatalf("report must be truthful and partial:\n%s", usage.Message)
 	}
 	// A partial batch is consumed once: the frame is a UsageError (served), so
@@ -944,7 +944,7 @@ func TestBroadcastRetriesOnlyProvablyPreSendFailure(t *testing.T) {
 		if got := len(h.msgr.sent()); got != 1 {
 			t.Fatalf("ACKed sends = %d, want 1", got)
 		}
-		if report := h.msgr.lastReply(t); !strings.Contains(report, "*Udah kekirim*: 1") || !strings.Contains(report, "*Ga kekirim*: 0") {
+		if report := h.msgr.lastReply(t); !strings.Contains(report, "*Terkirim*: 1") || !strings.Contains(report, "*Gagal*: 0") {
 			t.Fatalf("report = %s", report)
 		}
 	})
@@ -984,7 +984,7 @@ func TestBroadcastLargeTargetNeedsSecondConfirm(t *testing.T) {
 	if got := len(h.msgr.sent()); got != 0 {
 		t.Fatalf("first confirm sent %d messages, want 0", got)
 	}
-	if extra := h.msgr.lastReply(t); !strings.Contains(extra, "KONFIRMASI EKSTRA") {
+	if extra := h.msgr.lastReply(t); !strings.Contains(extra, "51 grup") {
 		t.Fatalf("large-confirm body = %q", extra)
 	}
 	sess, ok := h.state.get(broadcastTestKey(), h.now)
@@ -998,7 +998,7 @@ func TestBroadcastLargeTargetNeedsSecondConfirm(t *testing.T) {
 	if got := len(h.msgr.sent()); got != broadcastLargeConfirm+1 {
 		t.Fatalf("sends = %d, want %d", got, broadcastLargeConfirm+1)
 	}
-	if report := h.msgr.lastReply(t); !strings.Contains(report, "*Udah kekirim*: 51") {
+	if report := h.msgr.lastReply(t); !strings.Contains(report, "*Terkirim*: 51") {
 		t.Fatalf("report = %s", report)
 	}
 }
@@ -1096,7 +1096,7 @@ func TestBroadcastTargetPickingAccumulates(t *testing.T) {
 	if !ok || sess.step != broadcastStepConfirm || len(sess.targets) != 2 {
 		t.Fatalf("confirm state = %+v", sess)
 	}
-	if !strings.Contains(h.msgr.lastReply(t), "Target (2)") {
+	if !strings.Contains(h.msgr.lastReply(t), "Tujuan (2 grup)") {
 		t.Fatalf("preview = %s", h.msgr.lastReply(t))
 	}
 }
@@ -1156,7 +1156,7 @@ func TestBroadcastSWGCModeAcceptsText(t *testing.T) {
 			t.Fatalf("text status carried media: %+v", spec)
 		}
 		if !strings.HasPrefix(spec.Caption, "teks doang\n\n") ||
-			!strings.Contains(spec.Caption, "_*Broadcast from*_ Owner") {
+			!strings.Contains(spec.Caption, "*Pengumuman dari* Owner") {
 			t.Fatalf("text status caption = %q", spec.Caption)
 		}
 	}
@@ -1198,7 +1198,7 @@ func TestGroupStatusContractIsSharedAndSingle(t *testing.T) {
 		t.Fatalf("GroupLister status sender = %+v", statusSender.sent)
 	}
 	got := statusSender.sent[0].Caption
-	if !strings.HasPrefix(got, "halo\n\n") || !strings.Contains(got, "_*Broadcast from*_ Owner") {
+	if !strings.HasPrefix(got, "halo\n\n") || !strings.Contains(got, "*Pengumuman dari* Owner") {
 		t.Fatalf("GroupLister status caption = %q", got)
 	}
 }
@@ -1274,7 +1274,7 @@ func TestBroadcastSWGCUsesTransportSeam(t *testing.T) {
 	}
 	if statusSender.sent[0].MediaKind != "image" ||
 		!strings.HasPrefix(statusSender.sent[0].Caption, "caption status") ||
-		!strings.Contains(statusSender.sent[0].Caption, "_*Broadcast from*_ Owner") {
+		!strings.Contains(statusSender.sent[0].Caption, "*Pengumuman dari* Owner") {
 		t.Fatalf("status spec = %+v", statusSender.sent[0])
 	}
 	if statusSender.sent[0].MimeType != "image/png" {
@@ -1972,7 +1972,10 @@ func TestBroadcastChatRefusesOversizeInlineForward(t *testing.T) {
 		t.Fatalf("draft: %v", err)
 	}
 	hint := requireUsage(t, h.runArgs("mode chat"))
-	for _, want := range []string{"100000001", "100000000", "dokumen"} {
+	if strings.Contains(hint.Message, "10000000") || strings.Contains(hint.Message, "byte") {
+		t.Fatal("technical limit leaked")
+	}
+	for _, want := range []string{"kegedean", "kompres"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("oversize chat hint %q missing %q", hint.Message, want)
 		}
@@ -1995,7 +1998,7 @@ func TestBroadcastChatRefusesUnprovableInlineSize(t *testing.T) {
 		t.Fatalf("draft: %v", err)
 	}
 	hint := requireUsage(t, h.runArgs("mode chat"))
-	for _, want := range []string{"ga kebaca", "100 MB / 100000000 byte"} {
+	for _, want := range []string{"belum bisa gua cek", "lampirkan ulang"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("unprovable-size hint %q missing %q", hint.Message, want)
 		}
@@ -2024,8 +2027,8 @@ func TestBroadcastChatRefusesUnprovableInlineSize(t *testing.T) {
 	if err := stick.run(stickEnv); err != nil {
 		t.Fatalf("sticker draft: %v", err)
 	}
-	if hint := requireUsage(t, stick.runArgs("mode chat")); !strings.Contains(hint.Message, "100 KiB") {
-		t.Fatalf("missing sticker size: %q", hint.Message)
+	if hint := requireUsage(t, stick.runArgs("mode chat")); strings.Contains(hint.Message, "KiB") || strings.Contains(hint.Message, "byte") || !strings.Contains(hint.Message, "belum bisa gua cek") || !strings.Contains(hint.Message, "kompres") {
+		t.Fatalf("missing sticker size recovery: %q", hint.Message)
 	}
 }
 

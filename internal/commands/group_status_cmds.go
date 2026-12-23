@@ -37,7 +37,7 @@ func RegisterGroupStatusCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "upswgc", Aliases: []string{"swgroup", "swgc"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "status/story grup (teks/media)",
+			Description: "Kirim status ke grup",
 			Handler:     deps.groupStatusCmd()},
 	}
 	for _, s := range specs {

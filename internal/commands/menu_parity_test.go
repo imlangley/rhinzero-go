@@ -502,7 +502,7 @@ func TestMenuDocumentV1Payload(t *testing.T) {
 		if string(doc.data) != "Rhinzero Menu" {
 			t.Fatalf("document bytes = %q, want the v1 payload", doc.data)
 		}
-		if !strings.Contains(doc.caption, "KATEGORI") {
+		if !strings.Contains(doc.caption, menuCategoryHeading) {
 			t.Fatalf("document caption lost the summary: %q", doc.caption)
 		}
 		if !bytes.HasPrefix(doc.thumbnail, []byte{0xFF, 0xD8, 0xFF}) {
@@ -520,7 +520,11 @@ func TestMenuDocumentV1Payload(t *testing.T) {
 		if len(sent) != 1 {
 			t.Fatalf("picker sends = %d, want 1", len(sent))
 		}
-		if strings.Contains(menuInteractive(sent[0]).GetBody().GetText(), "KATEGORI") {
+		if len(decodeList(t, sent[0]).Sections) == 0 {
+			t.Fatal("document variant picker lost the category sheet")
+		}
+		body := menuInteractive(sent[0]).GetBody().GetText()
+		if strings.Contains(body, menuCategoryHeading) {
 			t.Fatal("picker body repeats the captioned summary")
 		}
 		if len(h.msgr.replies) != 0 {
@@ -539,8 +543,15 @@ func TestMenuDocumentV1Payload(t *testing.T) {
 		if len(media.docs) != 0 {
 			t.Fatalf("document sent without a thumbnail: %d", len(media.docs))
 		}
-		if len(sent) != 1 || !strings.Contains(menuInteractive(sent[0]).GetBody().GetText(), "KATEGORI") {
-			t.Fatal("picker must carry the summary when no document was sent")
+		if len(sent) != 1 {
+			t.Fatal("picker must still send one category sheet when no document was sent")
+		}
+		if len(decodeList(t, sent[0]).Sections) == 0 {
+			t.Fatal("picker lost its category sheet when no document was sent")
+		}
+		body := menuInteractive(sent[0]).GetBody().GetText()
+		if !strings.Contains(body, "Pilih kategori") || strings.Contains(body, menuCategoryHeading) {
+			t.Fatalf("picker body lost the compact fallback summary or repeated categories: %q", body)
 		}
 	})
 
@@ -572,9 +583,16 @@ func TestMenuDocumentV1Payload(t *testing.T) {
 		if string(media.docs[0].data) != "Rhinzero Menu" || media.docs[0].mime != "application/pdf" {
 			t.Fatalf("legacy document payload = %q/%q", media.docs[0].data, media.docs[0].mime)
 		}
-		// The legacy seam cannot carry the caption, so the summary rides the picker.
-		if len(sentMsgs) != 1 || !strings.Contains(menuInteractive(sentMsgs[0]).GetBody().GetText(), "KATEGORI") {
-			t.Fatal("picker must carry the summary when the legacy seam sent the document")
+		// The legacy seam cannot carry the caption, so the compact summary rides
+		// the picker body while the category rows stay in the native sheet.
+		if len(sentMsgs) != 1 {
+			t.Fatalf("legacy seam picker sends = %d, want 1 category sheet", len(sentMsgs))
+		}
+		if len(decodeList(t, sentMsgs[0]).Sections) == 0 {
+			t.Fatal("legacy seam picker lost its category sheet")
+		}
+		if body := menuInteractive(sentMsgs[0]).GetBody().GetText(); !strings.Contains(body, "Pilih kategori") || strings.Contains(body, menuCategoryHeading) {
+			t.Fatalf("legacy seam picker body lost compact summary: %q", body)
 		}
 	})
 }
@@ -591,15 +609,21 @@ func TestMenuSummaryCarriesRuntimeFacts(t *testing.T) {
 	}
 	sent := collect()
 	body := menuInteractive(sent[0]).GetBody().GetText()
-	for _, want := range []string{"TestBot", "Uptime", "Mode", "Prefix", "Perintah", "Tanggal", "Owner", "*KATEGORI*"} {
+	for _, want := range []string{"TestBot", "Lama aktif", "Mode", "Prefix", "Perintah", "Tanggal", "Owner", "Pilih kategori"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("menu body lost %q:\n%s", want, body)
 		}
 	}
-	if !strings.Contains(body, "1h 30m") {
+	if strings.Contains(body, menuCategoryHeading) {
+		t.Fatalf("menu body repeats the category rows:\n%s", body)
+	}
+	if len(decodeList(t, sent[0]).Sections) == 0 {
+		t.Fatal("menu native sheet lost its category rows")
+	}
+	if !strings.Contains(body, "1 jam 30 menit") {
 		t.Fatalf("uptime not rendered from StartedAt:\n%s", body)
 	}
-	if !strings.Contains(body, "SELF") {
+	if !strings.Contains(body, "Khusus pemilik bot") {
 		t.Fatalf("access mode not rendered from config:\n%s", body)
 	}
 }

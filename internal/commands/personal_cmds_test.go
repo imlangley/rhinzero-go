@@ -185,7 +185,7 @@ func TestRemindAddPersistsOwnerBoundReminder(t *testing.T) {
 	h.run(t, "remind", "add 10 menit|minum obat", false)
 
 	out := h.msgr.last()
-	if !strings.Contains(out.Text, "reminder diset") || !strings.Contains(out.Text, "rmd_") {
+	if !strings.Contains(out.Text, "udah gua jadwalkan") || !strings.Contains(out.Text, "remind show rmd_") {
 		t.Fatalf("unexpected add reply: %q", out.Text)
 	}
 	if out.ChatJID != userJID {
@@ -302,7 +302,7 @@ func TestRemindListDMSendsInPlace(t *testing.T) {
 	if out.ChatJID != userJID {
 		t.Fatalf("list chat = %q, want the DM", out.ChatJID)
 	}
-	if !strings.Contains(out.Text, "minum obat") || !strings.Contains(out.Text, "rmd_") {
+	if !strings.Contains(out.Text, "minum obat") || strings.Contains(out.Text, "rmd_") || !strings.Contains(out.Text, "WIB") {
 		t.Fatalf("list body = %q", out.Text)
 	}
 	for _, banned := range []string{"Halaman", "Sebelumnya", "Berikutnya", ".remind list 2"} {
@@ -377,7 +377,7 @@ func TestRemindDoneAndDelete(t *testing.T) {
 		}
 		target := list[0].ReminderID
 		h.run(t, "remind", sub+" "+target, false)
-		if got := h.msgr.last().Text; !strings.Contains(got, "dibatalin") {
+		if got := h.msgr.last().Text; !strings.Contains(got, "udah gua batalin") {
 			t.Fatalf("%s reply = %q", sub, got)
 		}
 	}
@@ -428,7 +428,7 @@ func TestRemindHelpFallbacks(t *testing.T) {
 	for _, args := range []string{"", "help", "ngawur"} {
 		h.run(t, "remind", args, false)
 		got := h.msgr.last().Text
-		for _, want := range []string{"Pengingat Personal", ".remind 1m tes", ".remind list", "1. "} {
+		for _, want := range []string{"Cara Pakai", ".remind 10 menit minum obat", ".remind list", "Jam mengikuti WIB"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("args %q help missing %q: %q", args, want, got)
 			}
@@ -455,13 +455,13 @@ func TestChecklistAddAndList(t *testing.T) {
 	h := newPersonalHarness(t)
 	h.run(t, "checklist", "add Belanja|beras, telur, susu", false)
 	out := h.msgr.last().Text
-	if !strings.Contains(out, "checklist jadi") || !strings.Contains(out, "Progres") || !strings.Contains(out, "0/3") {
+	if !strings.Contains(out, "udah gua simpan") || !strings.Contains(out, "0 dari 3 selesai") {
 		t.Fatalf("add reply = %q", out)
 	}
 
 	h.run(t, "checklist", "list", false)
 	listOut := h.msgr.last().Text
-	for _, want := range []string{"Belanja", "chk_", "1. beras", "2. telur", "3. susu", "[ ]"} {
+	for _, want := range []string{"Belanja", "1. [ ] beras", "2. [ ] telur", "3. [ ] susu"} {
 		if !strings.Contains(listOut, want) {
 			t.Fatalf("list missing %q:\n%s", want, listOut)
 		}
@@ -500,21 +500,20 @@ func TestChecklistAddReplyPreviewBoundaries(t *testing.T) {
 				t.Fatalf("creation reply = %+v, want one owner DM", got)
 			}
 			for _, want := range []string{
-				fmt.Sprintf("checklist jadi. %d item.", count),
+				"checklist-nya udah gua simpan ya.",
 				"Belanja",
-				list.ChecklistID,
-				fmt.Sprintf("0/%d", count),
+				fmt.Sprintf("0 dari %d selesai", count),
 			} {
 				if !strings.Contains(got.Text, want) {
 					t.Fatalf("creation reply missing %q:\n%s", want, got.Text)
 				}
 			}
 			for i := 0; i < count; i++ {
-				if want := fmt.Sprintf("- [ ] %d. %s", i+1, items[i]); !strings.Contains(got.Text, want) {
+				if want := fmt.Sprintf("%d. [ ] %s", i+1, items[i]); !strings.Contains(got.Text, want) {
 					t.Fatalf("creation reply missing item %q:\n%s", want, got.Text)
 				}
 			}
-			for _, banned := range []string{"Halaman", "Navigasi", "Berikutnya", "Sebelumnya", "... dan", ".checklist show " + list.ChecklistID + " 2"} {
+			for _, banned := range []string{"Halaman", "Navigasi", "Berikutnya", "Sebelumnya", "... dan", list.ChecklistID} {
 				if strings.Contains(got.Text, banned) {
 					t.Fatalf("creation reply kept pager copy %q:\n%s", banned, got.Text)
 				}
@@ -529,7 +528,7 @@ func TestChecklistAddGroupDMsPreview(t *testing.T) {
 	if len(h.msgr.sent) != 2 {
 		t.Fatalf("creation sent %d replies, want DM + group ack", len(h.msgr.sent))
 	}
-	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "Belanja") || !strings.Contains(detail.Text, "- [ ] 1. beras") {
+	if detail := h.msgr.sent[0]; detail.ChatJID != userJID || !strings.Contains(detail.Text, "Belanja") || !strings.Contains(detail.Text, "1. [ ] beras") {
 		t.Fatalf("creation preview not DM'd: %+v", detail)
 	}
 	if ack := h.msgr.sent[1]; ack.ChatJID != "120363000000000000@g.us" || ack.Text != "detail checklist-nya udah gua kirim ke DM lu." {
@@ -731,7 +730,7 @@ func TestChecklistHelpFallbacks(t *testing.T) {
 	for _, args := range []string{"", "help", "ngawur"} {
 		h.run(t, "checklist", args, false)
 		got := h.msgr.last().Text
-		for _, want := range []string{"Checklist Personal", ".checklist add Belanja|beras, telur, susu", ".checklist list", "1. "} {
+		for _, want := range []string{"Cara Pakai", ".checklist add Belanja|beras, telur, susu", ".checklist list", "dipisah koma"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("args %q help missing %q: %q", args, want, got)
 			}
@@ -802,7 +801,7 @@ func TestValidateReminderTextUsesJSLength(t *testing.T) {
 func TestFormatPersonalTimeWIB(t *testing.T) {
 	// 2026-01-01T00:00:00Z == 07:00:00 WIB.
 	got := formatPersonalTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli())
-	if got != "01/01/2026 07:00:00" {
-		t.Fatalf("formatPersonalTime = %q, want 01/01/2026 07:00:00", got)
+	if got != "1 Januari 2026 · 07.00 WIB" {
+		t.Fatalf("formatPersonalTime = %q, want localized WIB", got)
 	}
 }

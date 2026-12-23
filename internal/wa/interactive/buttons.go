@@ -9,25 +9,22 @@
 //     (viewOnceMessage > interactiveMessage) that GitHub PR #12 shipped; the
 //     .menu path uses BuildListMessageWithActions so route-backed buttons can
 //     ride the same envelope.
-//
-// Selectable LIST rows never carry a description field. v1 set description on
-// some screens only; WhatsApp renders it as a second line and the row heights
-// diverge, so the type has no Description and no JSON key can be emitted. This
-// applies to the raw builders too, not only to callers.
 package interactive
 
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
 
-// ListRow is one selectable row in a list section: title and id only.
+// ListRow is one selectable row in a native-flow list.
 type ListRow struct {
-	Title string `json:"title"`
-	RowID string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	RowID       string `json:"id"`
 }
 
 // ListSection groups rows. WhatsApp renders HighlightLabel on the FIRST row,
@@ -55,6 +52,18 @@ type CTA struct {
 
 // ── bare native-flow builders (v1 sendContent path) ────────────────────────
 
+// bodyWithoutHeading drops a bold first line that only repeats the header, so
+// one card used as both text and native message never shows its title twice.
+func bodyWithoutHeading(header, body string) string {
+	first, rest, ok := strings.Cut(strings.TrimSpace(body), "\n")
+	rest = strings.TrimSpace(rest)
+	heading := strings.Trim(strings.TrimSpace(first), "*")
+	if !ok || rest == "" || header == "" || !strings.HasPrefix(first, "*") || !strings.EqualFold(heading, strings.TrimSpace(header)) {
+		return body
+	}
+	return rest
+}
+
 // BuildNativeFlowQuickReplies builds a native-flow message containing only
 // registered command actions; callers decide which routes are available.
 func BuildNativeFlowQuickReplies(header, body, footer string, buttons []QuickReply) (*waE2E.Message, error) {
@@ -67,7 +76,7 @@ func BuildNativeFlowQuickReplies(header, body, footer string, buttons []QuickRep
 	}
 	im := &waE2E.InteractiveMessage{
 		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
-		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(bodyWithoutHeading(header, body))},
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
 				Buttons: nativeButtons, MessageVersion: proto.Int32(1),
@@ -138,7 +147,7 @@ func BuildNativeFlowActions(header, body, footer string, buttons []QuickReply, c
 	}
 	im := &waE2E.InteractiveMessage{
 		Header: &waE2E.InteractiveMessage_Header{Title: proto.String(header)},
-		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(body)},
+		Body:   &waE2E.InteractiveMessage_Body{Text: proto.String(bodyWithoutHeading(header, body))},
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
 				Buttons: nativeButtons, MessageVersion: proto.Int32(1),
@@ -235,7 +244,7 @@ func buildListEnvelopeWithHeader(title, description, buttonText, footer string, 
 			Title:              proto.String(title),
 			HasMediaAttachment: proto.Bool(false),
 		},
-		Body: &waE2E.InteractiveMessage_Body{Text: proto.String(description)},
+		Body: &waE2E.InteractiveMessage_Body{Text: proto.String(bodyWithoutHeading(title, description))},
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
 				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{

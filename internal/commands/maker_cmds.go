@@ -32,31 +32,31 @@ import (
 func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "s", Aliases: []string{"sticker", "setiker", "stiker", "stc", "stkr"},
-			Category: "maker", AllowReaction: true, Description: "Sticker; `teks` bawah, `|teks` atas, atau `atas|bawah`",
+			Category: "maker", AllowReaction: true, Description: "Buat stiker dari gambar atau video",
 			Usage:   []string{"{c}s", "{c}s teks", "{c}s |teks", "{c}s atas|bawah"},
 			Handler: deps.stickerCmd("")},
 		{Name: "soundsticker", Aliases: []string{"sndsticker", "sndstik", "stikersuara", "ss", "sa", "stikeraudio", "audiosticker", "soundstiker"},
-			Category: "maker", Description: "Sticker animasi bersuara dari video (maks 10 detik)",
-			Usage:   []string{"{c}soundsticker"},
+			Category: "maker", Description: "Buat stiker animasi bersuara",
+			Usage:   []string{"{c}soundsticker (balas video bersuara, maksimal 10 detik)"},
 			Handler: deps.soundStickerCmd()},
 		{Name: "swm", Aliases: []string{"stickerwm", "setikerwm", "colongstiker", "colongstc", "colongsticker"},
-			Category: "maker", Description: "Sticker dengan pack|author kustom",
+			Category: "maker", Description: "Buat stiker dengan nama paket sendiri",
 			Usage:   []string{"{c}swm <nama pack>"},
 			Handler: deps.stickerCmd("wm")},
 		{Name: "burik", Aliases: []string{"burikan", "blur"},
-			Category: "maker", AllowReaction: true, Description: "Gambar/video/audio jadi burik atau blur",
+			Category: "maker", AllowReaction: true, Description: "Turunkan kualitas media",
 			Usage:   []string{"{c}burik", "{c}blur"},
 			Handler: deps.burikCmd()},
 		{Name: "smeme", Aliases: []string{"stickermeme", "stikermeme"},
-			Category: "maker", Description: "Sticker meme; `teks` bawah, `|teks` atas, atau `atas|bawah`",
+			Category: "maker", Description: "Buat stiker meme",
 			Usage:   []string{"{c}smeme teks bawah", "{c}smeme atas | bawah"},
 			Handler: deps.smemeCmd()},
 		{Name: "qc", Aliases: []string{"quoted"},
-			Category: "maker", Description: "Bubble chat bergaya WA",
+			Category: "maker", Description: "Buat stiker gelembung chat",
 			Usage:   []string{"{c}qc <teks> [--timestamp=HH:MM]"},
 			Handler: deps.qcCmd()},
 		{Name: "triggered", Aliases: []string{"triggered-image", "triggered-video"},
-			Category: "maker", Description: "Efek triggered GIF",
+			Category: "maker", Description: "Buat efek GIF triggered",
 			Usage:   []string{"{c}triggered"},
 			Handler: deps.triggeredCmd()},
 	}
@@ -113,8 +113,8 @@ func (d *Deps) requireMedia(ctx context.Context, cc *dispatch.CommandContext, us
 
 func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 	// v1 works on reply/attached media (no caption required).
-	const usage = "reply/attach gambar atau video (maks 10 detik)"
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		usage := uiJoin("Buat stiker dari gambar atau video.", mediaUsage("gambar atau video maksimal 10 detik", menuPrefix(cc.Envelope.Prefix)+fallback(cc.Envelope.Command, "s")))
 		// .swm requires a pack name; validate it BEFORE any media download so
 		// a missing name is a pure usage outcome with no side effect.
 		var pack string
@@ -123,7 +123,7 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 		if mode == "wm" {
 			pack = strings.TrimSpace(cc.Envelope.RawArgs)
 			if pack == "" {
-				return &dispatch.UsageError{Message: "kasih nama pack buat watermark stikernya dulu ya"}
+				return &dispatch.UsageError{Message: uiJoin("nama paket stikernya belum ada nih.", usageSteps(menuPrefix(cc.Envelope.Prefix)+"swm <nama paket> (balas stiker atau gambar)"))}
 			}
 		} else if raw := strings.TrimSpace(cc.Envelope.RawArgs); raw != "" {
 			// `.s teks` (bottom text) and `.s atas|bawah` render a meme; empty
@@ -177,7 +177,7 @@ func (d *Deps) soundStickerCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		command := fallback(cc.Envelope.Command, "soundsticker")
-		usage := uiJoin(uiBold("Stiker Suara"), "kirim video yang ada suaranya dulu ya. gua pakai maksimal 10 detik.",
+		usage := uiJoin(uiBold("Stiker Suara"), uiNote("Gunakan video bersuara. Durasi stiker maksimal 10 detik."),
 			uiSteps("Lampirkan video, atau balas pesan videonya.", "Ketik "+uiCommand(prefix+command)+"."))
 		kind := cc.Envelope.Media.Kind
 		if q := cc.Envelope.Quoted; q != nil && q.Media.Kind != ingest.MediaNone {
@@ -411,8 +411,8 @@ var (
 
 func burikInputHintText(prefix string) string {
 	return fmt.Sprintf(
-		"file `input`-nya ga kebaca atau kebesaran nih buat %s/%s: maks file %d MiB, sisi 8192 px, area 32 Mi piksel, durasi video/audio 600 detik ya. pakai file yang lebih kecil ya",
-		uiCommand(prefix+"burik"), uiCommand(prefix+"blur"), ffmpeg.MaxConvertInputBytes>>20,
+		"file aslinya belum bisa gua proses. kecilkan resolusi gambar atau potong video/audio jadi maksimal 10 menit, lalu coba %s atau %s lagi ya.",
+		uiCommand(prefix+"burik"), uiCommand(prefix+"blur"),
 	)
 }
 
@@ -454,7 +454,7 @@ func (d *Deps) burikCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := "reply/attach gambar, video, atau audio dengan caption " + uiCommand(prefix+"burik") + " (" + uiCommand(prefix+"blur") + " buat blur)"
+		usage := commandUsage("Turunkan kualitas atau buramkan media.", prefix+"burik (balas gambar, video, atau audio)", prefix+"blur (balas gambar, video, atau audio)")
 		target, ok := burikPlan(env)
 		if !ok {
 			return &dispatch.UsageError{Message: usage}
@@ -549,13 +549,13 @@ func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContex
 func (d *Deps) smemeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach gambar dengan caption " + uiCommand(prefix+"smeme teks") + " (teks bawah) atau " + uiCommand(prefix+"smeme teks atas | teks bawah")
+		usage := commandUsage("Buat stiker meme dari gambar.", prefix+"smeme <teks bawah> (balas gambar)", prefix+"smeme <teks atas>|<teks bawah> (balas gambar)")
 		// v1 renderMemeSticker throws "Sertakan teks meme" on empty text;
 		// validate it BEFORE the media fetch so a missing caption is a pure
 		// usage outcome with no side effect.
 		top, bottom := splitMemeText(cc.Envelope.RawArgs)
 		if top == "" && bottom == "" {
-			return &dispatch.UsageError{Message: "sertakan teks meme ya, contoh " + uiCommand(prefix+"smeme teks bawah") + " atau " + uiCommand(prefix+"smeme atas | bawah")}
+			return &dispatch.UsageError{Message: uiJoin("teks memenya belum ada nih.", usageSteps(prefix+"smeme <teks bawah> (balas gambar)", prefix+"smeme <teks atas>|<teks bawah> (balas gambar)"))}
 		}
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
@@ -585,7 +585,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach gambar dengan caption " + uiCommand(prefix+"triggered")
+		usage := uiJoin("Buat efek GIF triggered.", mediaUsage("gambar", prefix+"triggered"))
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr

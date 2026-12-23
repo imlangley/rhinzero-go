@@ -68,13 +68,13 @@ var inviteLinkRe = regexp.MustCompile(`^(?:https?://)?chat\.whatsapp\.com/([A-Za
 func RegisterGroupExtraCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "getpp", Category: "group",
-			Description: "ambil foto profil orang (tag atau reply)",
+			Description: "Ambil foto profil seseorang",
 			Handler:     deps.getProfilePhotoCmd()},
 		{Name: "getppgc", Category: "group", GroupOnly: true,
-			Description: "ambil foto profil grup",
+			Description: "Ambil foto profil grup",
 			Handler:     deps.getGroupProfilePhotoCmd()},
 		{Name: "inviteinfo", Category: "group",
-			Description: "info grup dari link undangan",
+			Description: "Cek grup dari tautan undangan",
 			Handler:     deps.inviteInfoCmd()},
 	}
 	for _, s := range specs {
@@ -243,7 +243,7 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		env := cc.Envelope
 		m := inviteLinkRe.FindStringSubmatch(strings.TrimSpace(env.RawArgs))
 		if m == nil {
-			return &dispatch.UsageError{Message: "kirim link grup yang bener ya: https://chat.whatsapp.com/..."}
+			return &dispatch.UsageError{Message: commandUsage("Lihat info grup dari tautan undangan.", menuPrefix(cc.Envelope.Prefix)+"inviteinfo https://chat.whatsapp.com/xxxx")}
 		}
 		code := m[1]
 		if len(code) > maxInviteCodeLen {
@@ -265,7 +265,7 @@ func (d *Deps) inviteInfoCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("inviteinfo: %w", err)
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderInviteInfo(det, code))
+		return d.resultURLs(ctx, cc, "Undangan Grup", renderInviteInfo(det, code), "Buka Undangan", "https://chat.whatsapp.com/"+code)
 	}
 }
 
@@ -309,21 +309,19 @@ func boundRunes(s string, max int) string {
 // free-text field is bounded, and the whole card is clamped to WhatsApp's text
 // ceiling.
 func renderInviteInfo(det GroupInviteDetail, code string) string {
-	created := jakartaDateTime(det.Created, "2006-01-02 15:04")
+	created := jakartaDateTime(det.Created)
 	desc := strings.TrimSpace(det.Topic)
 	if desc == "" {
 		desc = "ga ada deskripsi"
 	}
-	text := uiCard("INFO GRUP",
+	text := uiCard("Informasi Grup",
 		uiFact("Nama", boundRunes(subjectOr(det.Subject, "tanpa subjek"), inviteSubjectRuneCap)),
-		uiFact("ID", det.JID),
 		uiFact("Dibuat", created),
 		uiFact("Pembuat", inviteOwnerLabel(det.Owner)),
 		uiFact("Anggota", fmt.Sprintf("%d", det.Size)),
 		uiFact("Pengumuman", yesNo(det.Announce)),
 		uiFact("Terkunci", yesNo(det.Locked)),
 		uiFact("Deskripsi", boundRunes(desc, inviteTopicRuneCap)),
-		uiFact("Link", "https://chat.whatsapp.com/"+code),
 	)
 	return boundRunes(text, waTextCapRunes)
 }

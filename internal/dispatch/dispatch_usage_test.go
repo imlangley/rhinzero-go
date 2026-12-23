@@ -455,7 +455,7 @@ func TestUsageErrorRefundFailureIsTruthfulAndFailed(t *testing.T) {
 	if strings.Contains(msg, "penuh") || strings.Contains(msg, "✅") {
 		t.Fatalf("failed refund faked a full promise: %q", msg)
 	}
-	if !strings.Contains(msg, "owner") {
+	if !strings.Contains(msg, "pemilik bot") {
 		t.Fatalf("failed refund must point at the owner: %q", msg)
 	}
 	if strings.Contains(msg, "kasih link dulu ya") {

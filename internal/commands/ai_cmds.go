@@ -74,30 +74,30 @@ func registerAICommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		// .rhin — AI chat + optional vision turn
 		{Name: "rhin", Aliases: []string{"autoai", "aichat", "ai_interactive"},
-			Category: "ai", AllowReaction: true, Description: "ngobrol pakai AI",
+			Category: "ai", AllowReaction: true, Description: "Ngobrol dengan AI",
 			Handler: deps.rhinCommand()},
 		{Name: "resetaichat", Aliases: []string{"clearsesichat"},
-			Category: "ai", Description: "reset sesi chat AI ini",
+			Category: "ai", Description: "Mulai ulang obrolan AI di chat ini",
 			Handler: deps.resetAIChat()},
 		// .txt2img — text → image
 		{Name: "txt2img", Aliases: []string{"text2img", "stablediffusion"},
-			Category: "ai", Description: "bikin gambar dari teks",
+			Category: "ai", Description: "Buat gambar dari teks",
 			Handler: deps.txt2img()},
 		// .imageedit — i2i with attached/replied image. v1 ai.js:50-63 puts
 		// img2img/i2i/image2image here, and sdimg2img is an i2i alias too
 		// (isI2i branch of the txt2img handler), so it moves off txt2img.
 		{Name: "imageedit", Aliases: []string{"edit", "i2i", "img2img", "image2image", "sdimg2img"},
-			Category: "ai", Description: "edit gambar (reply gambar + prompt)",
+			Category: "ai", Description: "Edit gambar sesuai perintah",
 			Handler: deps.imageEdit()},
 		// .aipreset — style preset list or apply + image
 		{Name: "aipreset", Aliases: dynamicPresetAliases(),
-			Category: "ai", Description: "preset style AI (naruto/ghibli/disney...)",
+			Category: "ai", Description: "Ubah gambar ke gaya siap pakai",
 			Handler: deps.aiPreset()},
 		// .aiedit — color/style edit list or apply + image. dynamicEditAliases
 		// drops any name a preset already claims so registration never
 		// collides; ghibli is edit-only now, so it registers here.
 		{Name: "aiedit", Aliases: dynamicEditAliases(),
-			Category: "ai", AllowReaction: true, Description: "edit gaya/warna pakai AI (ironman/chibi...)",
+			Category: "ai", AllowReaction: true, Description: "Ubah gaya atau warna gambar dengan AI",
 			Handler: deps.aiEdit()},
 	}
 	for _, s := range specs {
@@ -115,6 +115,27 @@ func dynamicPresetAliases() []string {
 		out = append(out, p.Name)
 	}
 	return out
+}
+
+// distinctStyles keeps one entry per result: other spellings of the same style
+// stay usable as commands but never appear as separate choices.
+func distinctStyles(names []string) []string {
+	seen := make(map[string]struct{}, len(names))
+	kept := make([]string, 0, len(names))
+	for _, name := range names {
+		result := name
+		if preset, ok := vision.FindPreset(name); ok {
+			result = preset.Prompt
+		} else if edit, ok := vision.FindEdit(name); ok {
+			result = edit.Prompt
+		}
+		if _, dup := seen[result]; dup {
+			continue
+		}
+		seen[result] = struct{}{}
+		kept = append(kept, name)
+	}
+	return kept
 }
 
 // dynamicEditAliases adds every vision.Edit.Name as an alias (e.g. .ironman),
@@ -830,14 +851,12 @@ func statusContentMediaKind(kind string) ingest.MediaKind {
 	}
 }
 
-// aiImageInputHint explains why AI refused an image: an oversize buffer names
-// its actual size and the shared cap; anything else is a format problem and
-// names only the cap. Keeps both call sites on one honest message.
+// Keep byte counts in diagnostics, not in the recovery step.
 func aiImageInputHint(size int) string {
 	if size > vision.MaxImageBytes {
 		return media.SizeHint(uint64(size), int64(vision.MaxImageBytes))
 	}
-	return "gambarnya ga didukung nih, pakai JPEG/PNG/WebP maksimal " + media.LimitLabel(int64(vision.MaxImageBytes)) + " ya."
+	return "gambarnya belum bisa gua baca. kirim ulang sebagai JPEG, PNG, atau WebP ya."
 }
 
 // downloadAIImage downloads and validates ONE pinned image leaf. It never
@@ -987,8 +1006,8 @@ func resetPickerButtons(prefix string, owner bool) []interactive.QuickReply {
 	buttons := []interactive.QuickReply{{Title: "Chat ini", ID: prefix + "resetaichat current"}}
 	if owner {
 		buttons = append(buttons,
-			interactive.QuickReply{Title: "Semua private (owner)", ID: prefix + "resetaichat private_all"},
-			interactive.QuickReply{Title: "Semua grup (owner)", ID: prefix + "resetaichat group_all"},
+			interactive.QuickReply{Title: "Semua Chat Pribadi", ID: prefix + "resetaichat private_all"},
+			interactive.QuickReply{Title: "Semua Grup", ID: prefix + "resetaichat group_all"},
 		)
 	}
 	return buttons
@@ -996,9 +1015,9 @@ func resetPickerButtons(prefix string, owner bool) []interactive.QuickReply {
 
 func resetPickerFooter(owner bool) string {
 	if owner {
-		return "owner only untuk reset bulk"
+		return "Penghapusan massal memerlukan konfirmasi pemilik bot."
 	}
-	return "hanya chat ini yang di-reset"
+	return "Hanya riwayat chat ini yang dihapus."
 }
 
 // resetAIChat ports v1 ai.js:259-347 scoped to the safe surface: no arg shows
@@ -1022,8 +1041,8 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 					"Reset memori AI chat ini: ketik "+uiCommand(prefix+"resetaichat current"))
 			}
-			msg, err := interactive.BuildNativeFlowQuickReplies("Reset AI Chat",
-				"Mau reset memori AI yang mana?", resetPickerFooter(cc.IsOwner),
+			msg, err := interactive.BuildNativeFlowQuickReplies("Hapus Riwayat AI",
+				"Pilih riwayat percakapan yang ingin dihapus.", resetPickerFooter(cc.IsOwner),
 				resetPickerButtons(prefix, cc.IsOwner))
 			if err != nil {
 				return fmt.Errorf("resetaichat picker: %w", err)
@@ -1209,9 +1228,9 @@ func (d *Deps) setAIInteractiveConfig(ctx context.Context, apply func(*config.AI
 
 func onOffLabel(v bool) string {
 	if v {
-		return "On"
+		return "Aktif"
 	}
-	return "Off"
+	return "Nonaktif"
 }
 
 // aiControlTarget names the scope the token touched, for the confirmation line.
@@ -1220,13 +1239,13 @@ func aiControlTarget(token string) string {
 	case "on", "off":
 		return "chat ini"
 	case "on-group", "off-group":
-		return "grup (default)"
+		return "grup (bawaan)"
 	case "on-private", "off-private":
-		return "private (default)"
+		return "chat pribadi (bawaan)"
 	case "on-all", "off-all":
-		return "semua (default)"
+		return "semua chat (bawaan)"
 	case "on-partResponse", "off-partResponse":
-		return "part response"
+		return "balasan terpisah"
 	}
 	return token
 }
@@ -1241,13 +1260,13 @@ func (d *Deps) aiInfoCard(ctx context.Context, env ingest.Envelope) string {
 		snap = d.Config.Snapshot()
 	}
 	rows := []string{
-		uiFact("Chat", uiCommand(prefix+"rhin <pesan>")+" · kirim/reply gambar buat dianalisa"),
+		uiFact("Chat", uiCommand(prefix+"rhin <pesan>")+" · Kirim atau balas gambar untuk menganalisisnya."),
 	}
 	if snap != nil {
 		rows = append(rows,
-			uiFact("Default private", onOffLabel(snap.Cfg.AIInteractive.Private)),
-			uiFact("Default grup", onOffLabel(snap.Cfg.AIInteractive.Group)),
-			uiFact("Part response", onOffLabel(snap.Cfg.AIInteractive.PartResponse)),
+			uiFact("Chat pribadi", onOffLabel(snap.Cfg.AIInteractive.Private)),
+			uiFact("Grup", onOffLabel(snap.Cfg.AIInteractive.Group)),
+			uiFact("Balasan terpisah", onOffLabel(snap.Cfg.AIInteractive.PartResponse)),
 		)
 	}
 	if d.DB != nil {
@@ -1256,11 +1275,11 @@ func (d *Deps) aiInfoCard(ctx context.Context, env ingest.Envelope) string {
 				rows = append(rows, uiFact("AI chat ini", groupAIState(f, snap)))
 			}
 		} else if on, set, err := d.DB.GetAIInteractiveOverride(ctx, env.SenderJID); err == nil && set {
-			rows = append(rows, uiFact("AI chat ini", onOffLabel(on)+" (override)"))
+			rows = append(rows, uiFact("AI chat ini", onOffLabel(on)+" (khusus)"))
 		}
 	}
-	rows = append(rows, uiFact("Kontrol", uiCommand(prefix+"rhin on/off")+" (chat ini), "+uiCommand(prefix+"rhin on-group/off-group")+" (owner)"))
-	return uiCard("RHINZERO AI", rows...)
+	rows = append(rows, uiFact("Kontrol", uiCommand(prefix+"rhin on/off")+" (chat ini), "+uiCommand(prefix+"rhin on-group/off-group")+" (khusus pemilik)"))
+	return uiCard("Rhinzero AI", rows...)
 }
 
 func groupAIState(f store.GroupFeatures, snap *config.FileConfig) string {
@@ -1268,9 +1287,9 @@ func groupAIState(f store.GroupFeatures, snap *config.FileConfig) string {
 		return onOffLabel(*f.AIInteractive)
 	}
 	if snap != nil {
-		return onOffLabel(snap.Cfg.AIInteractive.Group) + " (default)"
+		return onOffLabel(snap.Cfg.AIInteractive.Group) + " (bawaan)"
 	}
-	return "default"
+	return "Bawaan"
 }
 
 // ── .txt2img (text2img, stablediffusion, sdimg2img) ────────────────────────
@@ -1279,7 +1298,7 @@ func (d *Deps) txt2img() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		if strings.TrimSpace(cc.Envelope.RawArgs) == "" {
 			prefix := menuPrefix(cc.Envelope.Prefix)
-			return &dispatch.UsageError{Message: "buat gambar dari teks, kasih prompt-nya. contoh: " + uiCommand(prefix+"txt2img kucing oren lucu")}
+			return &dispatch.UsageError{Message: commandUsage("Buat gambar dari teks.", prefix+"txt2img <deskripsi gambar>", prefix+"txt2img kucing oren lucu")}
 		}
 		return d.imageEditWithPrompt(ctx, cc, "", cc.Envelope.RawArgs)
 	}
@@ -1293,7 +1312,7 @@ func (d *Deps) imageEdit() dispatch.HandlerFunc {
 		if env.Media.Kind == ingest.MediaNone && (env.Quoted == nil || env.Quoted.Media.Kind == ingest.MediaNone) {
 			// Missing required input: not a media failure, just a usage miss.
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "reply/attach gambar yang mau diedit, terus ketik " + uiCommand(prefix+"imageedit [prompt]") + "\ncontoh: " + uiCommand(prefix+"imageedit bikin anime style")}
+			return &dispatch.UsageError{Message: commandUsage("Edit gambar sesuai perintah.", prefix+"imageedit <perintah> (balas atau lampirkan gambar)", prefix+"imageedit ubah jadi gaya anime")}
 		}
 		prompt := env.RawArgs
 		if prompt == "" {
@@ -1445,7 +1464,7 @@ func (d *Deps) aiPreset() dispatch.HandlerFunc {
 			// .aipreset / .aipreset list is an informational catalogue: refund
 			// the lease in full (no paid catalogue) and send the list once.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return &dispatch.UsageError{Message: vision.PresetList(prefix)}
+				return d.exampleChoices(ctx, cc, "Gaya Gambar", "Gaya", "aipreset", imageStyleLabels, distinctStyles(dynamicPresetAliases()), vision.PresetList(prefix))
 			}
 			presetArg = strings.ToLower(args[0])
 			// preset + optional prompt text.
@@ -1476,7 +1495,7 @@ func (d *Deps) aiEdit() dispatch.HandlerFunc {
 			args := env.Args
 			// .aiedit / .aiedit list is informational: full refund via usage.
 			if len(args) == 0 || strings.EqualFold(args[0], "list") {
-				return &dispatch.UsageError{Message: vision.EditList(prefix)}
+				return d.exampleChoices(ctx, cc, "Efek Gambar", "Efek", "aiedit", imageStyleLabels, distinctStyles(dynamicEditAliases()), vision.EditList(prefix))
 			}
 			editArg = strings.ToLower(args[0])
 			// edit + optional prompt text.

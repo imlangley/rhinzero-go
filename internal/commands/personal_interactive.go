@@ -48,40 +48,60 @@ func personalItemPosition(selector string) (int, bool) {
 	return position, true
 }
 
+// personalListSection wraps one row in its own purpose+index section. The
+// heading never echoes user text, so emoji/newlines stay in the row fields.
+func personalListSection(title string, row interactive.ListRow) interactive.ListSection {
+	return interactive.ListSection{Title: title, Rows: []interactive.ListRow{row}}
+}
+
+// personalRowTitle bounds the visible row title; the full original text stays
+// in the row description.
+func personalRowTitle(text string) string {
+	oneLine := strings.Join(strings.Fields(text), " ")
+	if oneLine == "" {
+		oneLine = strings.TrimSpace(text)
+	}
+	short, _ := listRowTitleDescription(oneLine)
+	return short
+}
+
 // buildReminderListMessage builds ONE full native list (no pages) whose rows
 // select a reminder by stable role-free id; tapping routes to `.remind show`.
 func buildReminderListMessage(rems []store.Reminder, prefix string) (*waE2E.Message, error) {
-	rows := make([]interactive.ListRow, 0, len(rems))
+	sections := make([]interactive.ListSection, 0, len(rems))
+	facts := make([]string, len(rems))
 	for i, r := range rems {
-		// The ordinal keeps clamped long texts visibly distinct; the body carries
-		// the full text and id.
-		rows = append(rows, interactive.ListRow{
-			Title: listRowTitle(fmt.Sprintf("%d. %s", i+1, r.Text)),
-			RowID: personalReminderShowID(prefix, r.ReminderID),
-		})
+		facts[i] = strings.ReplaceAll(formatPersonalTime(r.DueAt), " · ", ", ")
 	}
-	if len(rows) == 0 {
+	headings, leftovers := listFactHeadings("Pengingat", facts)
+	for i, r := range rems {
+		row := interactive.ListRow{
+			Title:       personalRowTitle(r.Text),
+			Description: listDescription(r.Text, leftovers[i]),
+			RowID:       personalReminderShowID(prefix, r.ReminderID),
+		}
+		sections = append(sections, personalListSection(headings[i], row))
+	}
+	if len(sections) == 0 {
 		return nil, fmt.Errorf("reminder list has no rows")
 	}
-	body := formatReminderList(rems)
-	sections := []interactive.ListSection{{Title: "Reminder", Rows: rows}}
+	body := fmt.Sprintf("%d pengingat tersedia. Pilih pengingat untuk melihat waktu dan aksinya.", len(rems))
 	return interactive.BuildListMessageWithActions(
-		"Pengingat Personal", body, "Pilih Reminder", "",
+		"Pengingat Personal", body, "Pilih Pengingat", "",
 		sections, nil, nil)
 }
 
 // checklistListBody is the status body of the full checklist picker. The
 // checklists themselves live in the rows, so one message holds the whole set.
 func checklistListBody(count int) string {
-	return uiCard("Checklist Personal",
-		uiFact("Jumlah", fmt.Sprint(count)),
-		uiNote("Ketuk checklist untuk membuka detail item."))
+	return fmt.Sprintf("%d checklist tersedia. Pilih satu untuk membuka itemnya.", count)
 }
 
 // buildChecklistListMessage builds ONE full native list whose rows select a
 // stable checklist by role-free id; selecting a row routes to `.checklist show`.
 func buildChecklistListMessage(lists []store.Checklist, prefix string) (*waE2E.Message, error) {
-	rows := make([]interactive.ListRow, 0, len(lists))
+	sections := make([]interactive.ListSection, 0, len(lists))
+	facts := make([]string, len(lists))
 	for i, c := range lists {
 		done := 0
 		for _, it := range c.Items {
@@ -89,18 +109,26 @@ func buildChecklistListMessage(lists []store.Checklist, prefix string) (*waE2E.M
 				done++
 			}
 		}
-		// The ordinal keeps duplicate/long titles visibly unambiguous; the body
-		// fallback carries the full title, id and progress.
-		rows = append(rows, interactive.ListRow{
-			Title: listRowTitle(fmt.Sprintf("%d. %s", i+1, c.Title)),
-			RowID: personalShowID(prefix, c.ChecklistID),
-		})
+		facts[i] = fmt.Sprintf("%d dari %d selesai", done, len(c.Items))
 	}
-	if len(rows) == 0 {
+	headings, leftovers := listFactHeadings("Checklist", facts)
+	for i, c := range lists {
+		title := personalRowTitle(c.Title)
+		desc := ""
+		if full := strings.TrimSpace(c.Title); !strings.Contains(title, full) {
+			desc = full
+		}
+		row := interactive.ListRow{
+			Title:       title,
+			Description: listDescription(desc, leftovers[i]),
+			RowID:       personalShowID(prefix, c.ChecklistID),
+		}
+		sections = append(sections, personalListSection(headings[i], row))
+	}
+	if len(sections) == 0 {
 		return nil, fmt.Errorf("checklist list has no rows")
 	}
 	body := checklistListBody(len(lists))
-	sections := []interactive.ListSection{{Title: "Checklist", Rows: rows}}
 	return interactive.BuildListMessageWithActions(
 		"Checklist Personal", body, "Pilih Checklist", "",
 		sections, nil, nil)
@@ -116,44 +144,35 @@ func formatChecklistDetail(c store.Checklist, receipt string) string {
 			done++
 		}
 	}
-	var rows []string
-	if receipt != "" {
-		rows = append(rows, receipt)
-	}
-	rows = append(rows,
-		uiFact("Judul", c.Title),
-		uiFact("ID", c.ChecklistID),
-		uiFact("Progres", fmt.Sprintf("%d/%d", done, len(c.Items))),
-	)
+	rows := make([]string, 0, len(c.Items))
 	for _, it := range c.Items {
 		rows = append(rows, personalChecklistItemRow(it))
 	}
-	return uiCard("Checklist", rows...)
+	return uiJoin(receipt,
+		uiBold(c.Title)+"\n"+fmt.Sprintf("%d dari %d selesai", done, len(c.Items)),
+		strings.Join(rows, "\n"))
 }
 
 // buildChecklistDetailMessage builds ONE complete detail: the body above plus
-// every item's actions. Open items offer "+Selesai <n>"; every item offers
-// "Hapus <n>" so a done item can still be removed without an undo path.
+// every item's actions. Open items offer "Selesaikan item <n>"; every item offers
+// "Hapus item <n>" so a done item can still be removed without an undo path.
 func buildChecklistDetailMessage(c store.Checklist, prefix, receipt string) (*waE2E.Message, error) {
-	var markRows, deleteRows []interactive.ListRow
+	sections := make([]interactive.ListSection, 0, len(c.Items)*2)
 	for _, it := range c.Items {
 		if !it.Done {
-			markRows = append(markRows, interactive.ListRow{
-				Title: fmt.Sprintf("+Selesai %d", it.Position),
-				RowID: personalDoneItemID(prefix, c.ChecklistID, it.Position),
-			})
+			row := interactive.ListRow{
+				Title:       fmt.Sprintf("Selesaikan item %d", it.Position),
+				Description: it.Text,
+				RowID:       personalDoneItemID(prefix, c.ChecklistID, it.Position),
+			}
+			sections = append(sections, personalListSection(fmt.Sprintf("Item %d belum selesai", it.Position), row))
 		}
-		deleteRows = append(deleteRows, interactive.ListRow{
-			Title: fmt.Sprintf("Hapus %d", it.Position),
-			RowID: personalDeleteItemID(prefix, c.ChecklistID, it.Position),
-		})
-	}
-	var sections []interactive.ListSection
-	if len(markRows) > 0 {
-		sections = append(sections, interactive.ListSection{Title: "Tandai Selesai", Rows: markRows})
-	}
-	if len(deleteRows) > 0 {
-		sections = append(sections, interactive.ListSection{Title: "Hapus Item", Rows: deleteRows})
+		row := interactive.ListRow{
+			Title:       fmt.Sprintf("Hapus item %d", it.Position),
+			Description: it.Text,
+			RowID:       personalDeleteItemID(prefix, c.ChecklistID, it.Position),
+		}
+		sections = append(sections, personalListSection(fmt.Sprintf("Keluarkan item %d dari daftar", it.Position), row))
 	}
 	if len(sections) == 0 {
 		return nil, fmt.Errorf("checklist detail has no actions")
@@ -238,15 +257,13 @@ func personalCancelSeriesID(prefix, seriesID string) string {
 
 // formatReminderSeriesCreated is the one-message series receipt body.
 func formatReminderSeriesCreated(s store.ReminderSeries) string {
-	return uiCard("Pengingat Personal",
-		"seri reminder jadi.",
-		uiFact("ID", s.SeriesID),
+	return uiJoin("pengingat berulangnya udah gua simpan ya.", uiCard("",
 		uiFact("Isi", s.Text),
+		uiFact("Jadwal", resultCardLabel(s.Schedule)),
 		uiFact("Jumlah", fmt.Sprintf("%d kali", s.TotalCount)),
-		uiFact("Jadwal", s.Schedule),
 		uiFact("Mulai", formatPersonalTime(s.FirstDueAt)),
 		uiFact("Terakhir", formatPersonalTime(s.LastDueAt)),
-		uiFact("Status", s.Status))
+		uiFact("Status", personalStatus(s.Status))))
 }
 
 // replyRemindSeriesCreated sends ONE complete creation message (status + id +
@@ -257,8 +274,8 @@ func (d *Deps) replyRemindSeriesCreated(ctx context.Context, cc *dispatch.Comman
 	fallback := body + "\n" + uiCommand(personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID))
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return interactive.BuildNativeFlowQuickReplies("Pengingat Personal", body, "Seri",
-				[]interactive.QuickReply{{Title: "Batalkan seri", ID: personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID)}})
+			return interactive.BuildNativeFlowQuickReplies("Pengingat Personal", body, "",
+				[]interactive.QuickReply{{Title: "Batalkan Seri", ID: personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID)}})
 		},
 		fallback, "seri reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
 }
@@ -266,25 +283,22 @@ func (d *Deps) replyRemindSeriesCreated(ctx context.Context, cc *dispatch.Comman
 // formatReminderShow is the owner-only reminder detail body.
 func formatReminderShow(r store.Reminder, series *store.ReminderSeries) string {
 	rows := []string{
-		uiFact("ID", r.ReminderID),
 		uiFact("Isi", r.Text),
-		uiFact("Status", r.Status),
+		uiFact("Status", personalStatus(r.Status)),
 		uiFact("Waktu", formatPersonalTime(r.DueAt)),
 	}
 	if r.SeriesID != "" {
 		rows = append(rows,
-			uiFact("Seri", r.SeriesID),
-			uiFact("Kejadian", fmt.Sprint(r.OccurrenceIndex)),
-			uiFact("Versi", fmt.Sprint(r.OccurrenceVersion)))
+			uiFact("Pengulangan", fmt.Sprintf("ke-%d", r.OccurrenceIndex)))
 	}
 	if r.CancelReason != "" {
 		rows = append(rows, uiFact("Alasan", r.CancelReason))
 	}
 	if series != nil {
 		rows = append(rows,
-			uiFact("Jadwal", series.Schedule),
+			uiFact("Jadwal", resultCardLabel(series.Schedule)),
 			uiFact("Jumlah", fmt.Sprintf("%d kali", series.TotalCount)),
-			uiFact("Seri status", series.Status))
+			uiFact("Status seri", personalStatus(series.Status)))
 	}
 	return uiCard("Pengingat Personal", rows...)
 }
@@ -299,14 +313,17 @@ func reminderShowButtons(prefix string, r store.Reminder, series *store.Reminder
 	var buttons []interactive.QuickReply
 	if r.SeriesID != "" && series != nil && series.Status != store.ReminderSeriesCancelled &&
 		(r.Status == store.ReminderSent || r.Status == store.ReminderFailed) {
-		buttons = append(buttons, interactive.QuickReply{Title: "Tunda 15m", ID: personalSnoozeID(prefix, r.ReminderID, r.OccurrenceVersion)})
+		buttons = append(buttons, interactive.QuickReply{Title: "Tunda 15 Menit", ID: personalSnoozeID(prefix, r.ReminderID, r.OccurrenceVersion)})
 	}
 	switch r.Status {
 	case store.ReminderPending, store.ReminderSending, store.ReminderSent, store.ReminderFailed:
 		buttons = append(buttons, interactive.QuickReply{Title: "Selesai", ID: personalDoneVersionID(prefix, r.ReminderID, r.OccurrenceVersion)})
 	}
+	if r.SeriesID == "" && r.Status == store.ReminderPending {
+		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan", ID: personalPrefix(prefix) + "remind delete " + r.ReminderID})
+	}
 	if r.SeriesID != "" && series != nil && series.Status != store.ReminderSeriesCancelled {
-		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan seri", ID: personalCancelSeriesID(prefix, r.SeriesID)})
+		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan Seri", ID: personalCancelSeriesID(prefix, r.SeriesID)})
 	}
 	return buttons
 }
@@ -318,7 +335,7 @@ func (d *Deps) replyReminderShow(ctx context.Context, cc *dispatch.CommandContex
 	buttons := reminderShowButtons(cc.Envelope.Prefix, r, series)
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return buildReminderActionsMessage(body, "Aksi", buttons)
+			return buildReminderActionsMessage(body, "", buttons)
 		},
 		personalActionFallback(body, buttons), "detail reminder-nya udah gua kirim ke DM lu.")
 }
@@ -326,10 +343,9 @@ func (d *Deps) replyReminderShow(ctx context.Context, cc *dispatch.CommandContex
 // formatReminderSeriesShow is the owner-only series detail body.
 func formatReminderSeriesShow(s store.ReminderSeries) string {
 	return uiCard("Pengingat Personal",
-		uiFact("ID", s.SeriesID),
 		uiFact("Isi", s.Text),
-		uiFact("Status", s.Status),
-		uiFact("Jadwal", s.Schedule),
+		uiFact("Status", personalStatus(s.Status)),
+		uiFact("Jadwal", resultCardLabel(s.Schedule)),
 		uiFact("Jumlah", fmt.Sprintf("%d kali", s.TotalCount)),
 		uiFact("Mulai", formatPersonalTime(s.FirstDueAt)),
 		uiFact("Terakhir", formatPersonalTime(s.LastDueAt)))
@@ -341,11 +357,11 @@ func (d *Deps) replyReminderSeriesShow(ctx context.Context, cc *dispatch.Command
 	body := formatReminderSeriesShow(s)
 	var buttons []interactive.QuickReply
 	if s.Status != store.ReminderSeriesCancelled {
-		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan seri", ID: personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID)})
+		buttons = append(buttons, interactive.QuickReply{Title: "Batalkan Seri", ID: personalCancelSeriesID(cc.Envelope.Prefix, s.SeriesID)})
 	}
 	return d.replyPersonalComplete(ctx, cc,
 		func() (*waE2E.Message, error) {
-			return buildReminderActionsMessage(body, "Aksi", buttons)
+			return buildReminderActionsMessage(body, "", buttons)
 		},
 		personalActionFallback(body, buttons), "detail seri reminder-nya udah gua kirim ke DM lu.")
 }

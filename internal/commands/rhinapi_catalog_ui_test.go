@@ -51,13 +51,13 @@ func TestCatalogMenuGuidanceCostAndGroupFooter(t *testing.T) {
 			interactiveText += button.GetButtonParamsJSON() + "\n"
 		}
 	}
-	for _, want := range []string{"*Anime*", "1 kredit tiap ambil data", "pindah halaman gratis", ".anime search <judul>", "Rekomendasi", "Sedang tayang", "Jadwal rilis", "Cari judul"} {
+	for _, want := range []string{"Anime pilihan", "1 kredit", "hasil yang sudah ada gratis", "Rekomendasi", "Sedang Tayang", "Jadwal Rilis", "Cari Judul"} {
 		if !strings.Contains(interactiveText, want) {
 			t.Errorf("menu missing %q in body/buttons:\n%s", want, interactiveText)
 		}
 	}
 	footer := catalogInteractive(t, msg).GetFooter().GetText()
-	if !strings.Contains(footer, "tombol buat yang nyari") {
+	if footer != "" {
 		t.Fatalf("group menu footer = %q", footer)
 	}
 	pages := (&catalogAnimeDomain).menuPages(".")
@@ -87,13 +87,9 @@ func TestCatalogCachedCardDeckUsesMediaHeadersAndDetailButton(t *testing.T) {
 	}
 	listMsg := h.messages()[0]
 	body := nativeBody(t, listMsg)
-	for _, want := range []string{"1. Judul Satu", "2. Judul Dua", "Detail #1", "Detail #2", "*Anime*"} {
-		if !strings.Contains(body, want) && !strings.Contains(listMsg.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetBody().GetText(), want) {
-			// Row labels ride the native list button params rather than body.
-			if !strings.Contains(strings.Join(nativeListRowIDs(t, listMsg), " "), want) && want != "Detail #1" && want != "Detail #2" {
-				t.Errorf("list missing %q:\n%s", want, body)
-			}
-		}
+	rows := pickerListRows(t, listMsg)
+	if len(rows) != 2 || rows[0].Title != "Judul Satu" || rows[1].Title != "Judul Dua" || strings.Contains(body, "Judul Satu") {
+		t.Fatalf("wrong cached choices or echoed overview: %v", rows)
 	}
 	// The list page has a free "Lihat kartu" quick reply; tapping it must not fetch.
 	ids := pickerQuickIDs(t, listMsg)
@@ -127,6 +123,58 @@ func TestCatalogCachedCardDeckUsesMediaHeadersAndDetailButton(t *testing.T) {
 	}
 }
 
+func TestCatalogBoundEpisodeDestinationsAndOneShotAction(t *testing.T) {
+	h := newCatHarness(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/detail") {
+			return catOK(`{"title":"Serial","episodes":[{"id":"e7","title":"Bab Tujuh","number":"7","date":"2026-12-03","stream_url":"https://example.com/watch/7","download_url":"https://example.com/file/7"}]}`), nil
+		}
+		return catOK(`{"title":"Bab Tujuh","stream_url":"https://example.com/watch/7","next":"https://example.com/watch/8","prev":"http://127.0.0.1/private"}`), nil
+	})
+	if err := h.invoke("anime", "detail", "--id", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	root := h.messages()[0]
+	if strings.Contains(nativeBody(t, root), "Bab Tujuh") {
+		t.Fatal("episode repeated in intro")
+	}
+	var id string
+	for _, r := range pickerListRows(t, root) {
+		if r.Title == "Bab Tujuh" {
+			id = r.ID
+		}
+	}
+	if id == "" {
+		t.Fatal("missing episode row")
+	}
+	if _, err := pickerTap(t, h.router, h.reply, h.env, id); err != nil {
+		t.Fatal(err)
+	}
+	detail := h.messages()[1]
+	if len(h.rt.snapshot()) != 1 || !strings.Contains(nativeBody(t, detail), "3 Desember 2026") {
+		t.Fatal("cached episode lost metadata or refetched")
+	}
+	assertResultCTA(t, detail, "Tonton Episode", "https://example.com/watch/7")
+	assertResultCTA(t, detail, "Unduh Episode", "https://example.com/file/7")
+	actions := pickerListRows(t, detail)
+	if len(actions) != 1 {
+		t.Fatal("missing explicit episode fetch")
+	}
+	if _, err := pickerTap(t, h.router, h.reply, h.env, actions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pickerTap(t, h.router, h.reply, h.env, actions[0].ID); err == nil {
+		t.Fatal("replayed episode")
+	}
+	if len(h.rt.snapshot()) != 2 || len(h.execRaw) != 1 || !strings.Contains(h.execRaw[0], "--id e7") {
+		t.Fatal("episode action binding")
+	}
+	result := h.messages()[2]
+	if strings.Contains(result.String(), "127.0.0.1") || strings.Contains(nativeBody(t, result), "://") {
+		t.Fatal("unsafe or raw destination")
+	}
+	assertResultCTA(t, result, "Episode Berikutnya", "https://example.com/watch/8")
+}
+
 func TestCatalogDetailCTAAndNoAttribution(t *testing.T) {
 	h := newCatHarness(t, func(*http.Request) (*http.Response, error) {
 		return catOK(`{"title":"Judul","url":"https://example.invalid/detail","platform":"secret-platform","genres":["Aksi"]}`), nil
@@ -143,7 +191,7 @@ func TestCatalogDetailCTAAndNoAttribution(t *testing.T) {
 		t.Fatalf("detail still prints raw URL in body:\n%s", body)
 	}
 	links := catalogCTALinks(msg)
-	if len(links) != 1 || !strings.Contains(links[0], "https://example.invalid/detail") || !strings.Contains(links[0], "Buka halaman") {
+	if len(links) != 1 || !strings.Contains(links[0], "https://example.invalid/detail") || !strings.Contains(links[0], "Buka Halaman") {
 		t.Fatalf("detail CTA = %v", links)
 	}
 }

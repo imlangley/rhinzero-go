@@ -61,6 +61,51 @@ func TestListUserUnresolvedDistinctLIDsTraceable(t *testing.T) {
 	}
 }
 
+func TestListUserNativeRosterScopeAndCompleteness(t *testing.T) {
+	h := newOwnerHarness(t)
+	sender := &pickerTestSender{}
+	h.deps.InteractiveSender = sender
+	h.deps.RhinAPIPicker = NewRhinAPIPicker(h.deps)
+	for i := range listPageSize + 3 {
+		if _, err := h.db.GetOrCreateProfile(context.Background(), fmt.Sprintf("1500000000%05d@lid", i), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cc, err := h.call(ownerEnv("listuser"))
+	if err != nil || len(sender.sent) != 1 || len(h.msgr.replies) != 0 {
+		t.Fatalf("native owner roster: %v", err)
+	}
+	rows := pickerListRows(t, sender.sent[0].msg)
+	if len(rows) != listPageSize+3 || strings.Contains(nativeBody(t, sender.sent[0].msg), "@lid") {
+		t.Fatal("missing roster entries or identities echoed in intro")
+	}
+	router := pickerRouter(t, h.deps.RhinAPIPicker)
+	for _, env := range []ingest.Envelope{pickerEnvelope(cc.Envelope.ChatJID, userJID), pickerEnvelope("other@g.us", cc.Envelope.SenderJID)} {
+		_, err := pickerTap(t, router, h.msgr, env, rows[0].ID)
+		pickerRequireUsage(t, err, "foreign roster tap")
+	}
+	if len(h.msgr.replies) != 0 || len(sender.sent) != 1 {
+		t.Fatal("foreign tap disclosed a private record")
+	}
+	for _, row := range rows {
+		if strings.Contains(row.ID, "@") || strings.Contains(row.SecTitle, "@") {
+			t.Fatal("identity escaped into heading or callback")
+		}
+		if _, err := pickerTap(t, router, h.msgr, cc.Envelope, row.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := strings.Join(h.msgr.replies, "\n")
+	if len(h.msgr.replies) != len(rows) || strings.Count(all, "*Paket*:") != len(rows) {
+		t.Fatal("wrong number of complete records")
+	}
+	for i := range rows {
+		if strings.Count(all, fmt.Sprintf("1500000000%05d@lid", i)) != 1 {
+			t.Fatal("missing or duplicate opaque identity")
+		}
+	}
+}
+
 // TestListUserVerifiedMappingShowsFullPN proves a stored PN/LID mapping is used
 // when it is unambiguous, while an ambiguous mapping never attributes a PN.
 func TestListUserVerifiedMappingShowsFullPN(t *testing.T) {
@@ -200,18 +245,15 @@ func TestListUserCompleteTooLargeIsExplicit(t *testing.T) {
 		}
 	}
 	out := h.reply(ownerEnv("listuser"))
-	if !strings.Contains(out, "terlalu besar") || !strings.Contains(out, "`.listuser 1`") {
+	if !strings.Contains(out, "belum muat") || !strings.Contains(out, "`.listuser afk`") {
 		t.Fatalf("oversized complete list not explicit: %q", out)
 	}
-	if strings.Contains(out, "Plan:") {
+	if strings.Contains(out, "*Paket*:") {
 		t.Fatalf("oversized reply silently cropped a partial list: %q", out)
 	}
 	page := h.reply(ownerEnv("listuser", "1"))
-	if n := strings.Count(page, "Plan:"); n != listPageSize {
-		t.Fatalf("explicit page compatibility rows = %d, want %d", n, listPageSize)
-	}
-	if !strings.Contains(page, ".listuser 2") {
-		t.Fatalf("explicit page missing next hint: %q", page)
+	if page != out || strings.Contains(page, "halaman") {
+		t.Fatal("legacy invocation bypassed the complete-list bound")
 	}
 }
 
@@ -277,7 +319,7 @@ func TestListUserRoleCreditsIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.reply(ownerEnv("listuser"))
-	for _, want := range []string{"Plan: pro", "Topup: 77", "XP: 9", "· Banned"} {
+	for _, want := range []string{"*Paket*: pro", "*Isi ulang*: 77", "*XP*: 9", "· Diblokir"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("owner list lost %q: %q", want, out)
 		}

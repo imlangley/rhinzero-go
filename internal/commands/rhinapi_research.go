@@ -20,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 )
 
 const (
@@ -67,15 +68,15 @@ var rhinapiStalkTargets = []rhinapiStalkTarget{
 	{platform: "github", command: "cekgithub", label: "GitHub", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
 	{platform: "youtube", command: "cekyoutube", label: "YouTube", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
 	{platform: "discord", command: "cekdiscord", label: "Discord", argsHint: "<id>", argKind: rhinapiStalkArgsUsername},
-	{platform: "mlbb", command: "cekmlbb", label: "MLBB", argsHint: "<id> <zone>", argKind: rhinapiStalkArgsGameZoneRequired},
+	{platform: "mlbb", command: "cekmlbb", label: "MLBB", argsHint: "<id> <server>", argKind: rhinapiStalkArgsGameZoneRequired},
 	{platform: "facebook", command: "cekfacebook", label: "Facebook", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
-	{platform: "roblox", command: "cekroblox", label: "Roblox", argsHint: "<username|id>", argKind: rhinapiStalkArgsUsername},
-	{platform: "freefire", command: "cekfreefire", label: "Free Fire", argsHint: "<id> [zone]", argKind: rhinapiStalkArgsGameZoneOptional},
+	{platform: "roblox", command: "cekroblox", label: "Roblox", argsHint: "<username atau id>", argKind: rhinapiStalkArgsUsername},
+	{platform: "freefire", command: "cekfreefire", label: "Free Fire", argsHint: "<id> [server]", argKind: rhinapiStalkArgsGameZoneOptional},
 	{platform: "pinterest", command: "cekpinterest", label: "Pinterest", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
 	{platform: "threads", command: "cekthreads", label: "Threads", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
 	{platform: "spotify", command: "cekspotify", label: "Spotify", argsHint: "<username>", argKind: rhinapiStalkArgsUsername},
 	{platform: "genshin", command: "cekgenshin", label: "Genshin Impact", argsHint: "<uid> [server]", argKind: rhinapiStalkArgsGameZoneOptional},
-	{platform: "hok", command: "cekhok", label: "Honor of Kings", argsHint: "<id> [zone]", argKind: rhinapiStalkArgsGameZoneOptional},
+	{platform: "hok", command: "cekhok", label: "Honor of Kings", argsHint: "<id> [server]", argKind: rhinapiStalkArgsGameZoneOptional},
 	{platform: "coc", command: "cekcoc", label: "Clash of Clans", argsHint: "<tag>", argKind: rhinapiStalkArgsGameID},
 	{platform: "8ballpool", command: "cek8ballpool", label: "8 Ball Pool", argsHint: "<id>", argKind: rhinapiStalkArgsGameID},
 	{platform: "stumbleguys", command: "cekstumbleguys", label: "Stumble Guys", argsHint: "<id>", argKind: rhinapiStalkArgsGameID},
@@ -228,15 +229,15 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 		// Hidden legacy route keeps `.stalk <platform> ...` and the AI action
 		// working; the visible catalog lists the unambiguous per-platform words.
 		{Name: "stalk", Category: "profil", Hidden: true, FreeMenuArgs: stalkFree, Handler: rhinapiStalkHandler(deps)},
-		{Name: "cari", Category: "search", Description: "Cari katalog publik (musik, resep, npm, dll)",
+		{Name: "cari", Category: "search", Description: "Cari musik, resep, aplikasi, dan lainnya",
 			FreeMenuArgs: cariFree,
 			Usage:        []string{"{c}cari <katalog> <kata kunci>", "{c}cari"},
 			Handler:      rhinapiCariHandler(deps)},
-		{Name: "carivideo", Category: "search", Description: "Cari video YouTube/TikTok",
+		{Name: "carivideo", Category: "search", Description: "Cari video YouTube atau TikTok",
 			FreeMenuArgs: videoFree,
 			Usage:        []string{"{c}carivideo <youtube|tiktok> <kata kunci>", "{c}carivideo"},
 			Handler:      rhinapiCariVideoHandler(deps)},
-		{Name: "kbbi", Category: "search", Description: "Cari arti kata di KBBI",
+		{Name: "kbbi", Category: "search", Description: "Cari arti kata",
 			Usage:   []string{"{c}kbbi <kata>"},
 			Handler: rhinapiKBBIHandler(deps)},
 	}
@@ -244,7 +245,7 @@ func RegisterRhinAPIResearchCommands(reg *dispatch.Registry, deps *Deps) error {
 		specs = append(specs, dispatch.RouteSpec{
 			Name:         target.command,
 			Category:     "profil",
-			Description:  "cek profil publik " + target.label,
+			Description:  "Cek profil publik " + target.label,
 			Usage:        []string{rhinapiStalkUsage("{c}", target)},
 			FreeMenuArgs: []string{""},
 			Handler:      rhinapiStalkTargetHandler(deps, target),
@@ -269,6 +270,12 @@ func rhinapiStalkTargetByPlatform(platform string) (rhinapiStalkTarget, bool) {
 
 func rhinapiStalkUsage(prefix string, target rhinapiStalkTarget) string {
 	return prefix + target.command + " " + target.argsHint
+}
+
+// rhinapiStalkHelp tells which identifier a platform needs, optionally after a
+// short reason.
+func rhinapiStalkHelp(prefix, reason string, target rhinapiStalkTarget) error {
+	return &dispatch.UsageError{Message: uiJoin(fallback(reason, "Cek profil publik "+target.label+"."), usageSteps(rhinapiStalkUsage(prefix, target)))}
 }
 
 func rhinapiResearchClient(deps *Deps) (*rhinapi.Client, error) {
@@ -303,12 +310,12 @@ func rhinapiStalkHandler(deps *Deps) dispatch.HandlerFunc {
 		target, ok := rhinapiStalkTargetByPlatform(strings.ToLower(strings.TrimSpace(args[0])))
 		if !ok {
 			if len(args) == 1 {
-				return &dispatch.UsageError{Message: "platformnya ga dikenal nih. ketik " + prefix + "stalk buat lihat daftar perintah ya."}
+				return &dispatch.UsageError{Message: "platformnya ga dikenal nih. ketik " + uiCommand(prefix+"stalk") + " buat lihat semua platform ya."}
 			}
-			return &dispatch.UsageError{Message: "platformnya ga dikenal nih. format: " + prefix + "stalk <platform> <username|id> [zone]"}
+			return &dispatch.UsageError{Message: "platformnya ga dikenal nih. ketik " + uiCommand(prefix+"stalk") + " buat lihat semua platform ya."}
 		}
 		if len(args) == 1 {
-			return &dispatch.UsageError{Message: "format: " + rhinapiStalkUsage(prefix, target)}
+			return rhinapiStalkHelp(prefix, "", target)
 		}
 		return rhinapiStalkLookup(ctx, cc, deps, target, args[1:])
 	}
@@ -322,22 +329,21 @@ func rhinapiStalkTargetHandler(deps *Deps, target rhinapiStalkTarget) dispatch.H
 
 func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, args []string) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	hint := rhinapiStalkUsage(prefix, target)
 	switch target.argKind {
 	case rhinapiStalkArgsUsername, rhinapiStalkArgsGameID:
 		if len(args) != 1 {
-			return &dispatch.UsageError{Message: "format: " + hint}
+			return rhinapiStalkHelp(prefix, "", target)
 		}
 	case rhinapiStalkArgsGameZoneOptional:
 		if len(args) < 1 || len(args) > 2 {
-			return &dispatch.UsageError{Message: "format: " + hint}
+			return rhinapiStalkHelp(prefix, "", target)
 		}
 	case rhinapiStalkArgsGameZoneRequired:
 		if len(args) != 2 {
-			return &dispatch.UsageError{Message: "format: " + hint + " (zone wajib ya)"}
+			return rhinapiStalkHelp(prefix, "ID dan nomor servernya harus diisi dua-duanya ya.", target)
 		}
 	default:
-		return &dispatch.UsageError{Message: "format: " + hint}
+		return rhinapiStalkHelp(prefix, "", target)
 	}
 	username := strings.TrimSpace(args[0])
 	zone := ""
@@ -349,7 +355,7 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	}
 	if !rhinapiResearchHandle(username, rhinapiResearchMaxUsernameRunes) ||
 		(zone != "" && !rhinapiResearchHandle(zone, rhinapiResearchMaxZoneRunes)) {
-		return &dispatch.UsageError{Message: "username, ID, atau zonanya ga valid nih. format: " + hint}
+		return rhinapiStalkHelp(prefix, "username, ID, atau servernya ada karakter yang ga bisa dipakai nih.", target)
 	}
 	client, err := rhinapiResearchClient(deps)
 	if err != nil {
@@ -366,8 +372,8 @@ func rhinapiStalkLookup(ctx context.Context, cc *dispatch.CommandContext, deps *
 	return rhinapiStalkDeliver(ctx, cc, deps, target, payload)
 }
 
-// rhinapiStalkDeliver uses the proven cached native picker for TikTok as a
-// compatibility mitigation; other platforms keep their existing carousel path.
+// rhinapiStalkDeliver prefers native cards, then cached details for overflow
+// or a failed pre-send preparation. A one-card result keeps its real image.
 func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, target rhinapiStalkTarget, profile rhinapiResearchProfile) error {
 	if err := rhinapiProfileValidate(profile); err != nil {
 		return rhinapiResearchPageError(err)
@@ -376,26 +382,39 @@ func rhinapiStalkDeliver(ctx context.Context, cc *dispatch.CommandContext, deps 
 	if len(sections) == 0 || len(cards) == 0 {
 		return rhinapiResearchPageError(errResearchEmpty)
 	}
-	if target.platform == "tiktok" {
-		picker, err := rhinapiResearchPicker(deps)
+	heading := rhinapiProfileHeading(target)
+	if len(cards) == 1 && deps != nil {
+		handled, err := deps.rhinapiProfileDeliverSingle(ctx, cc, heading, cards[0])
 		if err != nil {
 			return err
 		}
-		pages, err := rhinapiProfileListPages(rhinapiProfileHeading(target), sections)
+		if handled {
+			return nil
+		}
+	} else if len(cards) <= rhinapiCardMaxCards {
+		handled, err := rhinapiStalkSendCards(ctx, cc, deps, target, cards)
 		if err != nil {
 			return err
 		}
-		cc.MarkNoRetry()
-		return picker.Show(ctx, cc, "Profil TikTok", pages)
+		if handled {
+			return nil
+		}
 	}
-	handled, err := rhinapiStalkSendCards(ctx, cc, deps, target, cards)
-	if err != nil {
-		return err
+	choices := rhinapiProfileDetails(cards, sections)
+	fallback := rhinapiProfileCompleteText(heading, sections)
+	if deps != nil && deps.RhinAPIPicker != nil && deps.InteractiveSender != nil && len(choices) > 0 {
+		return deps.replyRecords(ctx, cc, heading, "Rincian", choices, fallback)
 	}
-	if handled {
-		return nil
+	var links []interactive.CTA
+	for _, section := range sections {
+		if cta, ok := rhinapiProfileValidCTA(section.CTAURL, section.CTALabel); ok {
+			links = append(links, cta)
+		}
 	}
-	return rhinapiStalkSendComplete(ctx, cc, rhinapiProfileCompleteText(rhinapiProfileHeading(target), sections))
+	if len(links) > 0 {
+		return deps.replyResultLinks(ctx, cc, heading, fallback, links)
+	}
+	return rhinapiStalkSendComplete(ctx, cc, fallback)
 }
 
 func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
@@ -407,17 +426,17 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("pilih katalog", prefix+"cari <katalog> <kata kunci>", "cari", rhinapiResearchCatalogSources)
+			pages := []RhinAPIPage{{Body: "Pilih katalog yang mau dicari.", Choices: labelledChoices(catalogSourceLabels, "cari", rhinapiResearchCatalogSources)}}
 			if err := picker.Show(ctx, cc, "Cari", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
 		}
 		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchCatalogSources, strings.ToLower(strings.TrimSpace(args[0]))) {
-			return &dispatch.UsageError{Message: prefix + "cari <katalog> <kata kunci>"}
+			return rhinapiSearchHelp(prefix, "cari", strings.ToLower(strings.TrimSpace(args[0])))
 		}
 		if len(args) < 2 {
-			return &dispatch.UsageError{Message: "format: " + prefix + "cari <katalog> <kata kunci>"}
+			return &dispatch.UsageError{Message: "katalog itu ga ada nih. ketik " + uiCommand(prefix+"cari") + " buat lihat semua katalog ya."}
 		}
 		source := strings.ToLower(strings.TrimSpace(args[0]))
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
@@ -456,17 +475,17 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			pages := rhinapiResearchMenuPages("pilih platform video", prefix+"carivideo <youtube|tiktok> <kata kunci>", "carivideo", rhinapiResearchVideoSources)
+			pages := []RhinAPIPage{{Body: "Pilih tempat mencari video.", Choices: labelledChoices(catalogSourceLabels, "carivideo", rhinapiResearchVideoSources)}}
 			if err := picker.Show(ctx, cc, "Cari Video", pages); err != nil {
 				return err
 			}
 			return &dispatch.UsageError{}
 		}
 		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchVideoSources, rhinapiResearchVideoSource(args[0])) {
-			return &dispatch.UsageError{Message: prefix + "carivideo <youtube|tiktok> <kata kunci>"}
+			return rhinapiSearchHelp(prefix, "carivideo", rhinapiResearchVideoSource(args[0]))
 		}
 		if len(args) < 2 {
-			return &dispatch.UsageError{Message: "format: " + prefix + "carivideo <youtube|tiktok> <kata kunci>"}
+			return &dispatch.UsageError{Message: commandUsage("Cari video YouTube atau TikTok.", prefix+"carivideo youtube <kata kunci>", prefix+"carivideo tiktok <kata kunci>")}
 		}
 		source := rhinapiResearchVideoSource(args[0])
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
@@ -484,11 +503,11 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		}
 		var payload rhinapiResearchVideoPayload
 		params := url.Values{"platform": {source}, "q": {query}}
-		meta, err := client.Get(ctx, rhinapiResearchCapabilityVideo, params, rhinapiResearchMaxOutputBytes, &payload)
+		_, err = client.Get(ctx, rhinapiResearchCapabilityVideo, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
 			return providerFailureNote(fmt.Errorf("carivideo: %w", err))
 		}
-		pages, err := rhinapiResearchVideoPages(meta.Provider, prefix+"carivideo <youtube|tiktok> <kata kunci>", payload.Items)
+		pages, err := rhinapiResearchVideoPages(payload.Items)
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
@@ -501,7 +520,7 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		args := cc.Envelope.Args
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		if len(args) == 0 {
-			return &dispatch.UsageError{Message: "format: " + prefix + "kbbi <kata>"}
+			return &dispatch.UsageError{Message: commandUsage("Cari arti kata.", prefix+"kbbi <kata>")}
 		}
 		word := strings.TrimSpace(strings.Join(args, " "))
 		if !rhinapiResearchValidField(word, rhinapiResearchMaxWordRunes) {
@@ -517,11 +536,11 @@ func rhinapiKBBIHandler(deps *Deps) dispatch.HandlerFunc {
 		}
 		var payload rhinapiResearchDictionary
 		params := url.Values{"q": {word}}
-		meta, err := client.Get(ctx, rhinapiResearchCapabilityDictionary, params, rhinapiResearchMaxOutputBytes, &payload)
+		_, err = client.Get(ctx, rhinapiResearchCapabilityDictionary, params, rhinapiResearchMaxOutputBytes, &payload)
 		if err != nil {
 			return providerFailureNote(fmt.Errorf("kbbi: %w", err))
 		}
-		pages, err := rhinapiResearchDictionaryPages(prefix+"kbbi <kata>", payload, meta.Provider)
+		pages, err := rhinapiResearchDictionaryPages(payload)
 		if err != nil {
 			return rhinapiResearchPageError(err)
 		}
@@ -604,23 +623,10 @@ func rhinapiResearchPageError(err error) error {
 	return providerFailureNote(fmt.Errorf("rhinapi research payload: %w", err))
 }
 
-func rhinapiResearchMenuPages(heading, hint, command string, values []string) []RhinAPIPage {
-	var pages []RhinAPIPage
-	for start := 0; start < len(values); start += rhinapiResearchMenuRows {
-		end := start + rhinapiResearchMenuRows
-		if end > len(values) {
-			end = len(values)
-		}
-		choices := make([]RhinAPIChoice, 0, end-start)
-		for _, value := range values[start:end] {
-			choices = append(choices, RhinAPIChoice{Title: value, Command: command, RawArgs: value})
-		}
-		pages = append(pages, RhinAPIPage{
-			Body:    uiCard(heading, uiCommand(hint)),
-			Choices: choices,
-		})
-	}
-	return pages
+// rhinapiSearchHelp follows a tapped source: only the keyword is missing.
+func rhinapiSearchHelp(prefix, command, source string) error {
+	label := labelFor(catalogSourceLabels, source)
+	return &dispatch.UsageError{Message: commandUsage(label.purpose+".", prefix+command+" "+source+" <kata kunci>")}
 }
 
 func rhinapiResearchPage(heading string, rows []string, choices []RhinAPIChoice) (RhinAPIPage, error) {
@@ -632,22 +638,11 @@ func rhinapiResearchPage(heading string, rows []string, choices []RhinAPIChoice)
 }
 
 func rhinapiStalkLegacyMenuPages() []RhinAPIPage {
-	var pages []RhinAPIPage
-	for start := 0; start < len(rhinapiStalkTargets); start += rhinapiResearchMenuRows {
-		end := start + rhinapiResearchMenuRows
-		if end > len(rhinapiStalkTargets) {
-			end = len(rhinapiStalkTargets)
-		}
-		choices := make([]RhinAPIChoice, 0, end-start)
-		for _, target := range rhinapiStalkTargets[start:end] {
-			choices = append(choices, RhinAPIChoice{Title: target.command, Command: target.command, RawArgs: ""})
-		}
-		pages = append(pages, RhinAPIPage{
-			Body:    uiCard("PILIH PLATFORM", "pilih platform di bawah, terus kirim username/ID sesuai format ya."),
-			Choices: choices,
-		})
+	choices := make([]RhinAPIChoice, 0, len(rhinapiStalkTargets))
+	for _, target := range rhinapiStalkTargets {
+		choices = append(choices, RhinAPIChoice{Title: target.label, Description: "Butuh " + strings.NewReplacer("<", "", ">", "", "[", "", "]", "").Replace(target.argsHint), Command: target.command})
 	}
-	return pages
+	return []RhinAPIPage{{Body: "Pilih platform untuk melihat cara mengecek profilnya.", Choices: choices, Kind: "Platform"}}
 }
 
 // rhinapiResearchDisplay turns provider text into one clean single-line cell:
@@ -689,64 +684,42 @@ func rhinapiResearchItemPages(heading string, _, _ string, hint string, items []
 	if len(items) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	var pageRows [][]string
-	var rows []string
-	flush := func() {
-		if len(rows) > 0 {
-			pageRows = append(pageRows, rows)
-			rows = nil
-		}
-	}
+	choices := make([]RhinAPIChoice, 0, len(items))
 	for index, item := range items {
 		title := rhinapiResearchDisplay(item.Title, 120)
 		if title == "" {
 			title = rhinapiResearchDisplay(item.Subtitle, 120)
 		}
 		if title == "" {
-			title = "ga ada judul"
+			title = fmt.Sprintf("Hasil %d", index+1)
 		}
-		itemRows := []string{uiItem(fmt.Sprintf("%d. %s", index+1, title))}
-		if subtitle := rhinapiResearchDisplay(item.Subtitle, 160); subtitle != "" && subtitle != title {
-			itemRows = append(itemRows, "   "+uiFact("sub", subtitle))
+		var itemRows []string
+		if subtitle := rhinapiResearchDisplay(item.Subtitle, 400); subtitle != "" && subtitle != title {
+			itemRows = append(itemRows, uiFact("Deskripsi", subtitle))
 		}
-		for factIndex, fact := range rhinapiResearchItemFacts(item) {
-			if factIndex >= 8 {
-				break
-			}
+		for _, fact := range rhinapiResearchItemFacts(item) {
 			value := rhinapiResearchDisplay(fact.value, 160)
 			if value == "" {
 				continue
 			}
-			itemRows = append(itemRows, "   "+uiFact(fact.label, value))
+			itemRows = append(itemRows, uiFact(fact.label, uiMetadata(fact.label, value)))
+		}
+		detail := &RhinAPIDetail{Body: uiCard(title, itemRows...)}
+		if strings.TrimSpace(detail.Body) == "" {
+			detail.Body = title
 		}
 		if url, err := rhinapiResearchPublicURL(item.URL); err == nil && url != "" {
-			itemRows = append(itemRows, "   "+uiFact("tautan", url))
+			detail.CTAs = append(detail.CTAs, interactive.CTA{Text: "Buka Hasil", URL: url})
 		}
-		if poster, err := rhinapiResearchPublicURL(item.Poster); err == nil && poster != "" {
-			itemRows = append(itemRows, "   "+uiFact("poster", poster))
+		if poster, err := rhinapiResearchPublicURL(item.Poster); err == nil && poster != "" && poster != item.URL {
+			detail.CTAs = append(detail.CTAs, interactive.CTA{Text: "Lihat Gambar", URL: poster})
 		}
-		itemRows = append(itemRows, "")
-		trial := append(append([]string(nil), rows...), itemRows...)
-		if len(rows) > 0 && utf8.RuneCountInString(uiCard(heading, trial...)) > rhinapiResearchMaxBodyRunes {
-			flush()
-		}
-		rows = append(rows, itemRows...)
+		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
 	}
-	flush()
-	if len(pageRows) == 0 {
+	if len(choices) == 0 {
 		return nil, errResearchEmpty
 	}
-	last := &pageRows[len(pageRows)-1]
-	*last = append(*last, uiCommand(hint))
-	pages := make([]RhinAPIPage, 0, len(pageRows))
-	for _, pr := range pageRows {
-		page, err := rhinapiResearchPage(heading, pr, nil)
-		if err != nil {
-			return nil, err
-		}
-		pages = append(pages, page)
-	}
-	return pages, nil
+	return resultPages(heading, choices), nil
 }
 
 type rhinapiResearchFact struct {
@@ -800,31 +773,18 @@ func rhinapiResearchFieldFacts(fields rhinapiResearchFields) []rhinapiResearchFa
 	return facts
 }
 
-func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVideoItem) ([]RhinAPIPage, error) {
+func rhinapiResearchVideoPages(items []rhinapiResearchVideoItem) ([]RhinAPIPage, error) {
 	if len(items) == 0 {
 		return nil, errResearchEmpty
 	}
 	if len(items) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	var pages []RhinAPIPage
-	var rows []string
-	flush := func() error {
-		if len(rows) == 0 {
-			return nil
-		}
-		page, err := rhinapiResearchPage("Video", rows, nil)
-		if err != nil {
-			return err
-		}
-		pages = append(pages, page)
-		rows = nil
-		return nil
-	}
+	choices := make([]RhinAPIChoice, 0, len(items))
 	for index, item := range items {
 		title := rhinapiResearchDisplay(item.Title, 120)
 		if title == "" {
-			title = "ga ada judul"
+			title = fmt.Sprintf("Video %d", index+1)
 		}
 		author := rhinapiResearchDisplay(string(item.Author), 80)
 		if author == "" {
@@ -834,63 +794,48 @@ func rhinapiResearchVideoPages(_ string, hint string, items []rhinapiResearchVid
 		if duration == "" {
 			duration = rhinapiResearchDisplay(string(item.Fields.Duration), 40)
 		}
-		itemRows := []string{uiItem(fmt.Sprintf("%d. %s", index+1, title))}
+		itemRows := []string{}
 		if author != "" {
-			itemRows = append(itemRows, "   "+uiFact("penulis", author))
+			itemRows = append(itemRows, uiFact("Kanal", author))
 		}
 		if duration != "" {
-			itemRows = append(itemRows, "   "+uiFact("durasi", duration))
+			itemRows = append(itemRows, uiFact("durasi", duration))
 		}
+		detail := &RhinAPIDetail{Body: uiCard(title, itemRows...)}
 		if url, err := rhinapiResearchPublicURL(item.URL); err == nil && url != "" {
-			itemRows = append(itemRows, "   "+uiFact("tautan", url))
+			detail.CTAs = append(detail.CTAs, interactive.CTA{Text: "Buka Video", URL: url})
 		}
 		if poster, err := rhinapiResearchPublicURL(item.Poster); err == nil && poster != "" {
-			itemRows = append(itemRows, "   "+uiFact("thumb", poster))
+			detail.CTAs = append(detail.CTAs, interactive.CTA{Text: "Lihat Gambar", URL: poster})
 		}
-		itemRows = append(itemRows, "")
-		trial := append(append([]string(nil), rows...), itemRows...)
-		if len(rows) > 0 && utf8.RuneCountInString(uiCard("Video", trial...)) > rhinapiResearchMaxBodyRunes {
-			if err := flush(); err != nil {
-				return nil, err
-			}
-		}
-		rows = append(rows, itemRows...)
+		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
 	}
-	if len(pages) == 0 && len(rows) > 0 {
-		rows = append(rows, uiCommand(hint))
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	if len(pages) == 0 {
-		return nil, errResearchEmpty
-	}
-	return pages, nil
+	return resultPages("Video", choices), nil
 }
 
-func rhinapiResearchDictionaryPages(hint string, data rhinapiResearchDictionary, _ string) ([]RhinAPIPage, error) {
+func rhinapiResearchDictionaryPages(data rhinapiResearchDictionary) ([]RhinAPIPage, error) {
 	if len(data.Definitions) == 0 {
 		return nil, errResearchEmpty
 	}
 	if len(data.Definitions) > rhinapiResearchMaxItems {
 		return nil, errResearchTooLarge
 	}
-	var rows []string
+	heading := "KBBI"
 	if title := rhinapiResearchDisplay(data.Title, 100); title != "" {
-		rows = append(rows, uiFact("kata", title))
+		heading = "Arti " + title
 	}
-	for index, definition := range data.Definitions {
+	var rows []string
+	for _, definition := range data.Definitions {
 		value := rhinapiResearchDisplay(definition, rhinapiResearchMaxFieldRunes)
 		if value == "" {
 			continue
 		}
-		rows = append(rows, uiItem(fmt.Sprintf("%d. %s", index+1, value)))
+		rows = append(rows, fmt.Sprintf("%d. %s", len(rows)+1, value))
 	}
 	if len(rows) == 0 {
 		return nil, errResearchEmpty
 	}
-	rows = append(rows, uiCommand(hint))
-	page, err := rhinapiResearchPage("KBBI", rows, nil)
+	page, err := rhinapiResearchPage(heading, rows, nil)
 	if err != nil {
 		return nil, err
 	}

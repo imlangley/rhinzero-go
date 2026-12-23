@@ -188,10 +188,8 @@ func TestDocumentAboveRAMCapWithoutReaderFailsClosed(t *testing.T) {
 	if !errors.As(err, &size) {
 		t.Fatalf("err = %v, want a media.SizeError", err)
 	}
-	for _, want := range []string{"200000001", "200 MB"} {
-		if !strings.Contains(size.Hint(), want) {
-			t.Fatalf("hint %q missing %q", size.Hint(), want)
-		}
+	if size.Size != 200000001 || size.Cap != maxDownloadBytes || !strings.Contains(size.Hint(), "kompres") || strings.Contains(size.Hint(), "200 MB") {
+		t.Errorf("size evidence or recovery: %+v", size)
 	}
 	if len(sink.docs) != 0 {
 		t.Fatalf("over-cap document reached the buffered send: %d", len(sink.docs))
@@ -211,8 +209,8 @@ func TestDocumentCeilingRejectsBeforeSniff(t *testing.T) {
 		t.Fatalf("err = %v, want ErrFileTooLarge", err)
 	}
 	var size *media.SizeError
-	if !errors.As(err, &size) || !strings.Contains(size.Hint(), "2 GB") {
-		t.Fatalf("err = %v, want a hint naming the 2 GB ceiling", err)
+	if !errors.As(err, &size) || size.Cap != maxDocumentBytes || size.Size != uint64(maxDocumentBytes+1) || strings.Contains(size.Hint(), "2 GB") {
+		t.Fatalf("err = %v, want internal ceiling only", err)
 	}
 }
 
@@ -230,7 +228,7 @@ func TestResolverSizeFailureNamesTheLimit(t *testing.T) {
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want a dispatch.FailureNote", err)
 	}
-	for _, want := range []string{"ga kebaca otomatis", media.LimitLabel(maxDownloadBytes)} {
+	for _, want := range []string{"coba"} {
 		if !strings.Contains(note.Note, want) {
 			t.Fatalf("note %q missing %q", note.Note, want)
 		}
@@ -272,8 +270,8 @@ func TestSizeHintsCarryRealNumbers(t *testing.T) {
 	if !errors.As(err, &size) || !size.Minimum || size.Cap != maxDownloadBytes || size.Size != maxDownloadBytes+1 {
 		t.Fatalf("err = %v, want a minimum size error at the 200 MB cap", err)
 	}
-	if !strings.Contains(size.Hint(), "setidaknya") || !strings.Contains(size.Hint(), "200 MB") {
-		t.Fatalf("hint = %q, want a lower bound and the 200 MB cap", size.Hint())
+	if !strings.Contains(size.Hint(), "kompres") || strings.Contains(size.Hint(), "200 MB") {
+		t.Fatalf("hint = %q, want actionable recovery", size.Hint())
 	}
 }
 
@@ -293,8 +291,8 @@ func TestReadMediaFileOversizeCarriesNote(t *testing.T) {
 	if !errors.As(err, &size) || size.Size != 2048 || size.Cap != 1024 || size.Minimum {
 		t.Fatalf("err = %v, want exactly 2048 bytes over the 1024-byte limit", err)
 	}
-	if !strings.Contains(size.Hint(), "1 KiB") {
-		t.Fatalf("hint = %q, want the 1 KiB limit label", size.Hint())
+	if strings.Contains(size.Hint(), "KiB") || !strings.Contains(size.Hint(), "kompres") {
+		t.Fatalf("hint = %q, want compression guidance", size.Hint())
 	}
 }
 

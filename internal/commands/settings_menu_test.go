@@ -34,8 +34,7 @@ func decodeList(t *testing.T, msg *waE2E.Message) listPayload {
 }
 
 // TestSetMenuPickerListsEveryType pins the `.set menu` picker: one text card
-// with the active type, then one native list of the eight v1 labels and no row
-// descriptions.
+// with the active type, then one native list of localized labels and descriptions.
 func TestSetMenuPickerListsEveryType(t *testing.T) {
 	h := newHarness(t)
 	var sent []*waE2E.Message
@@ -50,21 +49,32 @@ func TestSetMenuPickerListsEveryType(t *testing.T) {
 	if len(h.msgr.replies) != 0 {
 		t.Fatalf("menu picker sent a redundant text bubble: %v", h.msgr.replies)
 	}
-	if body := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(body, "Aktif") || !strings.Contains(body, "Default") {
+	if body := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(body, "Aktif") || !strings.Contains(body, "Standar") {
 		t.Fatalf("menu picker interactive body = %q", body)
 	}
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want 1", len(sent))
 	}
-	payload := decodeList(t, sent[0])
-	if len(payload.Sections) != 1 || len(payload.Sections[0].Rows) != len(menuTypeLabels) {
-		t.Fatalf("picker sections = %+v", payload.Sections)
-	}
-	for i, row := range payload.Sections[0].Rows {
-		if row.Description != nil {
-			t.Fatalf("row %q has a description", row.ID)
+	// Every sendable type is offered; rich is not ported, so it is not.
+	sendable := menuTypeLabels[:0:0]
+	for _, mt := range menuTypeLabels {
+		if mt.id != "rich" {
+			sendable = append(sendable, mt)
 		}
-		if row.Title != menuTypeLabels[i].label || row.ID != "!set menu "+menuTypeLabels[i].id {
+	}
+	payload := decodeList(t, sent[0])
+	if len(payload.Sections) != len(sendable) || len(sendable) != len(menuTypes)-1 {
+		t.Fatalf("picker sections = %d, want %d of %d types", len(payload.Sections), len(sendable), len(menuTypes))
+	}
+	for i, section := range payload.Sections {
+		if len(section.Rows) != 1 {
+			t.Fatalf("section %d rows = %d, want one", i, len(section.Rows))
+		}
+		row := section.Rows[0]
+		if section.Title != sendable[i].description {
+			t.Fatalf("row %q heading = %q, want %q", row.ID, section.Title, sendable[i].description)
+		}
+		if row.Title != sendable[i].label || row.ID != "!set menu "+sendable[i].id {
 			t.Fatalf("row %d = %q/%q", i, row.Title, row.ID)
 		}
 	}
@@ -84,7 +94,7 @@ func TestSetMenuPersistsAndDrivesDefaultMenu(t *testing.T) {
 	if err != nil || loaded.Cfg.Menu.ActiveType != "location" {
 		t.Fatalf("persisted activeType = %q, err=%v", loaded.Cfg.Menu.ActiveType, err)
 	}
-	if last := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(last, "Location") {
+	if last := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(last, "Lokasi") {
 		t.Fatalf("set menu reply = %q", last)
 	}
 
@@ -115,7 +125,7 @@ func TestSetMenuAcceptsRichAndRejectsUnknown(t *testing.T) {
 	if got := h.cfg.Snapshot().Cfg.Menu.ActiveType; got != "rich" {
 		t.Fatalf("invalid type changed activeType to %q", got)
 	}
-	if hint := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(hint, "interactive-product") {
+	if hint := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(hint, "`!set menu`") {
 		t.Fatalf("unknown-type hint = %q", hint)
 	}
 }
@@ -185,8 +195,14 @@ func TestSetPrefixPersistsChoices(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatal("prefix picker did not send a list")
 	}
-	if payload := decodeList(t, sent[0]); len(payload.Sections) != 1 || len(payload.Sections[0].Rows) != 2 {
-		t.Fatalf("prefix picker rows = %+v", payload.Sections)
+	payload := decodeList(t, sent[0])
+	if len(payload.Sections) != 2 {
+		t.Fatalf("prefix picker sections = %+v", payload.Sections)
+	}
+	for _, section := range payload.Sections {
+		if len(section.Rows) != 1 || section.Title == "" || section.Title == section.Rows[0].Title {
+			t.Fatalf("prefix choice is not a described single-row section: %+v", section)
+		}
 	}
 	if err := invokeUX(t, h, uxEnvelope("set", "prefix", "!?#/"), true); err != nil {
 		t.Fatal(err)
@@ -246,15 +262,29 @@ func TestMenuTypeIsGlobalOwnerChoice(t *testing.T) {
 		t.Fatal("non-owner bare .menu ignored the global type")
 	}
 
-	// Categories are untouched: a non-owner `.menu umum` still filters.
+	// Categories are untouched: a non-owner `.menu umum` still filters into a
+	// native help list with non-mutating help targets.
 	if err := invokeUX(t, h, uxEnvelope("set", "menu", "default"), true); err != nil {
 		t.Fatal(err)
 	}
+	before := len(sent)
 	if err := invokeUX(t, h, uxEnvelope("menu", "umum"), false); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "UMUM") {
-		t.Fatalf("non-owner category filter broken: %q", out)
+	if len(sent) != before+1 {
+		t.Fatalf("non-owner category filter interactive sends = %d, want one native help list", len(sent)-before)
+	}
+	found := false
+	for _, sec := range decodeList(t, sent[len(sent)-1]).Sections {
+		if len(sec.Rows) != 1 {
+			t.Fatalf("help section %q rows = %d, want one", sec.Title, len(sec.Rows))
+		}
+		if sec.Rows[0].Title == "!menu" && strings.HasPrefix(sec.Rows[0].ID, "!menu help ") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("non-owner category filter lost the !menu help row")
 	}
 }
 

@@ -90,7 +90,7 @@ func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
 		t.Fatalf("sample/image preference = %+v", got)
 	}
 	if got[0].Source != "https://safebooru.org/index.php?page=post&s=view&id=7296360" ||
-		!strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Tags: 1girl, hatsune_miku, vocaloid") {
+		!strings.Contains(got[0].Body, "- *Konten*: Aman") || !strings.Contains(got[0].Body, "*Tag*: 1girl, hatsune_miku, vocaloid") {
 		t.Fatalf("canonical metadata/provenance = %+v", got[0])
 	}
 	wantQueries := []string{"hatsune_miku", "miku_hatsune", "hatsune*"}
@@ -107,7 +107,7 @@ func TestSafebooruCanonicalSearchUsesSampleAndRequiresSafeRating(t *testing.T) {
 
 func TestSafebooruResultBodyKeepsWholeTags(t *testing.T) {
 	body := safebooruResultBody("1girl hatsune_miku vocaloid very_long_tag_that_still_fits absurdres blue_eyes long_hair twintails smile open_mouth")
-	if !strings.Contains(body, "Tags: 1girl, hatsune_miku, vocaloid") {
+	if !strings.Contains(body, "*Tag*: 1girl, hatsune_miku, vocaloid") {
 		t.Fatalf("body = %q, want comma-separated whole tags", body)
 	}
 	if strings.Contains(body, "very_long_tag_that_still_fi.") || !strings.Contains(body, "lainnya)") {
@@ -191,7 +191,7 @@ func TestDanbooruDropsExplicitByDefault(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.example/a.jpg" {
 		t.Fatalf("SAFE filter leaked: %+v", got)
 	}
-	if !strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Score: 10") {
+	if !strings.Contains(got[0].Body, "- *Konten*: Aman") || !strings.Contains(got[0].Body, "*Skor*: 10") {
 		t.Fatalf("body = %q", got[0].Body)
 	}
 	if len(queries) == 0 {
@@ -224,7 +224,7 @@ func TestDanbooruExplicitOptInKeepsExplicit(t *testing.T) {
 	if len(queries) == 0 || queries[0].Has("safety") || strings.Contains(queries[0].Get("q"), "rating:general") {
 		t.Fatalf("opt-in request still pinned safety: %v", queries)
 	}
-	if !strings.Contains(got[1].Body, "Rating: explicit") {
+	if !strings.Contains(got[1].Body, "*Konten*: Dewasa") {
 		t.Fatalf("explicit rating label = %q", got[1].Body)
 	}
 }
@@ -272,7 +272,7 @@ func TestWaifuImResponseFilterEvenWhenProviderLeaks(t *testing.T) {
 		t.Errorf("request not NSFW: %v", query)
 	}
 	if strings.Contains(got[1].Body, "by rhinzu") || strings.Contains(got[1].Body, "Artist:") ||
-		strings.Contains(got[1].Body, "Unknown") || !strings.Contains(got[1].Body, "Rating: nsfw") {
+		strings.Contains(got[1].Body, "Pembuat") || !strings.Contains(got[1].Body, "*Konten*: Dewasa") {
 		t.Errorf("nsfw metadata = %q", got[1].Body)
 	}
 }
@@ -311,7 +311,7 @@ func TestWaifuImFallsBackToNekosLife(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.nekos.life/waifu/x.jpg" {
 		t.Fatalf("nekos.life results = %+v", got)
 	}
-	if got[0].Title != "Waifu #1" || got[0].Body != "Rating: safe" {
+	if got[0].Title != "Waifu #1" || got[0].Body != "- *Konten*: Aman" {
 		t.Errorf("nekos.life mapping = title %q body %q", got[0].Title, got[0].Body)
 	}
 }
@@ -382,7 +382,7 @@ func TestNekoPrimaryFallback(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Title != "Neko #1" {
 		t.Fatalf("primary not used: %+v", got)
 	}
-	if !strings.Contains(got[0].Body, "Rating: safe") || !strings.Contains(got[0].Body, "Artist: Artist N") {
+	if !strings.Contains(got[0].Body, "- *Konten*: Aman") || !strings.Contains(got[0].Body, "*Pembuat*: Artist N") {
 		t.Fatalf("neko body = %q", got[0].Body)
 	}
 	if query.Get("source") != "neko" || query.Get("count") != "3" || query.Has("tags") || query.Has("nsfw") {

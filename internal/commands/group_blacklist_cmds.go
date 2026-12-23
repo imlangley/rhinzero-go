@@ -28,9 +28,9 @@ func (d *Deps) blacklistCmd(isOwnerJID OwnerVerifier, remove bool) dispatch.Hand
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := "format: " + uiCommand(prefix+"blacklist @user") + " - blacklist member dan hapus pesannya otomatis."
+		usage := commandUsage("Hapus otomatis semua pesan dari anggota tertentu.", prefix+"blacklist @anggota")
 		if remove {
-			usage = "format: " + uiCommand(prefix+"unblacklist @user") + " - cabut member dari blacklist."
+			usage = commandUsage("Cabut anggota dari daftar hitam.", prefix+"unblacklist @anggota")
 		}
 		// v1 `isMention: true`: an explicit mention is required (not a quote).
 		if len(env.MentionedJIDs) == 0 {

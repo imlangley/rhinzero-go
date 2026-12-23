@@ -400,7 +400,7 @@ func TestSpotifyFetchesInfoAndAudio(t *testing.T) {
 	}
 	info := msgr.replies[len(msgr.replies)-1]
 	// v1 date-fix formula for 125s is 2:05 (not 3:05).
-	for _, want := range []string{"SPOTIFY", "Lagu", "A, B", "2:05", "77"} {
+	for _, want := range []string{"Spotify", "Lagu", "A, B", "2:05", "77"} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("info card missing %q:\n%s", want, info)
 		}
@@ -569,7 +569,7 @@ func TestSpotifyLargeAudioShipsOneDocumentWithCaption(t *testing.T) {
 	if file.fileName != "Lagu Besar.mp3" || file.mime != "audio/mpeg" {
 		t.Fatalf("doc = %+v, want Lagu Besar.mp3 audio/mpeg", file)
 	}
-	for _, want := range []string{"SPOTIFY", "Lagu Besar", "2:05"} {
+	for _, want := range []string{"Spotify", "Lagu Besar", "2:05"} {
 		if !strings.Contains(file.caption, want) {
 			t.Fatalf("document caption missing %q:\n%s", want, file.caption)
 		}
@@ -666,7 +666,7 @@ func TestSpotifyLargeOggShipsDocumentWithOggName(t *testing.T) {
 	if file.fileName != "Lagu Ogg.ogg" || file.mime != "audio/ogg" {
 		t.Fatalf("doc = %+v, want Lagu Ogg.ogg audio/ogg", file)
 	}
-	if !strings.Contains(file.caption, "SPOTIFY") {
+	if !strings.Contains(file.caption, "Spotify") {
 		t.Fatalf("document caption missing metadata:\n%s", file.caption)
 	}
 	if len(media.audios) != 0 || len(msgr.replies) != 0 {
@@ -707,7 +707,7 @@ func TestSpotifyUnsupportedSmallAudioShipsDocumentBeforeSend(t *testing.T) {
 	if file.fileName != "Lagu Flac.flac" || file.mime != "audio/flac" {
 		t.Fatalf("doc = %+v, want Lagu Flac.flac audio/flac", file)
 	}
-	if !strings.Contains(file.caption, "SPOTIFY") {
+	if !strings.Contains(file.caption, "Spotify") {
 		t.Fatalf("document caption missing metadata:\n%s", file.caption)
 	}
 	if len(media.audios) != 0 || len(msgr.replies) != 0 {
@@ -1017,22 +1017,33 @@ func TestYTDLPickerRejectsUnsafeURLsWithoutEcho(t *testing.T) {
 	}
 }
 
-// A bare valid YouTube URL shows the picker once (UsageError) carrying the
-// canonical URL; an unknown format token re-shows the choices (no leak).
+// Without interactive transport, bare URLs and unknown formats return one
+// no-work hint with all formats and the active prefix, without echoing the URL.
 func TestYTDLPickerBareURLShowsChoices(t *testing.T) {
-	deps := extraDeps(t, &fakeMedia{})
-	cc, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc")
-	err := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc)
-	wantUsageError(t, err, "https://youtu.be/abc")
-	var usage *dispatch.UsageError
-	_ = errors.As(err, &usage)
-	if !strings.Contains(usage.Message, "mp3") || !strings.Contains(usage.Message, "mp4") {
-		t.Fatalf("picker text missing choices:\n%s", usage.Message)
+	media := &fakeMedia{}
+	deps := extraDeps(t, media)
+	for _, args := range [][]string{{"https://youtu.be/abc"}, {"https://youtu.be/abc", "nonsense"}} {
+		cc, msgr := extraCommandContext("ytdl", "", args...)
+		cc.Envelope.Prefix = "!"
+		err := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc)
+		wantUsageError(t, err, "unduhan youtube")
+		var usage *dispatch.UsageError
+		_ = errors.As(err, &usage)
+		if !strings.HasPrefix(usage.Message, "*Unduhan YouTube*\n") {
+			t.Fatal("missing localized YouTube heading")
+		}
+		for _, mode := range []string{"mp3", "m4a", "mp4", "vn"} {
+			if !strings.Contains(usage.Message, "`!ytdl <tautan> "+mode+"`") {
+				t.Fatalf("picker text missing prefixed %s choice:\n%s", mode, usage.Message)
+			}
+		}
+		if strings.Contains(usage.Message, "https://") || strings.Contains(usage.Message, "nonsense") || len(msgr.replies) != 0 || cc.MediaFailed() {
+			t.Fatalf("picker must return one safe no-work hint: %q / replies=%q", usage.Message, msgr.replies)
+		}
 	}
-
-	cc2, _ := extraCommandContext("ytdl", "", "https://youtu.be/abc", "nonsense")
-	err2 := newExtraDownloader(deps).ytdlPickerCmd()(context.Background(), cc2)
-	wantUsageError(t, err2, "https://youtu.be/abc")
+	if len(media.videos)+len(media.audios)+len(media.images)+len(media.stickers) != 0 {
+		t.Fatal("format hint must not send media")
+	}
 }
 
 func TestYTDLPickerRoutesTypedFormatThroughQueue(t *testing.T) {
@@ -1080,27 +1091,21 @@ func TestYTDLPStatusReportsLocalState(t *testing.T) {
 		t.Fatalf("ytdlpstatus: %v", err)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	// ffmpeg LookPath fails in this stub, so it must honestly say "missing",
-	// never a false "system".
-	if !strings.Contains(out, "*Ffmpeg*: missing") {
-		t.Fatalf("ffmpeg not reported missing:\n%s", out)
+	// Missing ffmpeg remains an unavailable conversion capability, not "Siap".
+	if !strings.Contains(out, "*Konversi media*: Tidak tersedia") {
+		t.Fatalf("unavailable conversion not reported:\n%s", out)
 	}
 	if !strings.Contains(out, "*Versi*: 2024.08.06") {
 		t.Fatalf("version not reported:\n%s", out)
 	}
-	if !strings.Contains(out, "*Program*: C:\\tools\\yt-dlp.exe") || !strings.Contains(out, "*Antrean*:") {
-		t.Fatalf("status card incomplete:\n%s", out)
-	}
-	// Every cap is reported with its real number: single-file download, inline,
-	// buffered RAM and the document ceiling.
-	for _, want := range []string{
-		"unduh " + media.LimitLabel(planVideo.maxBytes),
-		"kirim langsung " + media.LimitLabel(maxInlineVideoBytes),
-		"buffer " + media.LimitLabel(maxDownloadBytes),
-		"dokumen " + media.LimitLabel(maxDocumentBytes),
-	} {
+	for _, want := range []string{"*Pengunduh*: Siap", "*Unduhan bersamaan*:", "*Antrean*: 0 antri / maks 4 (0 aktif)"} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("status limit missing %q:\n%s", want, out)
+			t.Fatalf("status card missing %q:\n%s", want, out)
+		}
+	}
+	for _, banned := range []string{`C:\tools`, "yt-dlp.exe", "*Program*", "*Batas*", "byte", "MiB", " MB", " GB", "missing", "system"} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("status exposed %q:\n%s", banned, out)
 		}
 	}
 }
@@ -1296,10 +1301,10 @@ func TestDownloadExtraCopyHidesEnvAndLeadingSpaces(t *testing.T) {
 		t.Fatalf("spotify unavailable copy leaks an env name: %q", spotifyUnavailableHint)
 	}
 	for name, s := range map[string]string{
-		"mediaFireUsage": mediaFireUsage,
-		"spotifyUsage":   spotifyUsage,
-		"gitCloneUsage":  gitCloneUsage,
-		"ytdlUsage":      ytdlUsage,
+		"mediaFireUsage": mediaFireUsageForPrefix("."),
+		"spotifyUsage":   spotifyUsageForPrefix("."),
+		"gitCloneUsage":  gitCloneUsageForPrefix("."),
+		"ytdlUsage":      ytdlUsageForPrefix("."),
 		"ytdlPickerText": ytdlPickerText("https://youtu.be/x"),
 	} {
 		if strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") {

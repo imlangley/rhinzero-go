@@ -74,6 +74,9 @@ func isOrderedListLine(line string) bool {
 func uiCardLine(line string) string {
 	if strings.HasPrefix(line, "- ") {
 		body := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+		if isOrderedListLine(body) {
+			return body
+		}
 		if label, value, ok := resultCardSplitFact(body); ok {
 			return resultCardFact(label, value)
 		}
@@ -104,7 +107,12 @@ func uiFact(label, value string) string {
 	return "*" + label + "*: " + value
 }
 
-func uiItem(text string) string       { return "- " + text }
+func uiItem(text string) string {
+	if isOrderedListLine(text) {
+		return text
+	}
+	return "- " + text
+}
 func uiCommand(command string) string { return "`" + command + "`" }
 func clampRunes(s string, n int) string {
 	if n <= 0 || utf8.RuneCountInString(s) <= n {

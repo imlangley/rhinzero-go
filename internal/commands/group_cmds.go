@@ -31,104 +31,105 @@ func registerGroupCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "group", Aliases: []string{"resetlink", "open", "close", "linkgc"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "kelola grup (link/open/close)",
+			Description: "Tautan grup, buka, dan tutup grup",
 			Handler:     deps.groupCmd()},
 		{Name: "setppgc", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "set foto profil grup dari gambar yang di-reply/dilampirin",
+			Description: "Ganti foto profil grup",
 			Handler:     deps.setGroupProfilePhotoCmd()},
 		{Name: "setname", Aliases: []string{"setsubject"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "ubah nama grup",
+			Description: "Ganti nama grup",
 			Handler:     deps.setGroupDetailsCmd(false)},
 		{Name: "setdesc", Aliases: []string{"setdescription"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "ubah deskripsi grup",
+			Description: "Ganti deskripsi grup",
 			Handler:     deps.setGroupDetailsCmd(true)},
 		{Name: "kick", Aliases: []string{"add"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true, AllowReaction: true,
-			Description: "kick/tambah member",
+			Description: "Keluarkan atau tambah anggota",
 			Handler:     deps.kickCmd()},
 		{Name: "promote", Aliases: []string{"demote"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "promote/demote admin",
+			Description: "Jadikan atau turunkan admin",
 			Handler:     deps.promoteCmd()},
 		// Not GroupOnly/AdminOnly: `.on/.off ai` is also a per-user DM switch.
 		// Every other token stays group-admin-only, enforced in the handler
 		// (DM rejects it, group requires live-confirmed admin/owner).
 		{Name: "on", Aliases: []string{"off"},
 			Category:    "group",
-			Description: "aktif/nonaktifin fitur grup (welcome/antilink/...) atau .on/.off ai di DM",
+			Description: "Nyalakan atau matikan fitur",
 			Handler:     deps.onOffCmd()},
 		{Name: "antilink",
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "anti-link on/off/kick",
+			Description: "Blokir tautan di grup",
 			Handler:     deps.antilinkCmd()},
 		{Name: "antibot",
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "deteksi akun bot on/off",
+			Description: "Deteksi bot lain di grup",
 			Handler:     deps.antibotCmd()},
 		{Name: "antitoxic",
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "filter kata toxic on/off/add/del/list",
+			Description: "Saring kata kasar di grup",
 			Handler:     deps.antitoxicCmd()},
 		{Name: "bancmd",
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "blokir command di grup",
+			Description: "Blokir perintah di grup ini",
 			Handler:     deps.banCmdCmd(true)},
 		{Name: "unbancmd",
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "buka blokir command",
+			Description: "Buka blokir perintah di grup ini",
 			Handler:     deps.banCmdCmd(false)},
 		{Name: "setwelcome", Aliases: []string{"setleave"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "template welcome/leave (type+text)",
+			Description: "Atur pesan sambutan dan perpisahan",
 			Handler:     deps.setWelcomeCmd()},
 		{Name: "tagall", Aliases: []string{"tag", "hidetag", "h"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "tag semua member (hidetag: tanpa list nama)",
+			Description: "Sebut semua anggota grup",
+			Usage:       []string{"{c}hidetag <pesan> (tanpa menampilkan daftar nama)", "{c}h <pesan>", "Balas teks atau keterangan media dengan {c}hidetag", "{c}tagall [pesan]"},
 			Handler:     deps.tagAllCmd()},
 		{Name: "listgc", Aliases: []string{"listgroup"},
 			Category: "group", OwnerOnly: true,
-			Description: "daftar grup yang bot ikuti",
+			Description: "Daftar grup yang diikuti bot",
 			Handler:     deps.listGroupsCmd()},
 		{Name: "infogc", Aliases: []string{"infogroup"},
 			Category: "group", GroupOnly: true,
-			Description: "info grup (member, admin, pengaturan)",
+			Description: "Info dan pengaturan grup",
 			Handler:     deps.infoGroupCmd()},
 		{Name: "closetime", Aliases: []string{"opentime"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "jadwal tutup/buka grup (durasi)",
+			Description: "Tutup atau buka grup sementara",
 			Handler:     deps.scheduledOpenCloseCmd()},
 		{Name: "leave", Aliases: []string{"keluar"},
 			Category: "group", OwnerOnly: true,
-			Description: "bot keluar dari grup",
+			Description: "Keluarkan bot dari grup",
 			Handler:     deps.leaveCmd()},
 		{Name: "schedule", Aliases: []string{"schedules"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "jadwal pesan & buka/tutup grup (add/list/delete/info)",
+			Description: "Jadwalkan pesan atau buka tutup grup",
 			Handler:     deps.scheduleCmd()},
 		{Name: "afk",
 			Category: "group", GroupOnly: true,
-			Description: "tandai lagi AFK dengan alasan",
+			Description: "Tandai lagi tidak aktif",
 			Handler:     deps.afkCmd()},
 		// Manual admin warnings. .warn and the hidden confirm click also need the
 		// bot to still be admin (like .kick); list/unwarn/reset only need the
 		// invoking admin. None of them auto-kick.
 		{Name: "warn", Aliases: []string{"warning", "tegur", "peringatan"},
 			Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "kasih peringatan manual ke member (maks 3)",
+			Description: "Beri peringatan ke anggota",
 			Handler:     deps.warnCmd()},
 		{Name: "warnlist", Aliases: []string{"listwarn", "cekwarn"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "daftar peringatan manual di grup ini",
+			Description: "Daftar peringatan di grup ini",
 			Handler:     deps.warnListCmd()},
 		{Name: "unwarn", Aliases: []string{"delwarn", "kurangiwarn"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "kurangin satu peringatan manual",
+			Description: "Kurangi satu peringatan",
 			Handler:     deps.unwarnCmd()},
 		{Name: "resetwarn", Aliases: []string{"clearwarn", "hapuswarn"},
 			Category: "group", GroupOnly: true, AdminOnly: true,
-			Description: "hapus semua peringatan manual member",
+			Description: "Hapus semua peringatan anggota",
 			Handler:     deps.resetWarnCmd()},
 		{Name: "warn_confirm", Category: "group", GroupOnly: true, AdminOnly: true,
 			BotAdminRequired: true, Hidden: true,
@@ -185,7 +186,7 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			}
 			// Rotating the link is durable: a later reply failure must not replay it.
 			cc.MarkEffect()
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "link grup baru: "+link)
+			return d.resultURLs(ctx, cc, "Undangan Grup", "tautan undangan udah gua perbarui.", "Buka Undangan", link)
 		case "open":
 			if err := d.GroupsTransport.GroupSetOpen(ctx, env.ChatJID, false); err != nil {
 				return fmt.Errorf("group open: %w", err)
@@ -203,11 +204,11 @@ func (d *Deps) groupCmd() dispatch.HandlerFunc {
 			if err != nil {
 				return fmt.Errorf("group linkgc: %w", err)
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "link grup: "+link)
+			return d.resultURLs(ctx, cc, "Undangan Grup", "Buka undangan untuk melihat grup.", "Buka Undangan", link)
 		default:
 			return &dispatch.UsageError{Message: uiJoin(
-				uiCard("GRUP", uiItem("resetlink · buat link baru"), uiItem("open · buka grup"), uiItem("close · tutup grup"), uiItem("linkgc · lihat link")),
-				uiNote("contoh: "+uiCommand(prefix(env)+"group linkgc")),
+				uiCard("Grup", uiItem("resetlink · buat link baru"), uiItem("open · buka grup"), uiItem("close · tutup grup"), uiItem("linkgc · lihat link")),
+				uiNote("Contoh: "+uiCommand(prefix(env)+"group linkgc")),
 			)}
 		}
 	}
@@ -241,7 +242,7 @@ func (d *Deps) setGroupProfilePhotoCmd() dispatch.HandlerFunc {
 		if cc == nil || cc.Reply == nil {
 			return &dispatch.UsageError{Message: "balasan belum siap, bentar ya."}
 		}
-		usage := "reply atau lampirkan gambar buat foto profil grup: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"setppgc")
+		usage := uiJoin("Ganti foto profil grup.", mediaUsage("gambar", menuPrefix(cc.Envelope.Prefix)+"setppgc"))
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -344,7 +345,7 @@ func (d *Deps) kickCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := "pakai " + uiCommand(prefix+"kick @user") + " / " + uiCommand(prefix+"add @user") + " atau reply pesannya."
+		usage := commandUsage("Keluarkan atau tambah anggota grup.", prefix+"kick @anggota (atau balas pesannya)", prefix+"add <nomor>")
 		target := targetMemberJID(cc)
 		if target == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -376,7 +377,7 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := "pakai " + uiCommand(prefix+"promote @user") + " / " + uiCommand(prefix+"demote @user") + " atau reply pesannya."
+		usage := commandUsage("Atur admin grup.", prefix+"promote @anggota (atau balas pesannya)", prefix+"demote @anggota (atau balas pesannya)")
 		target := targetMemberJID(cc)
 		if target == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -406,18 +407,6 @@ func (d *Deps) promoteCmd() dispatch.HandlerFunc {
 
 // ── .on / .off — master fitur grup (v1 group.js:484-605). ───────────────────
 
-// featureListText renders the v1 available-actions hint (group.js:516).
-func featureListText(prefix, cmd string) string {
-	rows := make([]string, 0, len(groups.FeatureActions))
-	for _, f := range groups.FeatureActions {
-		rows = append(rows, uiItem(f.Name))
-	}
-	return uiJoin(
-		uiCard("OPSI FITUR", rows...),
-		uiNote("contoh: "+uiCommand(prefix+cmd+" welcome")),
-	)
-}
-
 func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
@@ -427,7 +416,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 			pole = "off"
 		}
 		if len(env.Args) == 0 {
-			return &dispatch.UsageError{Message: featureListText(prefix, env.Command)}
+			return d.sendFeatureList(ctx, cc, prefix, pole)
 		}
 		turnOn := pole == "on"
 		token := strings.ToLower(env.Args[0])
@@ -465,7 +454,7 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		// No ghost toggles: a feature whose consumer is not ported refuses the
 		// toggle instead of reporting a success nothing acts on.
 		if act, _ := groups.KnownFeature(token); !act.Wired {
-			return &dispatch.UsageError{Message: "fitur *" + token + "* belum ada di versi ini."}
+			return &dispatch.UsageError{Message: "fitur *" + labelFor(groupFeatureLabels, token).title + "* belum bisa dipakai."}
 		}
 		cur, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
@@ -473,10 +462,10 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		}
 		already := groups.FeatureEnabled(cur, token)
 		if turnOn && already {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*"+token+"* udah aktif di sini!")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiBold(labelFor(groupFeatureLabels, token).title)+" udah aktif di sini!")
 		}
 		if !turnOn && !already {
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*"+token+"* udah non-aktif di sini!")
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiBold(labelFor(groupFeatureLabels, token).title)+" udah nonaktif di sini!")
 		}
 		if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
 			groups.ApplyGroupFeature(f, token, turnOn)
@@ -502,14 +491,13 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 				return err
 			}
 		}
-		// v1 wording: "Aktif: *welcome*" / "Nonaktif: *welcome*".
 		cc.MarkEffect()
-		label := "Nonaktif"
+		label := "nonaktif"
 		if turnOn {
-			label = "Aktif"
+			label = "aktif"
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("%s: *%s*", label, token))
+			uiBold(labelFor(groupFeatureLabels, token).title)+" sekarang "+label+".")
 	}
 }
 
@@ -574,15 +562,7 @@ func (d *Deps) setAntilinkFeature(ctx context.Context, cc *dispatch.CommandConte
 const defaultAntilinkLink = "chat.whatsapp.com"
 
 func antilinkUsage(prefix string) string {
-	return uiJoin(
-		uiCard("ANTILINK",
-			uiItem("on / off / kick"),
-			uiItem("add <link>"),
-			uiItem("del <link>"),
-			uiItem("list"),
-		),
-		uiNote("contoh: "+uiCommand(prefix+"antilink on")+", "+uiCommand(prefix+"antilink add chat.whatsapp.com")+", "+uiCommand(prefix+"antilink list")),
-	)
+	return commandUsage("Hapus pesan berisi tautan di grup.", prefix+"antilink on", prefix+"antilink off", prefix+"antilink kick (keluarkan pengirimnya)", prefix+"antilink add <tautan>", prefix+"antilink del <tautan>", prefix+"antilink list")
 }
 
 // ── .antilink — v1 group.js:607-652 management + local kick mode. ──────────
@@ -632,7 +612,7 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 			}
 			cc.MarkEffect()
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				fmt.Sprintf("antilink: *%s*", mode))
+				uiFact("Antitautan", map[string]string{groups.AntilinkOff: "Nonaktif", groups.AntilinkKick: "Keluarkan anggota", groups.AntilinkDelete: "Hapus pesan"}[mode]))
 		case "add", "del", "delete":
 			if len(values) == 0 {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
@@ -649,26 +629,28 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("antilink list: %w", err)
 			}
 			cc.MarkEffect()
-			verb := "ditambah"
+			verb := "Ditambahkan"
 			if !add {
-				verb = "dihapus"
+				verb = "Dihapus"
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"Link "+verb+": "+strings.Join(items, ", "))
+				uiCard("Tautan "+verb, uiItem(strings.Join(items, "\n- "))))
 		case "list":
 			f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 			if err != nil {
 				return fmt.Errorf("antilink list: %w", err)
 			}
-			rows := []string{uiFact("ID Grup", env.ChatJID)}
+			// This is the block list the admin manages, not a set of links to open.
+			var rows []string
 			for _, link := range f.Links {
-				rows = append(rows, uiItem(link))
+				link = strings.TrimPrefix(strings.TrimPrefix(link, "https://"), "http://")
+				rows = append(rows, uiItem(uiCommand(link)))
 			}
-			if len(f.Links) == 0 {
-				rows = append(rows, uiItem("(kosong)"))
+			if len(rows) == 0 {
+				rows = []string{uiItem("Belum ada")}
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				uiCard("ANTILINK", rows...))
+				uiJoin(uiCard("Tautan yang Diblokir", rows...), uiFact("Hapus", uiCommand(prefix+"antilink del <tautan>"))))
 		default:
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, antilinkUsage(prefix))
 		}
@@ -696,15 +678,14 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 			action = strings.ToLower(words[0])
 		}
 		if action != "on" && action != "off" {
-			state := "non-aktif"
+			state := "nonaktif"
 			if g.AntibotEnabled {
 				state = "aktif"
 			}
 			prefix := menuPrefix(env.Prefix)
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiJoin(
-				uiCard("ANTIBOT",
-					uiFact("ID Grup", env.ChatJID),
-					"*Anti bot:* "+state,
+				uiCard("Antibot",
+					uiFact("Status", state),
 				),
 				uiNote(uiCommand(prefix+"antibot on")+" atau "+uiCommand(prefix+"antibot off")),
 			))
@@ -732,15 +713,7 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 }
 
 func antitoxicUsage(prefix string) string {
-	return uiJoin(
-		uiCard("ANTITOXIC",
-			uiItem("on / off"),
-			uiItem("add <kata>"),
-			uiItem("del <kata>"),
-			uiItem("list"),
-		),
-		uiNote("contoh: "+uiCommand(prefix+"antitoxic on")+", "+uiCommand(prefix+"antitoxic add kata")+", "+uiCommand(prefix+"antitoxic list")),
-	)
+	return commandUsage("Saring kata kasar di grup.", prefix+"antitoxic on", prefix+"antitoxic off", prefix+"antitoxic add <kata>", prefix+"antitoxic del <kata>", prefix+"antitoxic list")
 }
 
 const (
@@ -915,26 +888,26 @@ func (d *Deps) antitoxicCmd() dispatch.HandlerFunc {
 				return fmt.Errorf("antitoxic list: %w", err)
 			}
 			cc.MarkEffect()
-			verb := "ditambah"
+			verb := "Ditambahkan"
 			if !add {
-				verb = "dihapus"
+				verb = "Dihapus"
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				"Kata "+verb+": "+strings.Join(items, ", "))
+				uiCard("Kata "+verb, uiItem(strings.Join(items, "\n- "))))
 		case "list":
 			f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 			if err != nil {
 				return fmt.Errorf("antitoxic list: %w", err)
 			}
-			rows := []string{uiFact("ID Grup", env.ChatJID)}
+			var rows []string
 			for _, word := range f.Badwords {
 				rows = append(rows, uiItem(word))
 			}
 			if len(f.Badwords) == 0 {
-				rows = append(rows, uiItem("(kosong)"))
+				rows = append(rows, uiItem("Belum ada kata yang disimpan"))
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				uiCard("ANTITOXIC", rows...))
+				uiCard("Filter Bahasa", rows...))
 		default:
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, antitoxicUsage(prefix))
 		}
@@ -951,9 +924,9 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := uiCommand(prefix+"bancmd <cmd...>") + " / " + uiCommand(prefix+"bancmd --list") + " / " + uiCommand(prefix+"unbancmd <cmd...>")
+		usage := commandUsage("Matikan perintah tertentu di grup ini.", prefix+"bancmd <perintah>", prefix+"unbancmd <perintah>", prefix+"bancmd --list")
 		if !isBan {
-			usage = uiCommand(prefix + "unbancmd <cmd...>")
+			usage = commandUsage("Aktifkan lagi perintah yang dimatikan.", prefix+"unbancmd <perintah>")
 		}
 		words := commandWords(env.RawArgs)
 		if len(words) == 0 {
@@ -970,7 +943,7 @@ func (d *Deps) banCmdCmd(isBan bool) dispatch.HandlerFunc {
 				rows = append(rows, uiItem(b))
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				uiCard("LIST CMD DIBLOKIR", rows...))
+				uiCard("Perintah yang Diblokir", rows...))
 		}
 		seen := make(map[string]bool, len(words))
 		targets := make([]string, 0, len(words))
@@ -1090,13 +1063,15 @@ const (
 
 func setWelcomeUsage(prefix string) string {
 	return uiJoin(
-		uiCard("SETWELCOME",
-			uiItem(uiCommand(prefix+"setwelcome <type> [teks]")),
-			uiItem(uiCommand(prefix+"setleave <type> [teks]")),
-			uiFact("Jenis", "text, image, linkpreview, order, product"),
-			uiFact("Rendering", "text, image, linkpreview, order, product (perlu foto; order/product perlu owner PN dan linkpreview perlu metadata newsletter)"),
+		commandUsage("Atur pesan sambutan dan perpisahan.", prefix+"setwelcome <jenis> [teks]", prefix+"setleave <jenis> [teks]"),
+		uiCard("Jenis Pesan",
+			uiItem(uiCommand("text")+" · Teks saja"),
+			uiItem(uiCommand("image")+" · Teks dengan foto"),
+			uiItem(uiCommand("linkpreview")+" · Kartu tautan saluran"),
+			uiItem(uiCommand("order")+" · Kartu pesanan"),
+			uiItem(uiCommand("product")+" · Kartu produk"),
 		),
-		uiNote("Tag: <members>, <subject>, <desc>"),
+		uiNote("Penanda yang bisa dipakai: <members>, <subject>, <desc>"),
 	)
 }
 
@@ -1161,29 +1136,32 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		}
 		cc.MarkEffect()
 		if typeToken == welcomeTypeText {
-			label := "Welcome"
+			label := "pesan sambutan"
 			if isLeave {
-				label = "Leave"
+				label = "pesan perpisahan"
 			}
 			if text == "" {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"udah gua atur "+label+".\n- type: text")
+					"udah gua atur, "+label+"-nya teks biasa ya.")
 			}
-			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "Template tersimpan, preview:\n"+text)
+			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "udah gua simpan, isinya:\n\n"+text)
 		}
-		reply := "tipe *" + typeToken + "* tersimpan, tapi rendering belum tersedia; notice ga gua kirim."
+		feature := "welcome"
+		if isLeave {
+			feature = "leave"
+		}
+		reply := "jenis " + uiCommand(typeToken) + " udah gua simpan. pesannya kekirim kalau " + uiCommand(menuPrefix(env.Prefix)+"on "+feature) + " udah nyala"
 		switch typeToken {
-		case welcomeTypeImage, welcomeTypeOrder, welcomeTypeProduct:
-			reply = "tipe *" + typeToken + "* tersimpan. Renderer tersedia, tapi buat ngirim perlu fitur notice aktif dan foto"
-			if typeToken == welcomeTypeOrder || typeToken == welcomeTypeProduct {
-				reply += ", plus owner PN terkonfigurasi"
-			}
-			reply += "."
+		case welcomeTypeImage:
+			reply += " dan fotonya bisa diambil"
+		case welcomeTypeOrder, welcomeTypeProduct:
+			reply += ", fotonya bisa diambil, dan nomor pemilik bot udah diatur"
 		case welcomeTypeLinkPreview:
-			reply = "tipe *linkpreview* tersimpan. Renderer tersedia, tapi buat ngirim perlu fitur notice aktif, metadata newsletter, dan thumbnail WA."
+			reply += " dan saluran bot udah diatur"
 		}
+		reply += " ya."
 		if text != "" {
-			reply += "\npreview: " + text
+			reply += "\n\nisinya:\n" + text
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, reply)
 	}
@@ -1286,7 +1264,6 @@ func hidetagQuoteText(env ingest.Envelope) (text string, hasMedia bool) {
 
 func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		env := cc.Envelope
 		if d.GroupLister == nil {
 			return &dispatch.UsageError{Message: "fitur grup belum nyala, bentar ya."}
 		}
@@ -1297,15 +1274,41 @@ func (d *Deps) listGroupsCmd() dispatch.HandlerFunc {
 			}
 			return fmt.Errorf("listgc: %w", err)
 		}
-		rows := make([]string, 0, len(groups)*2)
-		for i, gc := range groups {
-			name := gc.Subject
-			if name == "" {
-				name = gc.JID
-			}
-			rows = append(rows, uiItem(fmt.Sprintf("%d. %s", i+1, name)), "  "+gc.JID)
+		if len(groups) == 0 {
+			return replyText(ctx, cc, "belum ikut grup apa pun.")
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiCard("DAFTAR GRUP", rows...))
+		formatCreated := func(t time.Time) string {
+			if t.IsZero() {
+				return ""
+			}
+			return uiDate(t.In(wibZone).Format(time.RFC3339))
+		}
+		choices := make([]RhinAPIChoice, 0, len(groups))
+		seen := make(map[string]int)
+		fallback := make([]string, 0, len(groups)+1)
+		fallback = append(fallback, uiFact("Total", fmt.Sprintf("%d grup", len(groups))))
+		for _, gc := range groups {
+			name := subjectOr(gc.Subject, "Grup tanpa nama")
+			base := name
+			seen[base]++
+			if seen[base] > 1 {
+				name = fmt.Sprintf("%s %d", name, seen[base])
+			}
+			created := formatCreated(gc.Created)
+			rows := []string{uiFact("Nama", name)}
+			if created != "" {
+				rows = append(rows, uiFact("Dibuat", created))
+			}
+			fallback = append(fallback, uiItem(name))
+			if created != "" {
+				fallback = append(fallback, "  "+uiFact("Dibuat", created))
+			}
+			choices = append(choices, RhinAPIChoice{
+				Title:  name,
+				Detail: &RhinAPIDetail{Body: uiCard("Detail Grup", rows...)},
+			})
+		}
+		return d.replyRecords(ctx, cc, "Daftar Grup", "Grup", choices, uiCard("Daftar Grup", fallback...))
 	}
 }
 
@@ -1325,28 +1328,29 @@ func (d *Deps) infoGroupCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("infogc: %w", err)
 		}
-		adminRows := []string{"belum ada data"}
+		adminRows := []string{"Belum ada data"}
 		if len(rec.Admins) > 0 {
 			adminRows = make([]string, 0, len(rec.Admins))
 			for _, a := range rec.Admins {
 				adminRows = append(adminRows, uiItem(groupIdentityOr(a, "anggota")))
 			}
 		}
+		about := []string{uiFact("Nama", subjectOr(rec.Subject, "Grup tanpa nama"))}
+		if topic := strings.TrimSpace(rec.Topic); topic != "" {
+			about = append(about, uiFact("Deskripsi", topic))
+		}
+		about = append(about,
+			uiFact("Jumlah anggota", uiMetric(fmt.Sprint(rec.Size))),
+			uiFact("Pembuat grup", groupIdentityOr(rec.Owner, "Tidak diketahui")),
+			uiFact("Dibuat pada", jakartaDateTime(rec.Created)),
+			uiFact("Bot admin", yesNo(rec.IsBotAdmin)))
 		text := uiJoin(
-			uiCard("INFO GRUP",
-				uiFact("Nama", subjectOr(rec.Subject, "tanpa subjek")),
-				uiFact("ID Grup", rec.JID),
-				uiFact("Topik", topicOr(rec.Topic)),
-				uiFact("Jumlah Member", fmt.Sprintf("%d", rec.Size)),
-				uiFact("Pembuat Grup", groupIdentityOr(rec.Owner, "ga diketahui")),
-				uiFact("Dibuat pada", jakartaDateTime(rec.Created, "2006-01-02 15:04:05")),
-				uiFact("Bot admin", boolMark(rec.IsBotAdmin)),
+			uiCard("Informasi Grup", about...),
+			uiCard("Pengaturan Grup",
+				uiFact("Pengirim pesan", adminsOrEveryone(rec.Announce)),
+				uiFact("Pengubah info grup", adminsOrEveryone(rec.Locked)),
 			),
-			uiCard("PENGATURAN GRUP",
-				uiItem("Announce (cuma admin bisa chat): "+yesNo(rec.Announce)),
-				uiItem("Restrict (cuma admin bisa edit): "+yesNo(rec.Locked)),
-			),
-			uiCard("LIST ADMIN", adminRows...),
+			uiCard("Daftar Admin", adminRows...),
 		)
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, text)
 	}
@@ -1415,7 +1419,7 @@ func (d *Deps) scheduledOpenCloseCmd() dispatch.HandlerFunc {
 		cc.MarkEffect()
 		label := map[string]string{"close": "ditutup", "open": "dibuka"}[action]
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("Grup akan %s dalam %s.", label, raw))
+			fmt.Sprintf("grup ini bakal %s dalam %s ya.", label, durationWords(time.Duration(ms)*time.Millisecond)))
 	}
 }
 
@@ -1481,14 +1485,17 @@ func (d *Deps) leaveCmd() dispatch.HandlerFunc {
 
 func scheduleUsage(prefix, cmd string) string {
 	return uiJoin(
-		uiCard("SCHEDULE",
-			uiItem(uiCommand(prefix+cmd+" add msg|action|hh:mm,zona/waktu")),
-			uiItem(uiCommand(prefix+cmd+" delete <hari|hh:mm>")),
-			uiItem(uiCommand(prefix+cmd+" list")),
-			uiItem(uiCommand(prefix+cmd+" info")),
-			uiFact("Aksi", "close, tutup, open, buka, none, silent, -"),
+		commandUsage("Jadwalkan pesan atau buka-tutup grup.",
+			prefix+cmd+" add <pesan>|<aksi>|<jam>,<zona waktu>",
+			prefix+cmd+" delete <hari atau jam>",
+			prefix+cmd+" list",
+			prefix+cmd+" info"),
+		uiCard("Aksi",
+			uiItem(uiCommand("tutup")+" · Hanya admin yang bisa kirim pesan"),
+			uiItem(uiCommand("buka")+" · Semua anggota bisa kirim pesan"),
+			uiItem(uiCommand("none")+" · Kirim pesan saja"),
 		),
-		uiNote("contoh: "+uiCommand(prefix+cmd+" add Hai, grup ditutup ya|tutup|22:00,Asia/Jakarta")),
+		uiNote("Contoh: "+uiCommand(prefix+cmd+" add Hai, grup ditutup ya|tutup|22:00,Asia/Jakarta")),
 	)
 }
 
@@ -1571,10 +1578,10 @@ func (d *Deps) scheduleAdd(ctx context.Context, cc *dispatch.CommandContext, q s
 	remH := int(next.Sub(now).Hours())
 	remM := int(next.Sub(now).Minutes()) % 60
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiJoin(
-		uiCard("JADWAL DITAMBAH",
-			uiFact("waktu", timePart+", "+zone),
-			uiFact("aksi", action),
-			uiFact("pesan", msg),
+		uiCard("Jadwal Ditambahkan",
+			uiFact("Waktu", timePart+", "+zone),
+			uiFact("Aksi", groupScheduleActionLabel(action)),
+			uiFact("Pesan", msg),
 		),
 		uiNote(fmt.Sprintf("%d jam %d menit lagi", remH, remM)),
 	))
@@ -1618,11 +1625,11 @@ func (d *Deps) scheduleDelete(ctx context.Context, cc *dispatch.CommandContext, 
 		return fmt.Errorf("schedule delete: %w", err)
 	}
 	if n == 0 {
-		return &dispatch.UsageError{Message: "*jadwal jam itu ga ketemu!*"}
+		return &dispatch.UsageError{Message: "jadwal jam itu ga ketemu nih."}
 	}
 	cc.MarkEffect()
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-		uiJoin(uiBold("jadwal dihapus"), uiItem(uiFact("waktu", strings.TrimSpace(q)))))
+		fmt.Sprintf("jadwal jam %s udah gua hapus ya.", strings.TrimSpace(q)))
 }
 
 func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1632,6 +1639,7 @@ func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) er
 		return fmt.Errorf("schedule list: %w", err)
 	}
 	now := time.Now()
+	choices := make([]RhinAPIChoice, 0, len(rows))
 	var items []string
 	for _, s := range rows {
 		if s.Kind != "daily" {
@@ -1639,17 +1647,27 @@ func (d *Deps) scheduleList(ctx context.Context, cc *dispatch.CommandContext) er
 		}
 		next := nextGroupScheduleRun(s, now)
 		hours, minutes := scheduleCountdownHM(now, next)
+		actionLabel := groupScheduleActionLabel(s.Action)
+		detailRows := []string{
+			uiFact("Waktu", s.TimeHHMM+", "+s.TimeZone),
+			uiFact("Aksi", actionLabel),
+			uiFact("Pesan", s.Message),
+		}
+		fallbackRows := append(append([]string(nil), detailRows...), uiNote(fmt.Sprintf("%d jam %d menit lagi", hours, minutes)))
 		items = append(items,
-			uiItem(uiCommand(s.TimeHHMM+", "+s.TimeZone)),
-			"  aksi: "+s.Action,
-			"  pesan: "+s.Message,
+			uiItem(uiCommand(s.TimeHHMM+", "+s.TimeZone)+" · "+actionLabel),
+			"  "+uiFact("Pesan", s.Message),
 			"  "+uiNote(fmt.Sprintf("%d jam %d menit lagi", hours, minutes)),
 		)
+		choices = append(choices, RhinAPIChoice{
+			Title:  fmt.Sprintf("%s · %s", s.TimeHHMM, actionLabel),
+			Detail: &RhinAPIDetail{Body: uiCard("Jadwal Harian", fallbackRows...)},
+		})
 	}
-	if len(items) == 0 {
+	if len(choices) == 0 {
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "ga ada jadwal aktif di sini.")
 	}
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiCard("DAFTAR JADWAL", items...))
+	return d.replyRecords(ctx, cc, "Daftar Jadwal", "Jadwal", choices, uiCard("Daftar Jadwal", items...))
 }
 
 func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -1678,11 +1696,15 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 			if s.Kind != "weekly" || !scheduleHasWeekday(s.DaysJSON, day) {
 				continue
 			}
+			entry := s.TimeHHMM
+			if strings.TrimSpace(s.TimeZone) != "" {
+				entry += " (" + s.TimeZone + ")"
+			}
 			switch s.Action {
 			case "open":
-				opens = append(opens, s.TimeHHMM)
+				opens = append(opens, entry)
 			case "close":
-				closes = append(closes, s.TimeHHMM)
+				closes = append(closes, entry)
 			}
 			if next := nextGroupScheduleRun(*s, now); soon.IsZero() || next.Before(soon) {
 				soon, soonAction = next, s.Action
@@ -1702,8 +1724,7 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 	for i := range groupRows {
 		if groupRows[i].Kind == "once" {
 			verb := map[string]string{"open": "Buka", "close": "Tutup", "none": "Jalankan"}[groupRows[i].Action]
-			h, m, sec := scheduleCountdownHMS(now, time.UnixMilli(groupRows[i].NextRunAt))
-			once = append(once, uiItem(fmt.Sprintf("%s dalam %d jam %d menit %d detik", verb, h, m, sec)))
+			once = append(once, uiItem(verb+" dalam "+scheduleCountdown(now, time.UnixMilli(groupRows[i].NextRunAt))))
 			next := time.UnixMilli(groupRows[i].NextRunAt)
 			if soon.IsZero() || next.Before(soon) {
 				soon, soonAction = next, groupRows[i].Action
@@ -1714,12 +1735,28 @@ func (d *Deps) scheduleInfo(ctx context.Context, cc *dispatch.CommandContext) er
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "ga ada jadwal aktif di sini.")
 	}
 	verb := map[string]string{"open": "dibuka", "close": "ditutup", "none": "dijalankan"}[soonAction]
-	h, m, sec := scheduleCountdownHMS(now, soon)
-	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiJoin(
-		uiCard("JADWAL MINGGUAN", weekly...),
-		uiCard("JADWAL SEKALI", once...),
-		uiNote(fmt.Sprintf("grup bakal %s dalam %d jam %d menit %d detik.", verb, h, m, sec)),
-	))
+	var blocks []string
+	if len(weekly) > 0 {
+		blocks = append(blocks, uiCard("Jadwal Mingguan", weekly...))
+	}
+	if len(once) > 0 {
+		blocks = append(blocks, uiCard("Jadwal Sekali", once...))
+	}
+	blocks = append(blocks, uiNote("Grup akan "+verb+" dalam "+scheduleCountdown(now, soon)+"."))
+	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiJoin(blocks...))
+}
+
+func groupScheduleActionLabel(action string) string {
+	switch action {
+	case "open":
+		return "Buka"
+	case "close":
+		return "Tutup"
+	case "none":
+		return "Jalankan"
+	default:
+		return action
+	}
 }
 
 func nextGroupScheduleRun(s store.GroupSchedule, now time.Time) time.Time {
@@ -1757,9 +1794,8 @@ func scheduleCountdownHM(now, end time.Time) (int, int) {
 	return int(d.Hours()), int(d.Minutes()) % 60
 }
 
-func scheduleCountdownHMS(now, end time.Time) (int, int, int) {
-	d := max(time.Duration(0), end.Sub(now))
-	return int(d.Hours()), int(d.Minutes()) % 60, int(d.Seconds()) % 60
+func scheduleCountdown(now, end time.Time) string {
+	return durationWords(max(time.Duration(0), end.Sub(now)))
 }
 
 // ── .afk — away marker (v1 group.js:818). ──────────────────────────────────
@@ -1780,7 +1816,7 @@ func (d *Deps) afkCmd() dispatch.HandlerFunc {
 		}
 		target := AFKMentionTarget(env)
 		name := AFKDisplayName(target, env.PushName)
-		when := groups.FormatJakartaTime(nowMS) + " WIB"
+		when := jakartaDateTime(time.UnixMilli(nowMS))
 		// Native mention of the original sender (v1 group.js:836-840 passes
 		// mentions:[sender]); the @token and the ContextInfo target share one
 		// canonical form so the client resolves it to a name instead of digits.
@@ -1816,7 +1852,7 @@ func afkSetNotice(name, token, reason, when string) string {
 	case name != "":
 		head = name + " Sekarang *AFK!*"
 	}
-	return head + "\n\n- alasan: " + reason + "\n- waktu: " + when
+	return head + "\n\n- *Alasan*: " + reason + "\n- *Waktu*: " + when
 }
 
 // AFKMentionTarget resolves the canonical native mention target for the
@@ -1888,11 +1924,11 @@ func groupIdentityDisplay(jid string) string {
 
 // jakartaDateTime renders a user-facing timestamp in the schedule zone (WIB)
 // with an explicit label; zero stays "-". Logs/protocol stamps stay UTC.
-func jakartaDateTime(t time.Time, layout string) string {
+func jakartaDateTime(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.In(groups.LocationForTimeZone(store.DefaultGroupTimeZone)).Format(layout) + " WIB"
+	return uiDate(t.UTC().Format(time.RFC3339))
 }
 
 // splitOnce splits s on the first sep.
@@ -1926,25 +1962,18 @@ func subjectOr(s, fallback string) string {
 	return s
 }
 
-func topicOr(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "-"
+func adminsOrEveryone(adminsOnly bool) string {
+	if adminsOnly {
+		return "Hanya admin"
 	}
-	return s
-}
-
-func boolMark(b bool) string {
-	if b {
-		return "ya"
-	}
-	return "ga"
+	return "Semua anggota"
 }
 
 func yesNo(b bool) string {
 	if b {
 		return "Ya"
 	}
-	return "Ga"
+	return "Tidak"
 }
 
 // parseDuration parses v1 parseTimeString input ("1 hari 2 jam 30 menit",

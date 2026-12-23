@@ -175,7 +175,7 @@ func TestAIParityDocumentActionMatrix(t *testing.T) {
 			if got := a.HandleInboundMessage(context.Background(), matrixDocEvent("docinfo"+cmd, cmd)); got != dispatch.ResultOK {
 				t.Fatalf("%s dispatch = %v", cmd, got)
 			}
-			if len(replies.texts) != before+1 || !strings.Contains(replies.texts[before], "*document info*") {
+			if len(replies.texts) != before+1 || !strings.Contains(replies.texts[before], "*Informasi Dokumen*") {
 				t.Fatalf("%s reply = %q", cmd, replies.texts[before:])
 			}
 		}
@@ -281,7 +281,7 @@ func TestAIParityDocumentActionMatrix(t *testing.T) {
 				t.Fatalf("current %s produced %d replies", cmd, len(replies.texts)-before)
 			}
 		}
-		if !strings.Contains(replies.texts[0], "*document info*") || !strings.Contains(replies.texts[1], "dari lampiran") {
+		if !strings.Contains(replies.texts[0], "*Informasi Dokumen*") || !strings.Contains(replies.texts[1], "dari lampiran") {
 			t.Fatalf("current replies = %q", replies.texts)
 		}
 	})
@@ -297,7 +297,7 @@ func TestAIParityDocumentActionMatrix(t *testing.T) {
 		if !offeredTool(p.reqs[0], "action_docinfo") {
 			t.Fatal("docinfo was not offered to the model")
 		}
-		if !strings.Contains(strings.Join(replies.texts, "\n"), "*document info*") {
+		if !strings.Contains(strings.Join(replies.texts, "\n"), "*Informasi Dokumen*") {
 			t.Fatalf("docinfo child reply = %q", replies.texts)
 		}
 		rows := passiveLedger(t, a)

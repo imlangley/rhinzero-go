@@ -58,7 +58,7 @@ var (
 func RegisterPersonalCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "remind", Aliases: []string{"reminder", "ingatkan"}, Category: "personal",
-			Description: "Reminder personal (1m/absolut/seri; add/list/done/delete)",
+			Description: "Buat dan atur pengingat",
 			Usage: []string{
 				"{c}remind 1m tes",
 				"{c}remind besok jam 7 pagi rapat",
@@ -68,7 +68,7 @@ func RegisterPersonalCommands(reg *dispatch.Registry, deps *Deps) error {
 			},
 			Handler: deps.remindCmd()},
 		{Name: "checklist", Aliases: []string{"todo"}, Category: "personal",
-			Description: "Checklist/todo personal (add/list/done/delete)", Handler: deps.checklistCmd()},
+			Description: "Buat dan atur daftar tugas", Handler: deps.checklistCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -166,7 +166,7 @@ func (d *Deps) remindCmd() dispatch.HandlerFunc {
 			// The cancel is durable: a failed receipt must not replay it.
 			cc.MarkEffect()
 			cc.MarkNoRetry()
-			return replyText(ctx, cc, "reminder "+id+" dibatalin")
+			return replyText(ctx, cc, "pengingatnya udah gua batalin ya.")
 		default:
 			now := time.Now()
 			if durationText, text, ok := splitPersonalRemindShorthand(args, now); ok {
@@ -333,8 +333,8 @@ func (d *Deps) remindSchedule(ctx context.Context, cc *dispatch.CommandContext, 
 	cc.MarkEffect()
 	cc.MarkNoRetry()
 	return replyPersonalPrivate(ctx, cc,
-		"reminder diset.\nid: "+rem.ReminderID+"\nwaktu: "+formatPersonalTime(rem.DueAt),
-		"reminder lu udah gua set. detail-nya udah gua kirim ke DM lu.")
+		uiJoin("udah gua jadwalkan ya.", uiFact("Waktu", formatPersonalTime(rem.DueAt)), uiCommand(personalReminderShowID(cc.Envelope.Prefix, rem.ReminderID))),
+		"udah gua jadwalkan. rinciannya gua kirim ke chat pribadi lu ya.")
 }
 
 // remindAddSeries validates one approved bounded recurrence and persists it as a
@@ -424,7 +424,7 @@ func (d *Deps) remindDone(ctx context.Context, cc *dispatch.CommandContext, id, 
 		}
 		cc.MarkEffect()
 		cc.MarkNoRetry()
-		return replyText(ctx, cc, "reminder "+id+" selesai")
+		return replyText(ctx, cc, "sip, pengingatnya udah selesai.")
 	}
 	if err := d.DB.MarkReminderOccurrenceDone(ctx, owner, id, r.OccurrenceVersion, now); err != nil {
 		switch {
@@ -440,7 +440,7 @@ func (d *Deps) remindDone(ctx context.Context, cc *dispatch.CommandContext, id, 
 	}
 	cc.MarkEffect()
 	cc.MarkNoRetry()
-	return replyText(ctx, cc, fmt.Sprintf("reminder %s (kejadian %d) selesai.", id, r.OccurrenceIndex))
+	return replyText(ctx, cc, fmt.Sprintf("sip, pengingat ke-%d udah selesai.", r.OccurrenceIndex))
 }
 
 // remindNoChangeHint reads the row back and explains its real state. It is used
@@ -451,7 +451,7 @@ func (d *Deps) remindNoChangeHint(ctx context.Context, owner, id string) error {
 	if err != nil {
 		return &dispatch.UsageError{Message: "reminder ini ga bisa ditandai selesai."}
 	}
-	return &dispatch.UsageError{Message: "reminder " + id + " " + personalReminderStateText(r) + ". ga ada yang gua ubah."}
+	return &dispatch.UsageError{Message: "pengingat ini " + personalReminderStateText(r) + ". ga ada yang gua ubah."}
 }
 
 // personalReminderStateText renders one reminder's true state for a no-change
@@ -533,19 +533,17 @@ func (d *Deps) remindSnoozeReceipt(ctx context.Context, owner string, r store.Re
 		return "", err
 	}
 	rows := []string{
-		"reminder " + r.ReminderID + " ditunda +15 menit.",
 		uiFact("Waktu", formatPersonalTime(r.DueAt)),
-		uiFact("Versi", fmt.Sprint(r.OccurrenceVersion)),
-		uiFact("Jadwal", s.Schedule),
+		uiFact("Jadwal", resultCardLabel(s.Schedule)),
 	}
 	next, err := d.remindNextOccurrence(ctx, owner, r)
 	if err != nil {
 		return "", err
 	}
 	if next > 0 {
-		rows = append(rows, uiFact("Kejadian lanjutan", formatPersonalTime(next)))
+		rows = append(rows, uiFact("Berikutnya", formatPersonalTime(next)))
 	}
-	return uiCard("Pengingat Personal", rows...), nil
+	return uiJoin("pengingatnya gua tunda 15 menit ya.", uiCard("", rows...)), nil
 }
 
 // remindNextOccurrence returns the due time of the occurrence right after r in
@@ -582,7 +580,7 @@ func (d *Deps) remindCancelSeries(ctx context.Context, cc *dispatch.CommandConte
 	// The whole-series cancel is durable: a failed receipt must not replay it.
 	cc.MarkEffect()
 	cc.MarkNoRetry()
-	return replyText(ctx, cc, "seri reminder "+seriesID+" dibatalin. kejadian yang belum kekirim udah gua batalin.")
+	return replyText(ctx, cc, "pengingat berulangnya udah gua batalin, termasuk yang belum kekirim.")
 }
 
 // remindShow renders one owner-only detail card with the actions valid for its
@@ -662,35 +660,24 @@ func validateReminderText(text string, dueAtMS, nowMS int64) string {
 }
 
 func formatReminderList(rems []store.Reminder) string {
-	rows := make([]string, 0, 1+len(rems)*4)
-	for i, r := range rems {
-		rows = append(rows,
-			fmt.Sprintf("%d. *%s*", i+1, r.Text),
-			uiFact("ID", r.ReminderID),
+	cards := []string{uiBold("Pengingat Personal")}
+	for _, r := range rems {
+		cards = append(cards, uiCard(r.Text,
 			uiFact("Waktu", formatPersonalTime(r.DueAt)),
-			uiFact("Status", r.Status))
+			uiFact("Status", personalStatus(r.Status))))
 	}
-	return uiCard("Pengingat Personal", rows...)
+	return uiJoin(cards...)
 }
 
 func remindHelp(prefix string) string {
 	p := personalPrefix(prefix)
 	return uiJoin(
-		uiCard("Pengingat Personal",
-			uiFact("Simpan", uiCommand(p+"remind 1m tes")),
-			uiFact("Absolut (WIB)", uiCommand(p+"remind besok jam 7 pagi rapat")),
-			uiFact("Berulang", uiCommand(p+"remind tiap senin jam 7 pagi 4 kali rapat")),
-			uiFact("Daftar", uiCommand(p+"remind list")),
-			uiFact("Detail", uiCommand(p+"remind show <id>")),
-			uiFact("Selesai", uiCommand(p+"remind done <id> [versi]")),
-			uiFact("Tunda", uiCommand(p+"remind snooze <id> <versi>")),
-			uiFact("Batalkan", uiCommand(p+"remind delete <id>")),
-			uiFact("Batalkan seri", uiCommand(p+"remind cancelseries <seri>"))),
-		uiSteps(
-			"Tulis durasi lalu isi, contoh "+uiCommand(p+"remind 1m tes")+".",
-			"Reminder dikirim ke DM kamu, bukan ke grup.",
-			"Waktu absolut memakai WIB; seri dibatasi 30 kali atau 90 hari."),
-		uiNote("Format lama "+uiCommand(p+"remind add 10 menit|minum obat")+" tetap bisa dipakai."),
+		commandUsage("Buat pengingat yang dikirim ke chat pribadi.",
+			p+"remind 10 menit minum obat",
+			p+"remind besok jam 7 pagi rapat",
+			p+"remind tiap senin jam 7 pagi 4 kali rapat",
+			p+"remind list (lihat, tunda, atau batalkan)"),
+		uiNote("Jam mengikuti WIB. Pengingat berulang paling banyak 30 kali atau 90 hari."),
 	)
 }
 
@@ -734,7 +721,7 @@ func (d *Deps) checklistCmd() dispatch.HandlerFunc {
 			// The archive is durable: a failed receipt must not replay it.
 			cc.MarkEffect()
 			cc.MarkNoRetry()
-			return replyText(ctx, cc, "oke, checklist "+id+" gua arsipin.")
+			return replyText(ctx, cc, "oke, checklist-nya udah gua arsipin.")
 		default:
 			return replyText(ctx, cc, checklistHelp(cc.Envelope.Prefix))
 		}
@@ -815,7 +802,7 @@ func (d *Deps) checklistAdd(ctx context.Context, cc *dispatch.CommandContext, ar
 	// One complete interactive detail replaces the old 30-item text truncation:
 	// the body carries the creation receipt plus every item and all actions.
 	return d.deliverChecklistDetail(ctx, cc, list,
-		fmt.Sprintf("checklist jadi. %d item.", len(list.Items)))
+		"checklist-nya udah gua simpan ya.")
 }
 
 func (d *Deps) checklistDone(ctx context.Context, cc *dispatch.CommandContext, id, selector string) error {
@@ -875,7 +862,7 @@ func (d *Deps) checklistDeleteItem(ctx context.Context, cc *dispatch.CommandCont
 	cc.MarkNoRetry()
 	if len(list.Items) == 0 || list.Status == store.ChecklistArchived {
 		return replyPersonalPrivate(ctx, cc,
-			fmt.Sprintf("item %s dihapus. checklist %s udah kosong jadi gua arsipin.", selector, id),
+			fmt.Sprintf("item %s udah gua hapus. checklist-nya kosong jadi gua arsipin.", selector),
 			fmt.Sprintf("item %s udah gua hapus. checklist-nya kosong jadi diarsipin.", selector))
 	}
 	receipt := fmt.Sprintf("item %s udah dihapus.", selector)
@@ -907,53 +894,46 @@ func validateChecklistInput(title string, items []string) string {
 }
 
 func formatChecklistList(lists []store.Checklist, prefix string) string {
-	rows := make([]string, 0, 1+len(lists)*5)
-	for i, c := range lists {
+	cards := []string{uiBold("Checklist Personal")}
+	for _, c := range lists {
 		done := 0
 		for _, it := range c.Items {
 			if it.Done {
 				done++
 			}
 		}
-		rows = append(rows,
-			fmt.Sprintf("%d. *%s*", i+1, c.Title),
-			uiFact("ID", c.ChecklistID),
-			uiFact("Progres", fmt.Sprintf("%d/%d", done, len(c.Items))))
+		rows := []string{uiBold(c.Title), fmt.Sprintf("%d dari %d selesai", done, len(c.Items))}
 		shown := min(len(c.Items), personalChecklistPreview)
 		for _, it := range c.Items[:shown] {
 			rows = append(rows, personalChecklistItemRow(it))
 		}
 		if len(c.Items) > shown {
-			rows = append(rows, fmt.Sprintf("... dan %d item lagi (pakai %schecklist show %s)",
-				len(c.Items)-shown, personalPrefix(prefix), c.ChecklistID))
+			rows = append(rows, fmt.Sprintf("%d item lagi: %s", len(c.Items)-shown,
+				uiCommand(personalPrefix(prefix)+"checklist show "+c.ChecklistID)))
 		}
+		cards = append(cards, strings.Join(rows, "\n"))
 	}
-	return uiCard("Checklist Personal", rows...)
+	return uiJoin(cards...)
 }
 
 // personalChecklistItemRow renders one checkbox row; unchecked stays "[ ]".
 func personalChecklistItemRow(it store.ChecklistItem) string {
 	mark := "[ ]"
+	text := it.Text
 	if it.Done {
 		mark = "[x]"
+		text = "~" + text + "~"
 	}
-	return fmt.Sprintf("- %s %d. %s", mark, it.Position, it.Text)
+	return fmt.Sprintf("%d. %s %s", it.Position, mark, text)
 }
 
 func checklistHelp(prefix string) string {
 	p := personalPrefix(prefix)
 	return uiJoin(
-		uiCard("Checklist Personal",
-			uiFact("Tambah", uiCommand(p+"checklist add Belanja|beras, telur, susu")),
-			uiFact("Daftar", uiCommand(p+"checklist list")),
-			uiFact("Detail", uiCommand(p+"checklist show <id>")),
-			uiFact("Selesai item", uiCommand(p+"checklist done <id> <nomor>")),
-			uiFact("Hapus item", uiCommand(p+"checklist deleteitem <id> <nomor>")),
-			uiFact("Arsipkan", uiCommand(p+"checklist delete <id>"))),
-		uiSteps(
-			"Tulis judul lalu item dipisah koma setelah "+uiCommand("|")+".",
-			"Ketuk baris checklist atau aksi item untuk membuka detail."),
-		uiNote("Daftar dan detail menampilkan semua data."),
+		commandUsage("Simpan daftar yang bisa dicentang satu per satu.",
+			p+"checklist add Belanja|beras, telur, susu",
+			p+"checklist list (buka, centang, atau hapus item)"),
+		uiNote("Tulis judul, tanda |, lalu item yang dipisah koma."),
 	)
 }
 
@@ -962,7 +942,26 @@ func checklistHelp(prefix string) string {
 // formatPersonalTime renders Unix millis as v1 dateFormatter did:
 // "DD/MM/YYYY HH:mm:ss" in Asia/Jakarta.
 func formatPersonalTime(ms int64) string {
-	return time.UnixMilli(ms).In(wibZone).Format("02/01/2006 15:04:05")
+	return uiDate(time.UnixMilli(ms).UTC().Format(time.RFC3339))
+}
+
+func personalStatus(status string) string {
+	switch status {
+	case "pending", "active":
+		return "Terjadwal"
+	case "sending":
+		return "Sedang dikirim"
+	case "sent":
+		return "Terkirim"
+	case "done", "completed":
+		return "Selesai"
+	case "cancelled", "canceled":
+		return "Dibatalkan"
+	case "failed":
+		return "Gagal dikirim"
+	default:
+		return resultCardLabel(status)
+	}
 }
 
 // personalDurationUnits is v1 parseTimeString's unit table (ms per unit).

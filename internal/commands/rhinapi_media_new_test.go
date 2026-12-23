@@ -263,7 +263,7 @@ func TestRhinAPIDetectTextActualMetadataAndDisclaimer(t *testing.T) {
 		t.Fatalf("detect replies = %d, want 1", len(h.msgr.replies))
 	}
 	got := h.msgr.replies[0]
-	for _, want := range []string{"verdict: human", "ai: 0.25", "teks: halo dunia", "bukan bukti pasti"} {
+	for _, want := range []string{"*Penilaian*: Manusia", "*Skor AI*: 0,25", "> halo dunia", "bukan bukti pasti"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("detect reply missing %q:\n%s", want, got)
 		}

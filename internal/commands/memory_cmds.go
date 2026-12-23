@@ -33,7 +33,7 @@ func RegisterMemoryCommands(reg *dispatch.Registry, deps *Deps) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name:        "memory",
 		Category:    "personal",
-		Description: "Fakta pribadi cuma di DM; di grup cuma `forget-results` (lupakan referensi hasil sendiri)",
+		Description: "Kelola ingatan AI tentang kamu",
 		Handler:     deps.memoryCmd(),
 	})
 }
@@ -118,16 +118,16 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 	}
 	sort.Slice(facts, func(i, j int) bool { return facts[i].Key < facts[j].Key })
 	var b strings.Builder
-	b.WriteString("fakta pribadi yang lu simpan buat chat ini:\n")
+	b.WriteString("*Fakta Pribadi di Chat Ini*\n")
 	for _, fact := range facts {
 		key := memorySafeField(fact.Key, store.MaxUserFactKeyRunes)
 		value := memorySafeField(fact.Value, store.MaxUserFactValueRunes)
 		if memoryFactSensitive(key, fact.Value) {
-			value = "(gua ga tampilin demi keamanan)"
+			value = "Disembunyikan demi keamanan"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", key, value)
 	}
-	fmt.Fprintf(&b, "\nbuat hapus satu, ketik `%smemory forget <key>`; hapus semua pakai `%smemory forget-all confirm`; atau hapus referensi hasil pakai `%smemory forget-results` ya.", prefix, prefix, prefix)
+	fmt.Fprintf(&b, "\n*Hapus satu*: `%smemory forget <nama>`\n*Hapus semua fakta*: `%smemory forget-all confirm`\n*Hapus referensi hasil*: `%smemory forget-results`", prefix, prefix, prefix)
 	return replyText(ctx, cc, b.String())
 }
 

@@ -97,7 +97,7 @@ func TestBadwordParsingAndTruthfulCounts(t *testing.T) {
 	if err := runBadword(d, h, "list", ""); err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if r := lastReply(h); !strings.Contains(r, "BADWORD") || !strings.Contains(r, "kata2") {
+	if r := lastReply(h); !strings.Contains(r, "Kata yang Difilter") || !strings.Contains(r, "kata2") {
 		t.Fatalf("list reply = %q", r)
 	}
 }

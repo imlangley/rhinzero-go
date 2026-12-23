@@ -103,7 +103,7 @@ func TestGISCarouselRefillsInvalidCandidates(t *testing.T) {
 	if len(cards) != 5 {
 		t.Fatalf("cards = %d, want 5 after refill", len(cards))
 	}
-	for i, want := range []string{"Hasil #1", "Hasil #2", "Hasil #3", "Hasil #4", "Hasil #5"} {
+	for i, want := range []string{"Hasil 1", "Hasil 2", "Hasil 3", "Hasil 4", "Hasil 5"} {
 		if got := cards[i].GetBody().GetText(); !strings.HasPrefix(got, want) {
 			t.Fatalf("card %d body = %q, want prefix %q", i, got, want)
 		}
@@ -127,7 +127,7 @@ func TestGISCarouselRefillsInvalidCandidates(t *testing.T) {
 	if len(page2) != 3 {
 		t.Fatalf("page 2 cards = %d, want the remaining 3", len(page2))
 	}
-	for i, want := range []string{"Hasil #6", "Hasil #7", "Hasil #8"} {
+	for i, want := range []string{"Hasil 6", "Hasil 7", "Hasil 8"} {
 		if got := page2[i].GetBody().GetText(); !strings.HasPrefix(got, want) {
 			t.Fatalf("page 2 card %d body = %q, want prefix %q", i, got, want)
 		}
@@ -245,7 +245,7 @@ func TestGISCarouselRefillsUploadFailure(t *testing.T) {
 	if len(cards) != 5 {
 		t.Fatalf("cards = %d, want 5 after upload refill", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); !strings.HasPrefix(got, "Hasil #1") {
+	if got := cards[0].GetBody().GetText(); !strings.HasPrefix(got, "Hasil 1") {
 		t.Fatalf("first card = %q, want contiguous numbering", got)
 	}
 	if _, ok := cardButtonNames(t, cards[len(cards)-1])["quick_reply"]; ok {
@@ -361,7 +361,7 @@ func TestGISTypedPageJumpStaysExplicit(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("typed page 3 cards = %d, want 2", len(cards))
 	}
-	for i, want := range []string{"Hasil #11", "Hasil #12"} {
+	for i, want := range []string{"Hasil 11", "Hasil 12"} {
 		if got := cards[i].GetBody().GetText(); !strings.HasPrefix(got, want) {
 			t.Fatalf("typed card %d = %q, want %q", i, got, want)
 		}
@@ -395,7 +395,7 @@ func TestGISBoundedCapNote(t *testing.T) {
 		t.Fatalf("sent/consumed = %d/%d, want 2/%d", sent, consumed, len(results))
 	}
 	caption := media.imageCaptions[0]
-	if !strings.Contains(caption, "gambar 1-2") || !strings.Contains(caption, "sebagian URL gagal, coba lagi") {
+	if !strings.Contains(caption, "gambar 1-2") || !strings.Contains(caption, "sebagian gambar belum bisa gua ambil. coba cari lagi ya.") {
 		t.Fatalf("caption = %q, want actual count + cap note", caption)
 	}
 }

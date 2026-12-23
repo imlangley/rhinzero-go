@@ -38,77 +38,79 @@ func newRhinapiNewMedia(deps *Deps) *rhinapiNewMedia {
 }
 
 func ocrUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"ocr") + " buat baca teks di gambar"
+	return mediaUsage("gambar berisi teks", prefix+"ocr")
 }
 
 func describeUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"deskripsikan") + " buat dapet deskripsi gambar"
+	return mediaUsage("gambar", prefix+"deskripsikan")
 }
 
 func translateUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"terjemahkan <id|en|ja|ko|ar|zh|ms|es|fr|de> <teks>") +
-		"\ncontoh: " + uiCommand(prefix+"terjemahkan en halo dunia")
+	return usageText("Pilih bahasa tujuan.", []string{prefix + "terjemahkan <id|en|ja|ko|ar|zh|ms|es|fr|de> <teks>", prefix + "terjemahkan en halo dunia"}, nil)
 }
 
 func detectTextUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"deteksi <teks>") + " buat cek apakah teks ditulis AI"
+	return commandUsage("Cek apakah teks dibuat AI.", prefix+"deteksi <teks>")
 }
 
 func colorizeUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"colorize") + " buat pewarnaan otomatis"
+	return mediaUsage("gambar", prefix+"colorize")
 }
 
 func unblurUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"unblur") + " buat pertajam gambar"
+	return mediaUsage("gambar", prefix+"unblur")
 }
 
 func clayUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"clay") + " buat efek tanah liat"
+	return mediaUsage("gambar", prefix+"clay")
 }
 
 func zombieUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"zombie") + " buat efek zombie"
+	return mediaUsage("gambar", prefix+"zombie")
 }
 
 func babyUsage(prefix string) string {
-	return "attach gambar pertama + reply gambar kedua dengan caption " + uiCommand(prefix+"baby <boy|girl|random>") + " (dua gambar berbeda)"
+	return uiSteps("Balas gambar pertama dengan melampirkan gambar kedua yang berbeda.", "Tulis "+uiCommand(prefix+"baby <boy|girl|random>")+" pada keterangan gambar.")
 }
 
 func editFilterUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"editfilter <kode filter>") + " buat filter AI (prompt wajib, maks 500 karakter)"
+	return uiJoin(mediaUsage("gambar", prefix+"editfilter <kode filter>"), uiNote("Tulis instruksi atau kode filternya, maksimal 500 karakter."))
 }
 
 func compressUsage(prefix string) string {
-	return "reply/attach video dengan caption " + uiCommand(prefix+"kompresvideo") + " buat kompresi di server"
+	return mediaUsage("video", prefix+"kompresvideo")
 }
 
 func subtitleUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"subtitleyt <link youtube>") + " buat ambil subtitle"
+	return commandUsage("Ambil subtitle YouTube.", prefix+"subtitleyt <tautan YouTube>")
 }
 
 func canvasUsageFor(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"canvas <style> [teks]") + " — " + uiCommand(prefix+"canvas") + " tanpa argumen buat lihat daftar style"
+	return uiSteps("Lihat pilihan gaya dengan "+uiCommand(prefix+"canvas")+".", "Ketik "+uiCommand(prefix+"canvas <gaya> [teks]")+".")
 }
 
 func igqcUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"igqc <teks>") + " buat chat QC gaya Instagram"
+	return commandUsage("Buat chat gaya Instagram.", prefix+"igqc <teks>")
 }
 
 func ttqcUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"ttqc <teks>") + " buat chat QC gaya TikTok"
+	return commandUsage("Buat chat gaya TikTok.", prefix+"ttqc <teks>")
 }
 
 func textProUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"textpro <url-tema> <teks>") +
-		" (url halaman efek https, maks 512 karakter)\ncontoh: " + uiCommand(prefix+"textpro https://textpro.me/neon-text-effect-online-879.html halo")
+	return effectUsage(prefix + "textpro")
 }
 
 func photoOxyUsage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"photooxy <url-tema> <teks>") + " (url halaman efek https, maks 512 karakter)"
+	return effectUsage(prefix + "photooxy")
 }
 
 func ephoto360Usage(prefix string) string {
-	return "cara pake: " + uiCommand(prefix+"ephoto360 <url-tema> <teks>") + " (url halaman efek https, maks 512 karakter)"
+	return effectUsage(prefix + "ephoto360")
+}
+
+func effectUsage(command string) string {
+	return uiJoin(commandUsage("Buat efek teks dari halaman tema.", command+" <tautan tema> <teks>"), uiNote("Salin tautan halaman efeknya dari situsnya, lalu tulis teksnya."))
 }
 
 // RegisterRhinAPIMediaCommands registers the R8 new ops. The parent calls this
@@ -117,27 +119,27 @@ func ephoto360Usage(prefix string) string {
 func RegisterRhinAPIMediaCommands(reg *dispatch.Registry, deps *Deps) error {
 	m := newRhinapiNewMedia(deps)
 	specs := []dispatch.RouteSpec{
-		{Name: "ocr", Category: "media", Description: "baca teks di gambar (OCR)", Handler: m.aiTextCmd("ocr", ocrUsage)},
-		{Name: "deskripsikan", Category: "media", Description: "deskripsiin gambar", Handler: m.aiTextCmd("describe", describeUsage)},
-		{Name: "terjemahkan", Aliases: []string{"translate"}, Category: "media", Description: "terjemahin teks", Handler: m.translateCmd()},
-		{Name: "deteksi", Aliases: []string{"deteksaiteks"}, Category: "media", Description: "cek teks bikinan AI", Handler: m.detectTextCmd()},
+		{Name: "ocr", Category: "media", Description: "Baca teks di gambar", Handler: m.aiTextCmd("ocr", ocrUsage)},
+		{Name: "deskripsikan", Category: "media", Description: "Jelaskan isi gambar", Handler: m.aiTextCmd("describe", describeUsage)},
+		{Name: "terjemahkan", Aliases: []string{"translate"}, Category: "media", Description: "Terjemahkan teks", Handler: m.translateCmd()},
+		{Name: "deteksi", Aliases: []string{"deteksaiteks"}, Category: "media", Description: "Cek apakah teks dibuat AI", Handler: m.detectTextCmd()},
 
-		{Name: "colorize", Category: "media", Description: "warnain gambar", Handler: m.imageEditCmd("colorize", colorizeUsage)},
-		{Name: "unblur", Category: "media", Description: "pertajam gambar yang blur", Handler: m.imageEditCmd("unblur", unblurUsage)},
-		{Name: "clay", Category: "media", Description: "Efek tanah liat", Handler: m.imageEditCmd("clay", clayUsage)},
-		{Name: "zombie", Category: "media", Description: "Efek zombie", Handler: m.imageEditCmd("zombie", zombieUsage)},
-		{Name: "baby", Category: "media", Description: "Gabung dua wajah jadi bayi", Handler: m.babyCmd()},
-		{Name: "editfilter", Category: "media", Description: "filter gambar pakai AI", Handler: m.imageEditCmd("filter", editFilterUsage)},
+		{Name: "colorize", Category: "media", Description: "Warnai foto hitam putih", Handler: m.imageEditCmd("colorize", colorizeUsage)},
+		{Name: "unblur", Category: "media", Description: "Pertajam gambar buram", Handler: m.imageEditCmd("unblur", unblurUsage)},
+		{Name: "clay", Category: "media", Description: "Beri efek tanah liat", Handler: m.imageEditCmd("clay", clayUsage)},
+		{Name: "zombie", Category: "media", Description: "Beri efek zombie", Handler: m.imageEditCmd("zombie", zombieUsage)},
+		{Name: "baby", Category: "media", Description: "Gabungkan dua wajah jadi bayi", Handler: m.babyCmd()},
+		{Name: "editfilter", Category: "media", Description: "Beri filter AI ke gambar", Handler: m.imageEditCmd("filter", editFilterUsage)},
 
-		{Name: "kompresvideo", Category: "media", Description: "Kompres video di server", Handler: m.compressVideoCmd()},
+		{Name: "kompresvideo", Category: "media", Description: "Perkecil ukuran video", Handler: m.compressVideoCmd()},
 		{Name: "subtitleyt", Category: "media", Description: "Ambil subtitle YouTube", Handler: m.subtitleCmd()},
 
-		{Name: "canvas", Category: "maker", Description: "bikin gambar dari style", FreeMenuArgs: []string{""}, Handler: m.canvasCmd()},
-		{Name: "igqc", Category: "maker", Description: "Chat QC gaya Instagram", Handler: m.chatQCCmd("igqc", igqcUsage)},
-		{Name: "ttqc", Category: "maker", Description: "Chat QC gaya TikTok", Handler: m.chatQCCmd("ttqc", ttqcUsage)},
-		{Name: "textpro", Category: "maker", Description: "efek teks TextPro", Handler: m.textEffectCmd("textpro", textProUsage)},
-		{Name: "photooxy", Category: "maker", Description: "efek teks PhotoOxy", Handler: m.textEffectCmd("photooxy", photoOxyUsage)},
-		{Name: "ephoto360", Category: "maker", Description: "efek teks EPhoto360", Handler: m.textEffectCmd("ephoto360", ephoto360Usage)},
+		{Name: "canvas", Category: "maker", Description: "Buat gambar dari templat", FreeMenuArgs: []string{""}, Handler: m.canvasCmd()},
+		{Name: "igqc", Category: "maker", Description: "Buat chat gaya Instagram", Handler: m.chatQCCmd("igqc", igqcUsage)},
+		{Name: "ttqc", Category: "maker", Description: "Buat chat gaya TikTok", Handler: m.chatQCCmd("ttqc", ttqcUsage)},
+		{Name: "textpro", Category: "maker", Description: "Buat efek teks TextPro", Handler: m.textEffectCmd("textpro", textProUsage)},
+		{Name: "photooxy", Category: "maker", Description: "Buat efek teks PhotoOxy", Handler: m.textEffectCmd("photooxy", photoOxyUsage)},
+		{Name: "ephoto360", Category: "maker", Description: "Buat efek teks EPhoto360", Handler: m.textEffectCmd("ephoto360", ephoto360Usage)},
 	}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
@@ -273,30 +275,36 @@ func (m *rhinapiNewMedia) detectTextCmd() dispatch.HandlerFunc {
 		}
 		// Only copy metadata actually reported by the service.
 		var lines []string
-		if v := strings.TrimSpace(out.Mode); v != "" {
-			lines = append(lines, "mode: "+v)
-		}
-		if v := strings.TrimSpace(out.Status); v != "" {
-			lines = append(lines, "status: "+v)
-		}
 		if v := strings.TrimSpace(out.Verdict); v != "" {
-			lines = append(lines, "verdict: "+v)
+			switch strings.ToLower(v) {
+			case "human":
+				v = "Manusia"
+			case "ai":
+				v = "AI"
+			case "mixed":
+				v = "Campuran"
+			}
+			lines = append(lines, uiFact("Penilaian", v))
 		}
 		for _, it := range out.Items {
 			label := strings.TrimSpace(it.Label)
-			if label == "" {
-				label = "skor"
+			switch strings.ToLower(label) {
+			case "ai":
+				label = "AI"
+			case "human":
+				label = "manusia"
 			}
-			lines = append(lines, label+": "+formatDetectScore(it.Score))
+			label = strings.TrimSpace("Skor " + label)
+			lines = append(lines, uiFact(label, formatDetectScore(it.Score)))
 		}
 		if v := strings.TrimSpace(out.Text); v != "" {
-			lines = append(lines, "teks: "+v)
+			lines = append(lines, uiQuote(v))
 		}
 		if len(lines) == 0 {
 			return &dispatch.FailureNote{Note: "hasil deteksinya kosong nih, coba lagi ya.", Err: errors.New("empty ai.detect result")}
 		}
-		lines = append(lines, "catatan: hasil deteksi AI cuma indikasi, bukan bukti pasti.")
-		return m.sendResultText(ctx, cc, strings.Join(lines, "\n"), "result")
+		lines = append(lines, uiNote("Hasil deteksi AI hanya indikasi, bukan bukti pasti."))
+		return m.sendResultText(ctx, cc, uiCard("Deteksi Teks AI", lines...), "result")
 	}
 }
 
@@ -426,7 +434,7 @@ func (e *babyInputError) Error() string { return e.msg }
 func (e *babyInputError) Unwrap() error { return e.cause }
 
 func babyTooLargeUsage(which string) *dispatch.UsageError {
-	return &dispatch.UsageError{Message: fmt.Sprintf("gambar %s kegedean nih, maksimal %d MB.", which, media.MaxMediaToolBytes>>20)}
+	return &dispatch.UsageError{Message: fmt.Sprintf("gambar %s kegedean nih. coba kompres dulu, lalu kirim ulang ya.", which)}
 }
 
 func babyInputUsage(which string, err error) *dispatch.UsageError {
@@ -443,7 +451,7 @@ func validateBabyInput(data []byte) error {
 		return &babyInputError{msg: "kosong nih, kirim ulang gambarnya ya."}
 	}
 	if int64(len(data)) > media.MaxMediaToolBytes {
-		return &babyInputError{msg: fmt.Sprintf("kegedean nih, maksimal %d MB.", media.MaxMediaToolBytes>>20)}
+		return &babyInputError{msg: "kegedean nih. coba kompres dulu, lalu kirim ulang ya."}
 	}
 	if err := validateImageBytes(data); err != nil {
 		return &babyInputError{msg: "ga bisa dibaca nih, coba pakai gambar lain ya.", cause: err}
@@ -608,9 +616,10 @@ func transcriptPlaceholder(value string, names ...string) bool {
 }
 
 // formatDetectScore keeps the provider's score readable instead of dumping a
-// 15-digit float; two decimals preserve the signal without noise.
+// 15-digit float. The service does not state the scale (live values are both
+// ratios and 0-100), so no percent sign is claimed.
 func formatDetectScore(score float64) string {
-	return strconv.FormatFloat(score, 'f', 2, 64)
+	return uiMetric(strconv.FormatFloat(score, 'f', 2, 64))
 }
 
 // canvasCmd renders a static style list (no fetch free) and calls maker.image
@@ -647,22 +656,11 @@ func (m *rhinapiNewMedia) canvasCmd() dispatch.HandlerFunc {
 	}
 }
 
-// offerCanvasStyles paginates the 16 static styles into pages of at most
-// rhinapiPickMaxChoices rows (native list limit).
+// offerCanvasStyles shows every static style in one full list.
 func (m *rhinapiNewMedia) offerCanvasStyles(ctx context.Context, cc *dispatch.CommandContext) error {
-	pages := make([]RhinAPIPage, 0, (len(canvasStyles)+rhinapiPickMaxChoices-1)/rhinapiPickMaxChoices)
-	for i := 0; i < len(canvasStyles); i += rhinapiPickMaxChoices {
-		end := min(i+rhinapiPickMaxChoices, len(canvasStyles))
-		choices := make([]RhinAPIChoice, 0, end-i)
-		for _, style := range canvasStyles[i:end] {
-			choices = append(choices, RhinAPIChoice{
-				Title: style, Command: "canvas", RawArgs: style,
-			})
-		}
-		body := uiCard("CANVAS", canvasUsageFor(menuPrefix(cc.Envelope.Prefix)), strings.Join(canvasStyles[i:end], ", "))
-		pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
-	}
-	if err := m.deps.RhinAPIPicker.Show(ctx, cc, "pilih style canvas", pages); err != nil {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	body := uiJoin("Pilih gaya gambar.", usageSteps(prefix+"canvas <gaya> [teks]"))
+	if err := m.deps.RhinAPIPicker.Offer(ctx, cc, "Canvas", body, labelledChoices(canvasStyleLabels, "canvas", canvasStyles)); err != nil {
 		return err
 	}
 	return &dispatch.UsageError{Message: ""}

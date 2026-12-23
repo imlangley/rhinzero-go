@@ -343,6 +343,7 @@ func dmEvent(id, chat, sender, text string) *events.Message {
 // captureReply is the dispatch.ReplyMessenger fake capturing replies for the
 // e2e assertion.
 type captureReply struct {
+	sent    []*waE2E.Message
 	texts   []string
 	revokes []string
 }
@@ -356,7 +357,10 @@ func (c *captureReply) RevokeMessage(_ context.Context, _, sender, id string) er
 	c.revokes = append(c.revokes, sender+"/"+id)
 	return nil
 }
-func (c *captureReply) Send(context.Context, string, *waE2E.Message) error { return nil }
+func (c *captureReply) Send(_ context.Context, _ string, msg *waE2E.Message) error {
+	c.sent = append(c.sent, msg)
+	return nil
+}
 
 // e2eApp boots a headless App with a seeded config for the e2e dispatch tests.
 func e2eApp(t *testing.T) (*App, *captureReply) {

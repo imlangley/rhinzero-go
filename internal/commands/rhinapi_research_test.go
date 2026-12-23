@@ -96,7 +96,7 @@ func TestRhinAPIResearchCanonicalProfileAndMeta(t *testing.T) {
 	if err := rhinapiStalkHandler(researchDeps(api, NewRhinAPIPicker(nil)))(context.Background(), cc); err != nil {
 		t.Fatal(err)
 	}
-	if len(reply.replies) != 1 || !strings.Contains(reply.replies[0], "no") || !strings.Contains(reply.replies[0], "user") {
+	if len(reply.replies) != 1 || strings.Contains(reply.replies[0], "Verifikasi") || !strings.Contains(reply.replies[0], "user") {
 		t.Fatalf("result=%v", reply.replies)
 	}
 	if strings.Contains(strings.ToLower(strings.Join(reply.replies, "\n")), "synthetic-provider") {

@@ -374,37 +374,37 @@ func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchCli
 			Category: "search", Description: "Cari gambar Pinterest",
 			Handler: sc.pinterestCmd()},
 		{Name: "pinstik", Aliases: []string{"pinstick", "pinstiker", "pinsticker"},
-			Category: "search", Description: "Pinterest image jadi sticker",
+			Category: "search", Description: "Jadikan gambar Pinterest stiker",
 			Handler: sc.pinstikCmd()},
 		{Name: "gis", Aliases: []string{"image", "gimage", "googleimage", "gimg", "googleimg"},
-			Category: "search", Description: "Cari gambar di Google",
+			Category: "search", Description: "Cari gambar Google",
 			Handler: sc.googleImageCmd()},
 		{Name: "pinvid", Aliases: []string{"pinterestvid", "pinterestvideo"},
 			Category: "search", Description: "Cari video Pinterest",
 			Handler: sc.pinterestVideoCmd()},
 		{Name: "animesearch", Category: "search",
-			Description: "Cari anime dari gambar (trace.moe)",
+			Description: "Kenali anime dari gambar",
 			Handler:     sc.animeSearchCmd()},
 		{Name: "safebooru", Aliases: []string{"booru"},
-			Category: "search", Description: "Cari fanart safe di Safebooru",
+			Category: "search", Description: "Cari ilustrasi Safebooru",
 			Handler: sc.safebooruCmd()},
 		{Name: "danbooru", Category: "search",
-			Description: "Cari gambar Danbooru (safe default)",
+			Description: "Cari ilustrasi Danbooru",
 			Handler:     sc.danbooruCmd()},
 		{Name: "waifu", Aliases: []string{"waifuim"},
-			Category: "search", Description: "Gambar waifu (waifu.im)",
+			Category: "search", Description: "Gambar waifu acak",
 			Handler: sc.waifuCmd()},
 		{Name: "neko", Aliases: []string{"nekos"},
-			Category: "search", Description: "Gambar neko safe",
+			Category: "search", Description: "Gambar neko acak",
 			Handler: sc.nekoCmd()},
 		{Name: "openimg", Aliases: []string{"openverse"},
-			Category: "search", Description: "Gambar open-license (Openverse)",
+			Category: "search", Description: "Cari gambar berlisensi bebas",
 			Handler: sc.openverseCmd()},
 		{Name: "pixiv", Aliases: []string{"pixiv_safe"},
-			Category: "search", Description: "Artwork safe dari Pixiv",
+			Category: "search", Description: "Cari ilustrasi Pixiv",
 			Handler: sc.pixivCmd(search.PixivSafe)},
 		{Name: "pixiv_nsfw", Category: "search",
-			Description: "Artwork R-18 Pixiv (perlu --confirm)",
+			Description: "Cari ilustrasi dewasa Pixiv",
 			Handler:     sc.pixivCmd(search.PixivNSFW)},
 	}
 	for _, spec := range specs {
@@ -419,15 +419,7 @@ func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchCli
 
 // searchUsage renders the v1-style usage block.
 func searchUsage(description string, usage ...string) string {
-	var b strings.Builder
-	b.WriteString(description)
-	b.WriteString("\n\ncara pake:\n")
-	for _, u := range usage {
-		b.WriteString(" ")
-		b.WriteString(u)
-		b.WriteString("\n")
-	}
-	return strings.TrimSpace(b.String())
+	return usageText(description, usage, nil)
 }
 
 // unavailable is the "wiring not ready" no-work path (nil client or media).
@@ -506,10 +498,10 @@ func (sc *searchCmds) ready() bool { return sc.client != nil && sc.deps != nil &
 func resultCaption(fallbackTitle string, result search.Result, index int) string {
 	head := result.Title
 	if head == "" && fallbackTitle != "" {
-		head = fmt.Sprintf("%s #%d", fallbackTitle, index)
+		head = fmt.Sprintf("Gambar %d", index)
 	}
 	var b strings.Builder
-	b.WriteString(head)
+	b.WriteString(uiBold(head))
 	if result.Body != "" {
 		b.WriteString("\n")
 		b.WriteString(result.Body)
@@ -580,7 +572,7 @@ func batchCaption(title, query string, result search.Result, first, last, total 
 // while more pool remains; exhausted pools stay silent (no dead Next).
 func boundedShortNote(accepted, requested int, morePool bool) string {
 	if morePool && accepted < requested {
-		return "sebagian URL gagal, coba lagi"
+		return "sebagian gambar belum bisa gua ambil. coba cari lagi ya."
 	}
 	return ""
 }
@@ -927,7 +919,7 @@ func (sc *searchCmds) sendSearchPager(ctx context.Context, cc *dispatch.CommandC
 	if len(buttons) == 0 {
 		return
 	}
-	msg, err := interactive.BuildNativeFlowQuickReplies(title, fmt.Sprintf("Halaman %d", p.page), "Rhin", buttons)
+	msg, err := interactive.BuildNativeFlowQuickReplies("Pencarian Gambar", "Pilih Lagi untuk mencari hasil lain.", "", buttons)
 	if err != nil {
 		slog.Warn("search_pager_build_failed", "err", err.Error())
 		return
@@ -1330,21 +1322,21 @@ func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 					}
 					continue
 				}
-				caption := resultCaption("Google Image Search", result, indexBase+1)
+				caption := resultCaption("Gambar Google", result, indexBase+1)
 				if err := sc.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, still); err != nil {
 					sc.mem.drop(key)
 					cc.MarkMediaFailed()
 					return fmt.Errorf("gis: %w", err)
 				}
 				sc.mem.storeListShown(key, pool[i+1:], shown+1, q.Page+1)
-				sc.sendSearchPager(ctx, cc, "Google Image Search", pager, len(pool) > i+1)
+				sc.sendSearchPager(ctx, cc, "Gambar Google", pager, len(pool) > i+1)
 				return nil
 			}
 			sc.mem.drop(key)
 			cc.MarkMediaFailed()
 			return fmt.Errorf("gis: kirim 0/%d gambar gagal: %w", len(results), firstErr)
 		}
-		sent, consumed, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Google Image Search", q.Text, results, indexBase, pager, morePool, q.Amount)
+		sent, consumed, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Gambar Google", q.Text, results, indexBase, pager, morePool, q.Amount)
 		if err != nil {
 			// Ambiguous/failed batch: no cursor replay from its start.
 			sc.mem.drop(key)
@@ -1547,8 +1539,7 @@ func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.
 func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("cari anime dari gambar atau sticker",
-			prefix+"animesearch (reply gambar/sticker dengan caption "+prefix+"animesearch)")
+		usageText := mediaUsage("gambar atau stiker", prefix+"animesearch")
 		if sc.client == nil || sc.deps == nil || sc.deps.DownloadMedia == nil || sc.deps.Media == nil {
 			return unavailable()
 		}
@@ -1576,6 +1567,8 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		}
 		best := matches[0]
 		caption := search.AnimeCaption(best)
+		links := catalogCTAs(search.AnimeLink(best.Anilist), "Buka Anime")
+		links = append(links, catalogCTAs(best.Video, "Tonton Cuplikan")...)
 		// The preview frame is a trace.moe-hosted JPEG: same guarded fetch as
 		// every other provider. A failed preview still leaves real text data,
 		// so answer with the caption rather than failing the whole command.
@@ -1583,13 +1576,11 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 		if err == nil {
 			if img, _, verr := search.ValidateImageStickerInput(preview, search.MaxImageBytes); verr == nil {
 				if still, nerr := search.NormalizeStillImage(img); nerr == nil {
-					if sendErr := sc.deps.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, still); sendErr == nil {
-						return nil
-					}
+					return sc.deps.replyPreview(ctx, cc, "Hasil Pencarian Anime", caption, still, links)
 				}
 			}
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, caption)
+		return sc.deps.replyPreview(ctx, cc, "Hasil Pencarian Anime", caption, nil, links)
 	}
 }
 

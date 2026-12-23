@@ -7,8 +7,8 @@
 // guarantee this code can verify. The transport
 // (internal/app/group_status_transport.go) keeps the same byte caps and the
 // same duration check as a last gate, but the user-facing rejection has to
-// happen here: only the command layer can answer with the ACTUAL value plus the
-// limit as a *dispatch.UsageError, so the dispatcher sends one message and
+// happen here: the command layer gives media-specific recovery as a
+// *dispatch.UsageError, so the dispatcher sends one message and
 // refunds in full instead of reporting a media failure.
 //
 // Both call sites run this AFTER the bytes arrive and BEFORE any upload/send, so
@@ -49,7 +49,7 @@ func groupStatusMediaGuard(kind string, data []byte, declaredSeconds uint32) err
 	size := uint64(len(data))
 	limit := statusInlineLimit(kind)
 	if size > uint64(limit) {
-		return &dispatch.UsageError{Message: media.SizeHint(size, limit)}
+		return &dispatch.UsageError{Message: groupStatusSizeHint(kind)}
 	}
 	if kind == "video" {
 		return groupStatusVideoGuard(data, declaredSeconds)
@@ -71,12 +71,12 @@ func GroupStatusStickerGuard(data []byte) error {
 			return &dispatch.UsageError{Message: groupStatusStickerDurationHint(ms, ok, limitMS)}
 		}
 		if len(data) > media.MaxStickerAnimatedBytes {
-			return &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), media.MaxStickerAnimatedBytes)}
+			return &dispatch.UsageError{Message: groupStatusSizeHint("sticker")}
 		}
 		return nil
 	}
 	if len(data) > media.MaxStickerStaticBytes {
-		return &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), media.MaxStickerStaticBytes)}
+		return &dispatch.UsageError{Message: groupStatusSizeHint("sticker")}
 	}
 	if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(data),
 		int64(media.MaxStickerStaticBytes), sticker.MaxSide); err != nil {
@@ -87,13 +87,26 @@ func GroupStatusStickerGuard(data []byte) error {
 	return nil
 }
 
-// groupStatusStickerDurationHint names the measured animation length (or says it
-// is unreadable) beside the local 1..limit ms bound.
-func groupStatusStickerDurationHint(ms uint64, readable bool, limitMS int) string {
-	if !readable {
-		return fmt.Sprintf("durasi stiker animasi status ga kebaca (batasnya %d ms).", limitMS)
+func groupStatusSizeHint(kind string) string {
+	switch kind {
+	case "image":
+		return "gambar aslinya kegedean buat status. coba kompres atau kecilkan resolusinya dulu ya."
+	case "audio":
+		return "audio aslinya kegedean buat status. coba kompres atau potong audionya dulu ya."
+	case "video":
+		return "video aslinya kegedean buat status. coba kompres atau potong videonya dulu ya."
+	case "sticker":
+		return "stiker aslinya kegedean buat status. coba kompres stikernya atau pakai stiker lain ya."
+	default:
+		return "file aslinya kegedean buat status. coba kompres dulu ya."
 	}
-	return fmt.Sprintf("durasi stiker animasi status %d ms, batasnya %d ms.", ms, limitMS)
+}
+
+func groupStatusStickerDurationHint(ms uint64, readable bool, limitMS int) string {
+	if !readable || ms == 0 {
+		return fmt.Sprintf("durasi stiker animasi status ga kebaca. pakai stiker dengan durasi yang jelas, maksimal %d detik ya.", limitMS/1000)
+	}
+	return fmt.Sprintf("stiker animasinya terlalu panjang buat status. potong jadi maksimal %d detik atau pakai stiker lain ya.", limitMS/1000)
 }
 
 // statusInlineLimit is the byte ceiling for one status media kind. Each value is
@@ -141,16 +154,14 @@ func GroupStatusVideoLimit(data []byte, declaredSeconds uint32) error {
 	return groupStatusVideoGuard(data, declaredSeconds)
 }
 
-// groupStatusDurationHint renders the measured length rounded UP (a 90.4 s clip
-// is not shown as "90 detik") beside the limit.
 func groupStatusDurationHint(seconds float64, limit int) string {
-	return fmt.Sprintf("durasi video status %d detik, batasnya %d detik.", int(math.Ceil(seconds)), limit)
+	return fmt.Sprintf("video aslinya terlalu panjang buat status (%.0f detik). potong jadi maksimal %d detik, lalu kirim ulang ya.", math.Ceil(seconds), limit)
 }
 
 // groupStatusDurationUnknownHint refuses a video whose length neither the
 // container nor the leaf metadata can prove, naming the limit.
 func groupStatusDurationUnknownHint(limit int) string {
-	return fmt.Sprintf("durasi video status ga bisa dibaca dari file maupun metadata. batasnya %d detik, kirim video yang lebih pendek ya.", limit)
+	return fmt.Sprintf("durasi video status ga kebaca. kirim video dengan durasi yang jelas, maksimal %d detik ya.", limit)
 }
 
 // groupStatusMP4Seconds reads the movie duration declared by an ISO-BMFF

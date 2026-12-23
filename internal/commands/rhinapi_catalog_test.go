@@ -242,7 +242,7 @@ func TestCatalogNoArgMenuStaticAndFree(t *testing.T) {
 				t.Fatalf("choices = %d, want 1..%d", len(rows), rhinapiPickMaxChoices)
 			}
 			body := nativeBody(t, msgs[0])
-			if !strings.Contains(body, "cara pake") && !strings.Contains(body, "pilih mode") {
+			if !strings.Contains(body, "Pilih yang mau dilihat.") || !strings.Contains(body, "1 kredit") {
 				t.Errorf("menu body missing guidance: %q", body)
 			}
 		})
@@ -392,6 +392,21 @@ func TestCatalogPickerFullListPaidDetailNoReplay(t *testing.T) {
 	}
 	detailID := rows[0]
 	if _, err := pickerTap(t, h.router, h.reply, h.env, detailID); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.rt.snapshot()) != 1 || len(h.messages()) != 2 {
+		t.Fatal("opening a cached record made a paid fetch")
+	}
+	record := h.messages()[1]
+	if got := catalogCTALinks(record); len(got) != 1 || !strings.Contains(got[0], `"url":"https://example.invalid/i0"`) {
+		t.Fatalf("wrong destination: %v", got)
+	}
+	actions := nativeListRowIDs(t, record)
+	if len(actions) != 1 {
+		t.Fatal("expected explicit detail fetch action")
+	}
+	detailID = actions[0]
+	if _, err := pickerTap(t, h.router, h.reply, h.env, detailID); err != nil {
 		t.Fatalf("detail tap: %v", err)
 	}
 	if got := len(h.rt.snapshot()); got != 2 {
@@ -425,16 +440,22 @@ func TestCatalogUnsafeIDTextOnlyAndAttribution(t *testing.T) {
 		t.Fatalf("choices = %d, want 1 (unsafe row must not be offered)", len(rows))
 	}
 	body := strings.Join(h.bodies(), "\n")
-	if !strings.Contains(body, "https://example.invalid/b") {
-		t.Errorf("body missing result link: %q", body)
+	if _, err := pickerTap(t, h.router, h.reply, h.env, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	if links := catalogCTALinks(h.messages()[1]); len(links) != 1 || !strings.Contains(links[0], `"url":"https://example.invalid/b"`) {
+		t.Fatalf("wrong destination: %v", links)
+	}
+	if strings.Contains(body, "https://") {
+		t.Error("raw URL in overview")
 	}
 	for _, banned := range []string{"unit-test", "provider", "penyedia", "sumber", "req-"} {
 		if strings.Contains(strings.ToLower(body), banned) {
 			t.Errorf("body leaked attribution %q: %q", banned, body)
 		}
 	}
-	if !strings.Contains(body, "https://example.invalid/a") {
-		t.Errorf("unsafe URL should still be shown as text: %q", body)
+	if strings.Contains(h.messages()[0].String(), "https://example.invalid/a") || !strings.Contains(body, "- A") {
+		t.Errorf("unsafe URL exposed or safe title lost: %q", body)
 	}
 	if strings.Contains(body, "LEAK") {
 		t.Errorf("body leaked secret-like field: %q", body)
@@ -465,11 +486,9 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 	}
 	var detailIDs []string
 	for _, row := range pickerListRows(t, root) {
-		if row.SecTitle == "Rincian" {
-			detailIDs = append(detailIDs, row.ID)
-		}
+		detailIDs = append(detailIDs, row.ID)
 	}
-	if len(detailIDs) == 0 {
+	if len(detailIDs) != pageCount {
 		t.Fatal("overflow chapter pages have no cached detail rows")
 	}
 	for _, id := range detailIDs {
@@ -478,7 +497,13 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 		}
 	}
 	seen := map[string]bool{}
-	all := append(append([]string(nil), h.bodies()...), h.reply.replies...)
+	var all []string
+	for _, msg := range h.messages()[1:] {
+		if strings.Contains(nativeBody(t, msg), "https://") {
+			t.Error("link in chapter text")
+		}
+		all = append(all, catalogCTALinks(msg)...)
+	}
 	for _, body := range all {
 		if utf8.RuneCountInString(body) > rhinapiPickMaxBody {
 			t.Fatalf("cached body = %d runes > %d", utf8.RuneCountInString(body), rhinapiPickMaxBody)

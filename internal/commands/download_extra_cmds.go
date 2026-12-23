@@ -77,15 +77,15 @@ func RegisterExtraDownloadCommands(reg *dispatch.Registry, deps *Deps) error {
 	e := newExtraDownloader(deps)
 	specs := []dispatch.RouteSpec{
 		{Name: "mediafire", Aliases: []string{"mediafiredl"}, Category: "download", AllowReaction: true,
-			Description: "unduh file dari MediaFire", Handler: e.mediaFireCmd()},
+			Description: "Unduh berkas MediaFire", Handler: e.mediaFireCmd()},
 		{Name: "spotify", Aliases: []string{"spotdl", "spodl", "spdl"}, Category: "download", AllowReaction: true,
-			Description: "unduh lagu dari Spotify", Handler: e.spotifyCmd()},
+			Description: "Unduh lagu Spotify", Handler: e.spotifyCmd()},
 		{Name: "gitclone", Category: "download", AllowReaction: true,
-			Description: "unduh arsip repo GitHub (zip)", Handler: e.gitCloneCmd()},
+			Description: "Unduh repositori GitHub sebagai ZIP", Handler: e.gitCloneCmd()},
 		{Name: "ytdl", Aliases: []string{"youtubedl", "youtubedownloader"}, Category: "download",
-			Description: "pilih format unduhan YouTube", Handler: e.ytdlPickerCmd()},
+			Description: "Pilih format unduhan YouTube", Handler: e.ytdlPickerCmd()},
 		{Name: "ytdlpstatus", Aliases: []string{"ytdlpcek"}, Category: "download",
-			Description: "status downloader yt-dlp (owner)", OwnerOnly: true,
+			Description: "Status layanan unduhan", OwnerOnly: true,
 			Handler: e.ytdlpStatusCmd()},
 	}
 	for _, spec := range specs {
@@ -139,10 +139,8 @@ func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *
 
 // ── mediafire ──────────────────────────────────────────────────────────────
 
-const mediaFireUsage = "mediafire <url> - kasih link MediaFire yang mau diunduh ya"
-
 func mediaFireUsageForPrefix(prefix string) string {
-	return strings.TrimSpace(uiCommand(prefix+"mediafire <url>") + " - kasih link MediaFire yang mau diunduh ya")
+	return commandUsage("Unduh berkas MediaFire.", prefix+"mediafire <tautan MediaFire>")
 }
 
 // extraDownloadData is the minimal canonical download.social data shape this
@@ -460,10 +458,8 @@ func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) erro
 
 // ── spotify ────────────────────────────────────────────────────────────────
 
-const spotifyUsage = "spotify <url> - kasih link lagu Spotify yang mau diunduh ya"
-
 func spotifyUsageForPrefix(prefix string) string {
-	return strings.TrimSpace(uiCommand(prefix+"spotify <url>") + " - kasih link lagu Spotify yang mau diunduh ya")
+	return commandUsage("Unduh lagu Spotify.", prefix+"spotify <tautan lagu Spotify>")
 }
 
 // spotifyUnavailableHint is the regular-member copy when the shared RhinAPI
@@ -620,7 +616,13 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 			// and SendAudio; any error falls back to one document.
 			if _, err := wa.ValidateInlineAudio(audio, false); err == nil {
 				cc.MarkNoRetry()
-				if err := extraReplyText(ctx, cc, info); err != nil {
+				var sendErr error
+				if url := catalogSafeURL(track.TrackURL); url != "" && e.deps.InteractiveSender != nil {
+					sendErr = e.deps.resultURLs(ctx, cc, "Spotify", strings.TrimPrefix(info, "*Spotify*\n"), "Buka Lagu", url)
+				} else {
+					sendErr = extraReplyText(ctx, cc, info)
+				}
+				if err := sendErr; err != nil {
 					return extraFail(ctx, cc, fmt.Errorf("spotify info: %w", err))
 				}
 				cc.MarkEffect()
@@ -849,7 +851,7 @@ func formatSpotifyTrack(t *spotifyTrack) string {
 		rows = append(rows, uiFact("album", v))
 	}
 	if v := strings.TrimSpace(t.AlbumReleaseDate); v != "" {
-		rows = append(rows, uiFact("rilis", v))
+		rows = append(rows, uiFact("rilis", uiDate(v)))
 	}
 	if t.TrackDurationKnown {
 		seconds := int64(t.TrackDuration)
@@ -861,10 +863,7 @@ func formatSpotifyTrack(t *spotifyTrack) string {
 	if v := strings.TrimSpace(spotifyScalar(t.TrackPopularity)); v != "" {
 		rows = append(rows, uiFact("popularitas", v))
 	}
-	if v := strings.TrimSpace(t.TrackURL); v != "" {
-		rows = append(rows, uiFact("link", v))
-	}
-	return uiCard("SPOTIFY", rows...)
+	return uiCard("Spotify", rows...)
 }
 
 func spotifyArtists(raw json.RawMessage) string {
@@ -893,10 +892,8 @@ func spotifyScalar(raw json.RawMessage) string {
 
 // ── gitclone ───────────────────────────────────────────────────────────────
 
-const gitCloneUsage = "gitclone https://github.com/owner/repo - kasih link repo GitHub ya"
-
 func gitCloneUsageForPrefix(prefix string) string {
-	return strings.TrimSpace(uiCommand(prefix+"gitclone https://github.com/owner/repo") + " - kasih link repo GitHub ya")
+	return commandUsage("Unduh repositori GitHub sebagai ZIP.", prefix+"gitclone <tautan repositori>")
 }
 
 func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
@@ -1015,10 +1012,8 @@ func validZipArchive(data []byte) bool {
 
 // ── ytdl picker ────────────────────────────────────────────────────────────
 
-const ytdlUsage = "ytdl <url> [mp3|m4a|mp4|vn] - kasih link YouTube + format ya"
-
 func ytdlUsageForPrefix(prefix string) string {
-	return strings.TrimSpace(uiCommand(prefix+"ytdl <url> [mp3|m4a|mp4|vn]") + " - kasih link YouTube + format ya")
+	return commandUsage("Pilih format unduhan YouTube.", prefix+"ytdl <tautan YouTube>", prefix+"ytdl <tautan YouTube> <mp3|m4a|mp4|vn>")
 }
 
 // ytdlPickerCmd is the text-first port of v1's interactive picker: the bare
@@ -1045,11 +1040,18 @@ func (e *extraDownloader) ytdlPickerCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "link YouTube-nya ga valid atau ga aman"}
 		}
 		mode := ytdlModeToken(env.Args)
-		if mode == "" {
-			return &dispatch.UsageError{Message: ytdlPickerText(canonical, prefix)}
-		}
 		plan, ok := planForYTDLMode(mode)
 		if !ok {
+			if e.deps != nil && e.deps.InteractiveSender != nil && e.deps.RhinAPIPicker != nil {
+				var choices []RhinAPIChoice
+				for _, m := range [][2]string{{"mp3", "Audio MP3"}, {"m4a", "Audio M4A"}, {"mp4", "Video MP4"}, {"vn", "Pesan Suara"}} {
+					choices = append(choices, RhinAPIChoice{Title: m[1], Command: "ytdl", RawArgs: canonical + " " + m[0]})
+				}
+				if err := e.deps.replyResultChoices(ctx, cc, "Unduhan YouTube", "Pilih format untuk mulai mengunduh.", choices); err != nil {
+					return err
+				}
+				return &dispatch.UsageError{}
+			}
 			return &dispatch.UsageError{Message: ytdlPickerText(canonical, prefix)}
 		}
 		cc.Envelope.Args = []string{canonical, mode}
@@ -1111,13 +1113,13 @@ func ytdlPickerText(raw string, prefixes ...string) string {
 		prefix = menuPrefix(prefixes[0])
 	}
 	return uiJoin(
-		uiCard("YOUTUBE DOWNLOAD", uiFact("url", raw)),
-		"pilih formatnya ya:",
+		uiBold("Unduhan YouTube"),
+		"Pilih format:",
 		uiSteps(
-			uiCommand(prefix+"ytdl "+raw+" mp3")+" - audio MP3 (dokumen)",
-			uiCommand(prefix+"ytdl "+raw+" m4a")+" - audio M4A",
-			uiCommand(prefix+"ytdl "+raw+" mp4")+" - video MP4",
-			uiCommand(prefix+"ytdl "+raw+" vn")+" - voice note",
+			uiCommand(prefix+"ytdl <tautan> mp3")+" · Audio MP3 (dokumen)",
+			uiCommand(prefix+"ytdl <tautan> m4a")+" · Audio M4A",
+			uiCommand(prefix+"ytdl <tautan> mp4")+" · Video MP4",
+			uiCommand(prefix+"ytdl <tautan> vn")+" · Pesan suara",
 		),
 	)
 }
@@ -1152,9 +1154,9 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 				return errors.New("ytdlpstatus: versi yt-dlp kosong")
 			}
 		}
-		ffmpeg := "missing"
+		ffmpeg := "Tidak tersedia"
 		if p, err := extraLookPath("ffmpeg"); err == nil && p != "" {
-			ffmpeg = p
+			ffmpeg = "Siap"
 		}
 		concurrency := download.DefaultConcurrency
 		if e.deps.Env != nil && e.deps.Env.YTDLPConcurrency > 0 {
@@ -1165,19 +1167,16 @@ func (e *extraDownloader) ytdlpStatusCmd() dispatch.HandlerFunc {
 			st := e.deps.Queue.Status()
 			queue = fmt.Sprintf("%d antri / maks %d (%d aktif)", st.Queued, st.Max, st.Active)
 		}
-		lines := []string{uiFact("yt-dlp", "siap"), uiFact("program", binary)}
+		lines := []string{uiFact("Pengunduh", "Siap")}
 		if version != "" {
 			lines = append(lines, uiFact("versi", version))
 		}
 		lines = append(lines,
-			uiFact("ffmpeg", ffmpeg),
-			uiFact("batas", fmt.Sprintf("unduh %s (satu file) / kirim langsung %s / buffer %s / dokumen %s",
-				media.LimitLabel(planVideo.maxBytes), media.LimitLabel(maxInlineVideoBytes),
-				media.LimitLabel(maxDownloadBytes), media.LimitLabel(maxDocumentBytes))),
-			uiFact("worker", fmt.Sprint(concurrency)),
+			uiFact("Konversi media", ffmpeg),
+			uiFact("Unduhan bersamaan", fmt.Sprint(concurrency)),
 			uiFact("antrean", queue),
 		)
-		return extraReplyText(ctx, cc, uiCard("status unduhan", lines...))
+		return extraReplyText(ctx, cc, uiCard("Status Unduhan", lines...))
 	}
 }
 

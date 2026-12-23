@@ -245,7 +245,7 @@ func TestMenuConsumesStoredMedia(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("allmenu"), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(media.images) != 1 || !strings.Contains(media.images[0], "UMUM") {
+	if len(media.images) != 1 || !strings.Contains(media.images[0], "*Umum*") {
 		t.Fatalf("allmenu lost the full menu from its media caption: %v", media.images)
 	}
 	if len(h.msgr.replies) != 0 {

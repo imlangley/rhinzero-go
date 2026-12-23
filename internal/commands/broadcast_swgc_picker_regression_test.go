@@ -11,7 +11,7 @@ import (
 )
 
 // TestBroadcastSWGCTargetPickerAfterModeTap is the regression for the
-// 2026-12-12 screenshot: tapping "SW grup" on the draft mode picker advanced
+// 2026-12-12 screenshot: tapping "Status grup" on the draft mode picker advanced
 // the wizard to the target step but sent only the framed text target list —
 // the native target picker that chat mode gets never appeared. It exercises
 // the real inbound tap shapes through ingest.ExtractText (the id ingest
@@ -73,11 +73,11 @@ func TestBroadcastSWGCTargetPickerAfterModeTap(t *testing.T) {
 			if len(sent) != 2 {
 				t.Fatalf("SW grup tap sent %d interactive messages total, want 2 (mode picker + target picker); target picker missing", len(sent))
 			}
-			section := broadcastListSection(t, sent[1])
-			if len(section.Rows) != 3 {
-				t.Fatalf("target picker rows = %d, want 3", len(section.Rows))
+			rows := broadcastTargetRows(t, sent[1], 3)
+			if len(rows) != 3 {
+				t.Fatalf("target picker rows = %d, want 3", len(rows))
 			}
-			for i, row := range section.Rows {
+			for i, row := range rows {
 				want := ".broadcast target " + itoaBroadcast(i+1)
 				if row.ID != want {
 					t.Fatalf("row %d id = %q, want %q", i, row.ID, want)
@@ -122,11 +122,11 @@ func TestBroadcastWizardTapIDsRouteToSelectionAndConfirm(t *testing.T) {
 
 	tap(".broadcast mode chat")
 	var targetIDs []string
-	for _, row := range broadcastListSection(t, sent[1]).Rows {
+	for _, row := range broadcastTargetRows(t, sent[1], 2) {
 		targetIDs = append(targetIDs, row.ID)
 	}
 	tap(targetIDs[0])
-	if body := broadcastInteractiveLeaf(t, sent[2]).GetBody().GetText(); !strings.Contains(body, "*Target terpilih*: 1.") {
+	if body := broadcastInteractiveLeaf(t, sent[2]).GetBody().GetText(); !strings.Contains(body, "1 dari ") {
 		t.Fatalf("target tap did not update the picker body: %q", body)
 	}
 	selectionIDs := broadcastQuickReplyIDs(t, sent[2])
@@ -163,9 +163,14 @@ func TestBroadcastTargetResetKeepsNativeControls(t *testing.T) {
 	if got := h.msgr.replyCount(); got != 0 {
 		t.Fatalf("reset step sent %d text replies beside the picker", got)
 	}
-	section := broadcastListSection(t, sent[len(sent)-1])
-	if len(section.Rows) != 2 {
-		t.Fatalf("reset picker rows = %d, want 2", len(section.Rows))
+	rows := broadcastTargetRows(t, sent[len(sent)-1], 2)
+	if len(rows) != 2 {
+		t.Fatalf("reset picker rows = %d, want 2", len(rows))
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Description, "Terpilih") {
+			t.Fatalf("reset picker still marks a selected row: %+v", row)
+		}
 	}
 	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); strings.Contains(body, "Target terpilih") {
 		t.Fatalf("reset picker still reports a selection: %q", body)
@@ -183,14 +188,14 @@ func TestBroadcastWizardTextFallbackWithoutSender(t *testing.T) {
 	if got := h.msgr.replyCount(); got != 1 {
 		t.Fatalf("draft replies = %d, want exactly 1 fallback", got)
 	}
-	if body := h.msgr.lastReply(t); !strings.Contains(body, "draft-nya udah siap ya") {
+	if body := h.msgr.lastReply(t); !strings.Contains(body, "draft-nya udah siap.") {
 		t.Fatalf("mode fallback lost its body: %q", body)
 	}
 	if err := h.runArgs("mode chat"); err != nil {
 		t.Fatalf("mode: %v", err)
 	}
 	body := h.msgr.lastReply(t)
-	for _, want := range []string{"Pilih target ya:", ".broadcast target 1,3-5", ".broadcast target semua"} {
+	for _, want := range []string{"0 dari 2 grup dipilih", ".broadcast target 1,3-5", ".broadcast target semua"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("target fallback missing %q: %q", want, body)
 		}

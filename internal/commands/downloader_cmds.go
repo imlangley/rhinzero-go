@@ -251,33 +251,33 @@ func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 			"ig", "fb", "x", "xdl", "twdl", "twitdl", "reddit", "rd",
 			"soundcloud", "sc", "bandcamp", "mixcloud", "mc",
 			"ytmusic", "ytm",
-		}, Category: "download", AllowReaction: true, Description: "unduh media dari URL",
+		}, Category: "download", AllowReaction: true, Description: "Unduh media dari tautan",
 			Handler: deps.ytdlpCmd()},
 		// One canonical command per output shape so the plan always follows the
 		// word the user actually typed (v1: ytDlpMode(cht.cmd)).
-		{Name: "ytmp4", Category: "download", Description: "video YouTube jadi MP4",
+		{Name: "ytmp4", Category: "download", Description: "Unduh video YouTube",
 			Handler: deps.ytdlpCmd()},
-		{Name: "ytmp3", Category: "download", Description: "audio YouTube jadi MP3 (dokumen)",
+		{Name: "ytmp3", Category: "download", Description: "Unduh audio YouTube sebagai MP3",
 			Handler: deps.ytdlpCmd()},
 		{Name: "ytm4a", Aliases: []string{"play"},
-			Category: "download", AllowReaction: true, Description: "audio YouTube jadi M4A",
+			Category: "download", AllowReaction: true, Description: "Unduh audio YouTube sebagai M4A",
 			Handler: deps.ytdlpCmd()},
-		{Name: "playvn", Category: "download", Description: "audio YouTube jadi voice note",
+		{Name: "playvn", Category: "download", Description: "Kirim audio YouTube sebagai pesan suara",
 			Handler: deps.ytdlpCmd()},
 		{Name: "tiktok", Aliases: []string{"tiktokdl", "tt", "ttdl", "tikdl", "ttdown"},
-			Category: "download", AllowReaction: true, Description: "video TikTok",
+			Category: "download", AllowReaction: true, Description: "Unduh video atau foto TikTok",
 			Handler: deps.ytdlpCmd()},
 		{Name: "facebookdl", Aliases: []string{"fbdl", "facebook"},
-			Category: "download", AllowReaction: true, Description: "video Facebook",
+			Category: "download", AllowReaction: true, Description: "Unduh video Facebook",
 			Handler: deps.ytdlpCmd()},
 		{Name: "instagramdl", Aliases: []string{"igdl", "instagram"},
-			Category: "download", AllowReaction: true, Description: "post/reels Instagram",
+			Category: "download", AllowReaction: true, Description: "Unduh postingan atau reels Instagram",
 			Handler: deps.ytdlpCmd()},
 		{Name: "pinterestdl", Aliases: []string{"pindl", "pinsearch"},
-			Category: "download", AllowReaction: true, Description: "media Pinterest",
+			Category: "download", AllowReaction: true, Description: "Unduh media Pinterest",
 			Handler: deps.galleryDLCmd()},
 		{Name: "threadsdl", Aliases: []string{"threaddl"},
-			Category: "download", AllowReaction: true, Description: "media Threads",
+			Category: "download", AllowReaction: true, Description: "Unduh media Threads",
 			Handler: deps.ytdlpCmd()},
 	}
 	for _, s := range specs {
@@ -382,7 +382,7 @@ func usageForCommand(cmd string, plan downloadPlan, prefixes ...string) string {
 	}
 	cmd = strings.ToLower(strings.TrimSpace(cmd))
 	if _, ok := downloaderTypedUsage[cmd]; ok {
-		return uiCommand(prefix+cmd+" <url>") + " - kasih link yang mau diunduh ya"
+		return commandUsage("Unduh media dari tautan.", prefix+cmd+" <tautan>")
 	}
 	return usageForPlan(plan, prefix)
 }
@@ -393,16 +393,15 @@ func usageForPlan(plan downloadPlan, prefixes ...string) string {
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
-	command := func(name string) string { return uiCommand(prefix + name + " <url>") }
 	switch plan.kind {
 	case dlAudioVN:
-		return command("playvn") + " - kasih link yang mau dijadikan voice note ya"
+		return commandUsage("Kirim audio YouTube sebagai pesan suara.", prefix+"playvn <tautan YouTube>")
 	case dlAudioDoc, dlAudio:
-		return command("ytmp3") + " / " + command("play") + " - kasih link yang mau diunduh ya"
+		return commandUsage("Unduh audio YouTube.", prefix+"ytmp3 <tautan YouTube>", prefix+"play <tautan YouTube>")
 	case dlImage:
-		return command("pindl") + " - kasih link Pinterest yang mau diunduh ya"
+		return commandUsage("Unduh media Pinterest.", prefix+"pindl <tautan Pinterest>")
 	default:
-		return command("yt") + " - kasih link yang mau diunduh ya"
+		return commandUsage("Unduh video YouTube.", prefix+"yt <tautan YouTube>")
 	}
 }
 
@@ -1604,7 +1603,7 @@ func withDownloadSizeHint(err error, limit int64) error {
 		return err
 	}
 	return &dispatch.FailureNote{
-		Note: fmt.Sprintf("file-nya kegedean nih, ukurannya ga kebaca otomatis (batas unduhan %s).", media.LimitLabel(limit)),
+		Note: "unduhannya terlalu besar. coba pilih kualitas yang lebih rendah atau video yang lebih pendek ya.",
 		Err:  err,
 	}
 }

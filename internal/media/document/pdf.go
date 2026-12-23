@@ -439,23 +439,17 @@ func ContextText(text string) string {
 	return truncateRunes(text, MaxContextChars)
 }
 
-// FormatDocumentInfo renders the v1 .docinfo card (line 159). size is bytes;
-// isPDF drives the "pdf tools" line.
-func FormatDocumentInfo(name, mime string, size int, isPDF bool) string {
-	sizeText := fmt.Sprintf("%d B", size)
-	if mb := float64(size) / 1024 / 1024; mb >= 1 {
-		sizeText = fmt.Sprintf("%.2f MB", mb)
-	}
-	tools := "belum support (v1 cuma PDF)"
+func FormatDocumentInfo(name, mime string, _ int, isPDF bool) string {
+	tools := "Hanya tersedia untuk PDF"
 	if isPDF {
-		tools = "support"
+		tools = "Tersedia"
+		mime = "PDF"
 	}
 	return strings.Join([]string{
-		"*document info*",
-		"nama: " + SanitizeMeta(name, "-"),
-		"mime: " + SanitizeMeta(mime, "-"),
-		"size: " + sizeText,
-		"pdf tools: " + tools,
+		"*Informasi Dokumen*",
+		"- *Nama*: " + SanitizeMeta(name, "Tidak diketahui"),
+		"- *Format*: " + SanitizeMeta(mime, "Tidak diketahui"),
+		"- *Baca teks*: " + tools,
 	}, "\n")
 }
 
@@ -463,16 +457,23 @@ func FormatDocumentInfo(name, mime string, size int, isPDF bool) string {
 // explicit range adds a truthful notice instead of silently reading fewer
 // pages than asked.
 func BuildTextOutput(r Result) string {
-	rangeText := fmt.Sprintf("halaman %d-%d", r.Range.Start, r.Range.End)
+	start, end := r.Range.Start, r.Range.End
 	if r.Range.IsDefault {
-		rangeText = fmt.Sprintf("halaman 1-%d", MaxParsePages)
+		start, end = 1, MaxParsePages
 	}
-	header := []string{fmt.Sprintf("*PDF text* (%s%s)", rangeText, pageSuffix(r.PageCount))}
+	if r.PageCount > 0 {
+		end = min(end, r.PageCount)
+	}
+	rangeText := fmt.Sprintf("Halaman %d-%d", start, end)
+	if start >= end {
+		rangeText = fmt.Sprintf("Halaman %d", start)
+	}
+	header := []string{"*Teks PDF*", rangeText + pageSuffix(r.PageCount)}
 	if r.Range.Clamped {
-		header = append(header, fmt.Sprintf("range dipotong ke maksimal %d halaman.", MaxExplicitRangePages))
+		header = append(header, fmt.Sprintf("_Sekali baca maksimal %d halaman. Minta halaman berikutnya untuk sisanya._", MaxExplicitRangePages))
 	}
 	if r.Truncated {
-		header = append(header, fmt.Sprintf("dipotong ke %d karakter.", MaxTextChars))
+		header = append(header, "_Teksnya panjang, jadi yang ditampilkan bagian awalnya saja. Pilih halaman yang lebih sedikit untuk lengkapnya._")
 	}
 	return strings.TrimSpace(strings.Join(header, "\n") + "\n\n" + r.Text)
 }

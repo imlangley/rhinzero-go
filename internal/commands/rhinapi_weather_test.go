@@ -107,6 +107,8 @@ func TestRhinAPIWeatherQueryAndWrongLocation(t *testing.T) {
 	}{
 		{"wrong current Yogyakarta result", "Yogyakarta", `{"data":{"location":"Gambir","city":"Gambir","items":[{"fields":{"desa":"Gambir","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","weather_desc":"Hujan"}}]}}`, true},
 		{"requested city returned", "Yogyakarta", `{"data":{"city":"Yogyakarta","items":[{"fields":{"provinsi":"DI Yogyakarta"}}]}}`, false},
+		{"root hierarchy and alias", "jogja", `{"data":{"fields":{"kotkab":"Kota Yogyakarta","provinsi":"DI Yogyakarta"},"items":[{"fields":{"desa":"Gondokusuman","weather_desc":"Cerah"}}]}}`, false},
+		{"partial village", "yogyakarta", `{"data":{"items":[{"fields":{"desa":"Gondokusuman","weather_desc":"Cerah"}}]}}`, false},
 		{"known different city returned", "Yogyakarta", `{"data":{"items":[{"fields":{"desa":"Gambir","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","weather_desc":"Hujan"}}]}}`, true},
 		{"unknown location label preserved", "Yogyakarta", `{"data":{"items":[{"title":"Cuaca","fields":{"weather_desc":"Cerah"}}]}}`, false},
 	} {
@@ -123,15 +125,20 @@ func TestRhinAPIWeatherQueryAndWrongLocation(t *testing.T) {
 				t.Fatalf("provider q=%q, want original %q", gotQ, tc.query)
 			}
 			var usage *dispatch.UsageError
-			if tc.wantErr {
+			switch {
+			case tc.wantErr:
 				if !errors.As(err, &usage) || !strings.Contains(usage.Message, "lokasi lain") {
 					t.Fatalf("wrong location err=%v replies=%q", err, reply.replies)
 				}
-				if len(reply.replies) != 0 {
+				if len(reply.replies) != 0 || len(reply.native) != 0 || strings.Contains(strings.ToLower(usage.Message), strings.ToLower(tc.query)) {
 					t.Fatalf("wrong provider result was rendered: %q", reply.replies)
 				}
-			} else if err != nil {
+			case err != nil:
 				t.Fatalf("handler: %v", err)
+			case tc.name == "root hierarchy and alias":
+				reply.result(t, []string{"Kota Yogyakarta", "DI Yogyakarta", "Cerah"})
+			case tc.name == "partial village":
+				reply.result(t, []string{"Gondokusuman", "Cerah"})
 			}
 		})
 	}

@@ -40,7 +40,7 @@ func TestSetWelcomeTypeRoutesKeepV1Guards(t *testing.T) {
 // the features document and optional text in the settings row.
 func TestSetWelcomeTypeAndTextPersist(t *testing.T) {
 	h := newGIHarness(t)
-	if out := h.reply("setwelcome", "text Hai <members>"); !strings.Contains(out, "Template tersimpan") {
+	if out := h.reply("setwelcome", "text Hai <members>"); !strings.Contains(out, "udah gua simpan") {
 		t.Fatalf("text reply = %q", out)
 	}
 	if f := welcomeFeatures(t, h); f.WelcomeType != "text" {
@@ -51,7 +51,7 @@ func TestSetWelcomeTypeAndTextPersist(t *testing.T) {
 	}
 
 	// A later type change does not erase the custom text (v1 panelActions.js:262).
-	if out := h.reply("setwelcome", "image"); !strings.Contains(out, "Renderer tersedia") {
+	if out := h.reply("setwelcome", "image"); !strings.Contains(out, "udah gua simpan") {
 		t.Fatalf("type-only rich reply = %q", out)
 	}
 	f := welcomeFeatures(t, h)
@@ -68,7 +68,7 @@ func TestSetWelcomeTypeAndTextPersist(t *testing.T) {
 func TestSetLeaveTypeOnlyDoesNotEnableLeave(t *testing.T) {
 	h := newGIHarness(t)
 	out := h.reply("setleave", "order")
-	if !strings.Contains(out, "order") || !strings.Contains(out, "owner PN terkonfigurasi") {
+	if !strings.Contains(out, "order") || !strings.Contains(out, "nomor pemilik bot") {
 		t.Fatalf("setleave reply = %q", out)
 	}
 	f := welcomeFeatures(t, h)

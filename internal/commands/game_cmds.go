@@ -24,18 +24,27 @@ type RichHTMLSender interface {
 }
 
 // gameHelp renders v1 buildHelp: one line per catalog entry.
+var gameLabels = map[string]choiceLabel{
+	"tetris":    {"Tetris", "Susun balok sampai barisnya penuh"},
+	"2048":      {"2048", "Gabungkan angka sampai 2048"},
+	"ular":      {"Ular", "Makan dan jangan menabrak"},
+	"tictactoe": {"Tic Tac Toe", "Lawan bot atau berdua"},
+	"catur":     {"Catur", "Catur lawan bot atau berdua"},
+	"mario":     {"Mario Run", "Lompati rintangan sejauh mungkin"},
+}
+
 func gameHelp(prefix string) string {
 	rows := make([]string, 0, len(games.Games))
 	for _, g := range games.Games {
-		rows = append(rows, uiItem(uiCommand(prefix+"game "+g.Name)+" - "+g.Title+" ("+g.Note+")"))
+		rows = append(rows, uiFact(g.Title, uiCommand(prefix+"game "+g.Name)))
 	}
-	return uiCard("GAME", rows...)
+	return uiCard("Pilihan Game", rows...)
 }
 
 func registerGameCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "game", Aliases: []string{"games"}, Category: "game",
-			Description: "Main game HTML interaktif di chat", Handler: deps.gameCmd()},
+			Description: "Main game langsung di chat", Handler: deps.gameCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -54,7 +63,14 @@ func (dp *Deps) gameCmd() dispatch.HandlerFunc {
 		}
 		// No arg, "list" or "menu" -> help text (v1 parity).
 		if arg == "" || arg == "list" || arg == "menu" {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp(prefix))
+			if dp.RhinAPIPicker == nil || dp.InteractiveSender == nil {
+				return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, gameHelp(prefix))
+			}
+			tokens := make([]string, 0, len(games.Games))
+			for _, g := range games.Games {
+				tokens = append(tokens, g.Name)
+			}
+			return dp.RhinAPIPicker.Offer(ctx, cc, "Game", "Pilih game untuk mulai main.", labelledChoices(gameLabels, "game", tokens))
 		}
 		entry, ok := games.Resolve(arg)
 		if !ok {

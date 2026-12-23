@@ -134,8 +134,8 @@ func TestDispatchMediaFailureReportsFullRefund(t *testing.T) {
 	if status := p.txStatus(t); status != "refunded" {
 		t.Fatalf("tx status = %s, want refunded", status)
 	}
-	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "penuh") {
-		t.Fatalf("full-refund feedback = %q, want a full-refund claim", p.msgr.replies)
+	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "coba lagi") || strings.Contains(p.msgr.replies[0], "kredit") || p.credits(t) != 100 {
+		t.Fatalf("expected actionable feedback with credit restored: %q", p.msgr.replies)
 	}
 }
 
@@ -171,7 +171,7 @@ func TestDispatchMediaSizeKeepsRefund(t *testing.T) {
 	if got := p.d.Dispatch(context.Background(), dmEnv("size", "paid"), time.Now()); got != ResultFailed || p.txStatus(t) != "refunded" {
 		t.Fatalf("size failure: %v", got)
 	}
-	if len(p.msgr.replies) != 1 || !strings.Contains(p.msgr.replies[0], "100000001") || !strings.Contains(p.msgr.replies[0], "100 MB") || !strings.Contains(p.msgr.replies[0], "penuh") {
+	if len(p.msgr.replies) != 1 || strings.Contains(p.msgr.replies[0], "100000001") || strings.Contains(p.msgr.replies[0], "100 MB") || strings.Contains(p.msgr.replies[0], "kredit") || !strings.Contains(p.msgr.replies[0], "kompres") || p.credits(t) != 100 {
 		t.Fatalf("feedback = %q", p.msgr.replies)
 	}
 }
@@ -233,7 +233,7 @@ func TestRefundFeedbackPartialAndError(t *testing.T) {
 	if strings.Contains(failed, "penuh") || strings.Contains(failed, "✅") {
 		t.Fatalf("errored refund claimed success: %q", failed)
 	}
-	if !strings.Contains(failed, "owner") || strings.Contains(failed, "sendiri") {
+	if !strings.Contains(failed, "pemilik bot") || strings.Contains(failed, "sendiri") {
 		t.Fatalf("errored refund must point at the owner, not promise auto-return: %q", failed)
 	}
 	if !strings.Contains(failed, "diterima 0") {
@@ -243,16 +243,16 @@ func TestRefundFeedbackPartialAndError(t *testing.T) {
 	// Zero amount with no error: same factual branch — owner, actual 0, no
 	// fabricated "processing" state.
 	zero := send(&credits.Lease{Cost: 35}, 0, nil)
-	if !strings.Contains(zero, "owner") || !strings.Contains(zero, "diterima 0") {
+	if !strings.Contains(zero, "pemilik bot") || !strings.Contains(zero, "diterima 0") {
 		t.Fatalf("zero refund must point at owner and state actual 0: %q", zero)
 	}
 	if strings.Contains(zero, "lagi diproses") {
 		t.Fatalf("zero refund fabricated a processing state: %q", zero)
 	}
 
-	// Full: amount == cost, and the message states the real numbers.
+	// A fully settled failure needs no extra accounting block.
 	full := send(&credits.Lease{Cost: 35}, 35, nil)
-	if !strings.Contains(full, "penuh") || !strings.Contains(full, "35 dari 35") {
+	if strings.Contains(full, "kredit") || strings.Contains(full, "35 dari 35") || !strings.Contains(full, "coba lagi") {
 		t.Fatalf("full refund must report full with actual N: %q", full)
 	}
 }
@@ -275,8 +275,8 @@ func TestDispatchHandlerErrorSendsOneMessage(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, "`paid`") || !strings.Contains(reply, "kredit balik penuh") {
-		t.Fatalf("failure reply missing command/refund: %q", reply)
+	if !strings.Contains(reply, "`paid`") || strings.Contains(reply, "kredit") || p.credits(t) != 100 {
+		t.Fatalf("failure reply or refund: %q", reply)
 	}
 	for _, leak := range []string{"provider.example", "sk-LEAK", "https://"} {
 		if strings.Contains(reply, leak) {
@@ -303,8 +303,8 @@ func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one failure message", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, "otak gua") || !strings.Contains(reply, "kredit balik penuh") {
-		t.Fatalf("failure reply = %q, want note plus refund", reply)
+	if !strings.Contains(reply, "otak gua") || strings.Contains(reply, "kredit") || p.txStatus(t) != "refunded" || p.credits(t) != 100 {
+		t.Fatalf("failure reply = %q, want note only and real refund", reply)
 	}
 	for _, leak := range []string{"dial tcp", "provider.example", "https://"} {
 		if strings.Contains(reply, leak) {
@@ -313,11 +313,7 @@ func TestDispatchFailureNoteKeepsRefund(t *testing.T) {
 	}
 }
 
-// TestDispatchFailureNoteNoopStatusIsOptIn proves a handler note stays
-// unchanged on a Noop lease unless FailureNote.ExplainNoop opts in; an opted-in
-// .vhd note states explicitly that no credit was charged/refunded, while the
-// wrapped provider cause stays out of the reply.
-func TestDispatchFailureNoteNoopStatusIsOptIn(t *testing.T) {
+func TestDispatchFailureNoteNoopOmitsStatus(t *testing.T) {
 	const note = "provider gagal memproses video (detail disembunyikan). coba video pendek / lagi nanti."
 	const noopStatus = "kredit lu ga kepotong, jadi ga perlu refund."
 	for _, tc := range []struct {
@@ -326,7 +322,7 @@ func TestDispatchFailureNoteNoopStatusIsOptIn(t *testing.T) {
 		wantStatus  bool
 	}{
 		{"default-note-unchanged", false, false},
-		{"opt-in-vhd-status", true, true},
+		{"opt-in-vhd-status", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPipeline(t, paidRoute(func(context.Context, *CommandContext) error {
@@ -348,7 +344,7 @@ func TestDispatchFailureNoteNoopStatusIsOptIn(t *testing.T) {
 				t.Fatalf("replies = %q, want exactly one note", p.msgr.replies)
 			}
 			reply := p.msgr.replies[0]
-			if !strings.Contains(reply, note) {
+			if reply != note {
 				t.Fatalf("owner reply = %q, want note %q", reply, note)
 			}
 			if got := strings.Contains(reply, noopStatus); got != tc.wantStatus {
@@ -392,8 +388,8 @@ func TestDispatchFailureNotePaidLedgerRefundedTruth(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome", p.msgr.replies)
 	}
 	reply := p.msgr.replies[0]
-	if !strings.Contains(reply, note) || !strings.Contains(reply, "kredit balik penuh") {
-		t.Fatalf("paid reply = %q, want note plus truthful refund", reply)
+	if reply != note {
+		t.Fatalf("paid reply = %q, want note only", reply)
 	}
 	if strings.Contains(reply, "kredit lu ga kepotong") {
 		t.Fatalf("paid reply %q must not use the Noop sentence", reply)

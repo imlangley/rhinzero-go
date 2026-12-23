@@ -5,7 +5,6 @@ package document
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -195,13 +194,16 @@ func TestSplitDocAskArgs(t *testing.T) {
 
 func TestFormatDocumentInfoCard(t *testing.T) {
 	card := FormatDocumentInfo("laporan.pdf", "application/pdf", 2<<20, true)
-	for _, want := range []string{"*document info*", "laporan.pdf", "2.00 MB", "support"} {
+	if strings.Contains(card, " MB") || strings.Contains(card, "2097152") {
+		t.Error("internal size in document card")
+	}
+	for _, want := range []string{"*Informasi Dokumen*", "laporan.pdf", "*Format*: PDF", "- *Baca teks*: Tersedia"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("card missing %q:\n%s", want, card)
 		}
 	}
 	nonPDF := FormatDocumentInfo("cat.png", "image/png", 500, false)
-	if !strings.Contains(nonPDF, "belum support") {
+	if !strings.Contains(nonPDF, "Hanya tersedia untuk PDF") {
 		t.Errorf("non-pdf card wrong:\n%s", nonPDF)
 	}
 	// The name is sanitized: a path separator never survives.
@@ -215,20 +217,20 @@ func TestBuildTextOutputHeaders(t *testing.T) {
 		Text: "body", PageCount: 42,
 		Range: PageRange{Start: 1, End: MaxParsePages, IsDefault: true},
 	})
-	if !strings.Contains(out, "halaman 1-25") || !strings.Contains(out, "dari 42") || !strings.Contains(out, "body") {
+	if !strings.Contains(out, "Halaman 1-25") || !strings.Contains(out, "dari 42") || !strings.Contains(out, "body") {
 		t.Errorf("default header wrong:\n%s", out)
 	}
 	clamped := BuildTextOutput(Result{
 		Text: "b", PageCount: 200,
 		Range: PageRange{Start: 1, End: MaxExplicitRangePages, Clamped: true},
 	})
-	if !strings.Contains(clamped, "halaman 1-50") || !strings.Contains(clamped, "dipotong ke maksimal 50 halaman") {
+	if !strings.Contains(clamped, "Halaman 1-50") || !strings.Contains(clamped, "maksimal 50 halaman") {
 		t.Errorf("clamp notice wrong:\n%s", clamped)
 	}
 	budget := BuildTextOutput(Result{
 		Text: "b", Range: PageRange{Start: 3, End: 7}, Truncated: true,
 	})
-	if !strings.Contains(budget, "halaman 3-7") || !strings.Contains(budget, "dipotong ke "+strconv.Itoa(MaxTextChars)+" karakter") {
+	if !strings.Contains(budget, "Halaman 3-7") || !strings.Contains(budget, "bagian awalnya saja") {
 		t.Errorf("budget notice wrong:\n%s", budget)
 	}
 }

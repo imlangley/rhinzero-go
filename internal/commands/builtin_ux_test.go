@@ -102,9 +102,12 @@ func TestMenuDeliversOneInteractiveWithoutTextFallback(t *testing.T) {
 					t.Fatal("no command rows")
 				}
 				for _, section := range payload.Sections {
+					if len(section.Rows) != 1 {
+						t.Fatalf("menu section has %d rows, want one: %+v", len(section.Rows), section)
+					}
 					for _, row := range section.Rows {
-						if row.Description != nil {
-							t.Fatalf("native list row %q carries a description", row.ID)
+						if row.Description == nil || *row.Description == "" {
+							t.Fatalf("native list row %q has no description", row.ID)
 						}
 						if !strings.HasPrefix(row.ID, "!menu ") {
 							t.Fatalf("row id %q does not use configured prefix", row.ID)
@@ -128,7 +131,7 @@ func TestMenuDeliversOneInteractiveWithoutTextFallback(t *testing.T) {
 				if err := json.Unmarshal([]byte(buttons[3].GetButtonParamsJSON()), &allQuick); err != nil {
 					t.Fatal(err)
 				}
-				if allQuick["id"] != "!allmenu" || allQuick["display_text"] != "Semua perintah" {
+				if allQuick["id"] != "!allmenu" || allQuick["display_text"] != "Semua Menu" {
 					t.Fatalf("all-menu quick reply=%v", allQuick)
 				}
 				return tc.sendErr
@@ -176,11 +179,11 @@ func TestMenuVisibilityAndTextEscapes(t *testing.T) {
 	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "Grup") {
 		t.Fatal("group menu omitted group category")
 	}
-	if err := invokeUX(t, h, uxEnvelope("menu", "all"), false); err != nil {
+	if err := invokeUX(t, h, uxEnvelope("allmenu"), false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(h.msgr.replies[len(h.msgr.replies)-1], "menu <kategori>") {
-		t.Fatal(".menu all lacks category hint")
+		t.Fatal(".allmenu lacks category hint")
 	}
 }
 
@@ -331,7 +334,7 @@ func TestSetPublicLivePersistAndTakesEffect(t *testing.T) {
 	if !loaded.Cfg.Public {
 		t.Fatal("cfg.public not persisted to disk")
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "On") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "*Mode akses publik*: Aktif untuk semua chat") {
 		t.Fatalf("public-on reply = %q", out)
 	}
 
@@ -406,8 +409,8 @@ func TestMenuVariantRouting(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatal("document variant must still send the interactive list")
 	}
-	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
-		t.Fatalf("document variant lost the summary from its interactive body: %q", out)
+	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "Pilih kategori") || len(decodeList(t, sent[0]).Sections) == 0 {
+		t.Fatalf("document variant lost the compact summary or category rows: %q", out)
 	}
 
 	// location/interactive-product/interactive-order are now real variants;
@@ -422,16 +425,29 @@ func TestMenuVariantRouting(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatal("location variant must send the interactive list")
 	}
-	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
-		t.Fatalf("location variant lost the summary from its interactive body: %q", out)
+	if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "Pilih kategori") || len(decodeList(t, sent[0]).Sections) == 0 {
+		t.Fatalf("location variant lost the compact summary or category rows: %q", out)
 	}
 
 	// Known category still filters (types never shadow categories).
+	before := len(sent)
 	if err := invokeUX(t, h, uxEnvelope("menu", "umum"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "UMUM") {
-		t.Fatalf("category filter broken by type routing: %q", out)
+	if len(sent) != before+1 {
+		t.Fatalf("category filter sends = %d, want one native help list", len(sent)-before)
+	}
+	foundMenuHelp := false
+	for _, sec := range decodeList(t, sent[len(sent)-1]).Sections {
+		if len(sec.Rows) != 1 {
+			t.Fatalf("category help section %q rows = %d, want one", sec.Title, len(sec.Rows))
+		}
+		if sec.Rows[0].ID == "!menu help menu" {
+			foundMenuHelp = true
+		}
+	}
+	if !foundMenuHelp {
+		t.Fatal("category filter lost the real !menu help row")
 	}
 }
 
@@ -512,6 +528,26 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 	if len(listPayload.Sections) == 0 || listPayload.Sections[0].HighlightLabel == "" {
 		t.Fatal("section highlight_label missing")
 	}
+	var menuSections struct {
+		Sections []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(menuSectionsButton(t, sent[0]).GetButtonParamsJSON()), &menuSections); err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range menuSections.Sections {
+		if len(section.Rows) != 1 || section.Title == section.Rows[0].Title || section.Rows[0].Description == "" {
+			t.Fatalf("menu row hierarchy invalid: %+v", section)
+		}
+	}
+	if !strings.HasPrefix(listPayload.Sections[0].HighlightLabel, "✦ ") {
+		t.Fatalf("menu feature badge = %q, want ✦ count", listPayload.Sections[0].HighlightLabel)
+	}
 	body := menuInteractive(sent[0]).GetBody().GetText()
 	if !strings.Contains(body, "allmenu") {
 		t.Fatalf("interactive body lost the fallback notice: %q", body)
@@ -520,13 +556,13 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 		t.Fatalf("default menu sent a redundant text bubble: %v", h.msgr.replies)
 	}
 
-	// linkpreview adds the Web line to the body; default does not.
+	// linkpreview keeps the configured destination in its CTA; no raw URL is shown.
 	sent = nil
 	if err := invokeUX(t, h, uxEnvelope("menu", "linkpreview"), true); err != nil {
 		t.Fatal(err)
 	}
-	if body := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(body, "Web: https://example.invalid/channel") {
-		t.Fatalf("linkpreview body lacks Web line: %q", body)
+	if body := menuInteractive(sent[0]).GetBody().GetText(); strings.Contains(body, "https://example.invalid/channel") {
+		t.Fatalf("raw URL leaked into body: %q", body)
 	}
 
 	// No configured URL: no CTA button, no Web line.
@@ -548,10 +584,7 @@ func TestMenuDefaultVariantCTAAndNotice(t *testing.T) {
 }
 
 // TestSettingsListSectionsCarryLabels proves the full settings hub stays ONE
-// native list with every category section and row, no row carries extra JSON
-// fields, and no multi-row section fakes an aggregate highlight_label (a badge
-// renders on that section's first row only, so only one-row sections may carry
-// one). Live/special rows keep their current value in the body/row title.
+// native list with every choice in its own described section and preserves IDs.
 func TestSettingsListSectionsCarryLabels(t *testing.T) {
 	h := newHarness(t)
 	var sent []*waE2E.Message
@@ -579,6 +612,7 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 		t.Fatal("no sections")
 	}
 	total := 0
+	seenSections := map[string]bool{}
 	for _, sec := range params.Sections {
 		if len(sec.Rows) > 1 && sec.HighlightLabel != "" {
 			t.Fatalf("multi-row section %q carries aggregate highlight_label %q", sec.Title, sec.HighlightLabel)
@@ -586,15 +620,24 @@ func TestSettingsListSectionsCarryLabels(t *testing.T) {
 		if sec.HighlightLabel != "" && len(sec.Rows) != 1 {
 			t.Fatalf("highlighted section %q must be a one-row section", sec.Title)
 		}
+		if len(sec.Rows) != 1 {
+			t.Fatalf("settings section %q has %d rows, want one", sec.Title, len(sec.Rows))
+		}
+		if sec.Title == "" || seenSections[sec.Title] {
+			t.Fatalf("settings section title missing or repeated: %q", sec.Title)
+		}
+		seenSections[sec.Title] = true
 		for _, row := range sec.Rows {
 			total++
-			for k := range row {
-				if k != "title" && k != "id" {
-					t.Fatalf("settings row carries %q", k)
-				}
+			desc, ok := row["description"].(string)
+			if !ok || strings.TrimSpace(desc) == "" {
+				t.Fatalf("settings row has no description: %v", row)
 			}
 			title, _ := row["title"].(string)
 			id, _ := row["id"].(string)
+			if sec.Title == title || sec.Title == desc {
+				t.Fatalf("settings section heading duplicates row identity: heading=%q title=%q desc=%q", sec.Title, title, desc)
+			}
 			if strings.HasPrefix(title, "Berikutnya") || strings.HasPrefix(title, "Sebelumnya") || strings.Contains(id, "--page=") {
 				t.Fatalf("settings row kept page navigation: %q / %q", title, id)
 			}
@@ -672,7 +715,7 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 		})
 	}
 	categories := []dispatch.CatalogEntry{{Category: "umum", Commands: commands}}
-	text := renderMenuList("!", "all", categories) + menuFallbackNotice("!")
+	text := renderFullMenu("!", true, categories) + menuFallbackNotice("!")
 	if got := utf8.RuneCountInString(text); got <= menuTextChunkRunes {
 		t.Fatalf("fixture menu = %d runes, want over %d", got, menuTextChunkRunes)
 	}
@@ -682,7 +725,7 @@ func TestChunkMenuTextKeepsRowsWhole(t *testing.T) {
 	}
 	notice := 0
 	for i, chunk := range chunks {
-		if !strings.HasPrefix(chunk, "*MENU*\n") {
+		if !strings.HasPrefix(chunk, "*Semua Menu*\n") {
 			t.Fatalf("chunk %d lost the native heading: %.60q", i, chunk)
 		}
 		notice += strings.Count(chunk, "daftar atau tombol ga muncul?")
@@ -738,7 +781,7 @@ func TestChunkMenuTextKeepsOversizedRowWhole(t *testing.T) {
 
 // TestMenuAllAliasesSendOneMessageWithMediaCaption pins the operator's
 // single-bubble rule when the complete menu fits WhatsApp's caption bound:
-// `.menu all`, `.allmenu` and `.menuall` each send the stored media exactly once
+// `.allmenu` and `.menuall` each send the stored media exactly once
 // with the full text menu as its caption and no secondary text bubble.
 func TestMenuAllAliasesSendOneMessageWithMediaCaption(t *testing.T) {
 	cases := []struct {
@@ -747,7 +790,6 @@ func TestMenuAllAliasesSendOneMessageWithMediaCaption(t *testing.T) {
 	}{
 		{"allmenu", uxEnvelope("allmenu")},
 		{"menuall", uxEnvelope("menuall")},
-		{"menu all", uxEnvelope("menu", "all")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -769,11 +811,8 @@ func TestMenuAllAliasesSendOneMessageWithMediaCaption(t *testing.T) {
 				t.Fatalf("secondary text bubbles = %d, want 0: %v", len(h.msgr.replies), h.msgr.replies)
 			}
 			caption := media.images[0]
-			if !strings.Contains(caption, "`!menu`") || !strings.Contains(caption, "UMUM") {
+			if !strings.Contains(caption, "`!menu`") || !strings.Contains(caption, "*Umum*") {
 				t.Fatalf("caption lost the full menu:\n%s", caption)
-			}
-			if tc.name == "menu all" && !strings.Contains(caption, "allmenu") {
-				t.Fatalf(".menu all lost the route notice:\n%s", caption)
 			}
 		})
 	}
@@ -853,7 +892,7 @@ func TestAllmenuRoutesReturnFullTextMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(out, "UMUM") || !strings.Contains(out, "menu") {
+	if !strings.Contains(out, "*Umum*") || !strings.Contains(out, "menu") {
 		t.Fatalf("allmenu lacks the full text menu:\n%s", out)
 	}
 	if strings.Contains(out, "*OWNER*") {
@@ -862,7 +901,7 @@ func TestAllmenuRoutesReturnFullTextMenu(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("menuall"), false); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "UMUM") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "*Umum*") {
 		t.Fatalf("menuall lacks the full text menu:\n%s", out)
 	}
 }
@@ -876,7 +915,6 @@ func TestUIOutputsStayWithinTheme(t *testing.T) {
 		env  ingest.Envelope
 	}{
 		{"menu", uxEnvelope("menu")},
-		{"menu all", uxEnvelope("menu", "all")},
 		{"allmenu", uxEnvelope("allmenu")},
 		{"about", uxEnvelope("about")},
 		{"profile", uxEnvelope("profile")},

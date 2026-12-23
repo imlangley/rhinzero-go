@@ -20,7 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-const manualWarnListPage = 10
+const manualWarnListMax = 500
 
 // warnGroupState is one live group metadata read used for target resolution and
 // the protected-target check.
@@ -376,27 +376,20 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 		if err := warnActorGuard(cc, false); err != nil {
 			return err
 		}
-		page := 1
+		// Legacy numeric page args stay accepted for typed-command compatibility;
+		// the roster is delivered complete instead of paginated.
 		if len(env.Args) > 0 {
 			n, err := strconv.Atoi(strings.TrimSpace(env.Args[0]))
 			if err != nil || n < 1 {
 				return &dispatch.UsageError{Message: "nomor halaman harus angka mulai 1 ya."}
 			}
-			page = n
 		}
-		rows, total, err := d.DB.ManualWarnList(ctx, env.ChatJID, manualWarnListPage, (page-1)*manualWarnListPage)
+		rows, total, err := d.DB.ManualWarnList(ctx, env.ChatJID, manualWarnListMax, 0)
 		if err != nil {
 			return fmt.Errorf("warn list: %w", err)
 		}
-		pages := (total + manualWarnListPage - 1) / manualWarnListPage
-		if pages == 0 {
-			pages = 1
-		}
-		if page > pages {
-			page = pages
-			if rows, _, err = d.DB.ManualWarnList(ctx, env.ChatJID, manualWarnListPage, (page-1)*manualWarnListPage); err != nil {
-				return fmt.Errorf("warn list: %w", err)
-			}
+		if total > manualWarnListMax {
+			return &dispatch.UsageError{Message: fmt.Sprintf("daftar warn manual kegedean nih (total %d, maksimal %d).", total, manualWarnListMax)}
 		}
 		if total == 0 {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
@@ -405,7 +398,7 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 		roster := d.warnRosterIndex(ctx, env.ChatJID)
 		mentionsOK := d.GroupLister != nil
 		targets := make([]string, 0, len(rows))
-		items := []string{uiFact("Total", fmt.Sprintf("%d member", total))}
+		items := []string{uiFact("Total", fmt.Sprintf("%d orang", total))}
 		for i, row := range rows {
 			who, target := warnListIdentity(row.MemberJID, roster, mentionsOK)
 			if target != "" {
@@ -414,14 +407,11 @@ func (d *Deps) warnListCmd() dispatch.HandlerFunc {
 			if who == "" {
 				// No verified member/name: an index keeps rows distinguishable,
 				// unlike a bare number or LID.
-				who = fmt.Sprintf("anggota %d", (page-1)*manualWarnListPage+i+1)
+				who = fmt.Sprintf("Anggota %d", i+1)
 			}
-			items = append(items, uiItem(fmt.Sprintf("%s — %d/%d", who, row.Count, store.ManualWarnMax)))
+			items = append(items, uiItem(fmt.Sprintf("%s · %d dari %d", who, row.Count, store.ManualWarnMax)))
 		}
-		if pages > 1 {
-			items = append(items, uiNote(fmt.Sprintf("halaman %d/%d", page, pages)))
-		}
-		text := uiCard("WARN MANUAL", items...)
+		text := uiCard("Daftar Peringatan", items...)
 		if len(targets) > 0 {
 			if err := d.GroupLister.SendMentions(ctx, env.ChatJID, env.MessageID, env.SenderJID, text, mention.Targets(targets)); err != nil {
 				return fmt.Errorf("warn list: %w", err)

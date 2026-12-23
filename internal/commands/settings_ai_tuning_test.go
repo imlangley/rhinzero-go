@@ -192,7 +192,7 @@ func TestSetAITuningTapsPersistAcrossSnapshotAndFile(t *testing.T) {
 			if len(sh.sent) != 1 || len(sh.h.msgr.replies) != 0 {
 				t.Fatalf("category delivery interactive=%d text=%d", len(sh.sent), len(sh.h.msgr.replies))
 			}
-			if body := nativeBody(t, sh.sent[0]); !strings.Contains(body, "giliran AI berikutnya") || !strings.Contains(body, "environment tetap") {
+			if body := nativeBody(t, sh.sent[0]); !strings.Contains(body, "giliran AI berikutnya") || !strings.Contains(body, "Model AI tidak berubah") {
 				t.Fatalf("category body hid the restart boundary: %q", body)
 			}
 			entry := rowID(t, sh.lastRowIDs(t), "set "+tc.key)
@@ -207,7 +207,7 @@ func TestSetAITuningTapsPersistAcrossSnapshotAndFile(t *testing.T) {
 			valueRow := rowID(t, rows, "set "+tc.key+" "+tc.value)
 			rowID(t, rows, "set "+tc.key+" 0") // explicit default reset
 			rowID(t, rows, "set ai")           // cancel back to the category
-			if body := nativeBody(t, sh.sent[1]); !strings.Contains(body, "0 = default") {
+			if body := nativeBody(t, sh.sent[1]); !strings.Contains(body, "0 = bawaan") {
 				t.Fatalf("picker body hid the reset contract: %q", body)
 			}
 
@@ -217,7 +217,7 @@ func TestSetAITuningTapsPersistAcrossSnapshotAndFile(t *testing.T) {
 			if len(sh.sent) != 2 {
 				t.Fatalf("value tap sent %d extra interactive messages", len(sh.sent)-2)
 			}
-			if reply := sh.lastReply(t); !strings.Contains(reply, tc.value) {
+			if reply := sh.lastReply(t); !strings.Contains(reply, uiMetric(tc.value)) {
 				t.Fatalf("saved value reply = %q", reply)
 			}
 			if got := aiTuningSnapshot(&sh.h.cfg.Snapshot().Cfg, tc.key); got != tc.want {
@@ -278,7 +278,7 @@ func TestSetAITuningInvalidCancelDefaultOwnerAndRollback(t *testing.T) {
 	if got := sh.h.cfg.Snapshot().Cfg.AIConfig.MaxToolRounds; got != 0 {
 		t.Fatalf("default reset left rounds at %d", got)
 	}
-	if reply := sh.lastReply(t); !strings.Contains(reply, "Default (env)") {
+	if reply := sh.lastReply(t); !strings.Contains(reply, "Bawaan") {
 		t.Fatalf("default reset reply = %q", reply)
 	}
 

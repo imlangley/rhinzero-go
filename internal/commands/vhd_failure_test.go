@@ -1,6 +1,6 @@
 // vhd_failure_test.go — .vhd provider-failure regressions through the real
-// handler and dispatcher: safe FailureNote reason, explicit Noop status, paid
-// ledger truth, typed relay failures, timeout, SizeError precedence, privacy,
+// handler and dispatcher: safe FailureNote reason, quiet exempt failures, paid
+// ledger truth, typed relay failures, timeout, SizeError evidence, privacy,
 // and success send.
 package commands
 
@@ -61,8 +61,6 @@ func vhdFailureNote(t *testing.T, err error) *dispatch.FailureNote {
 	return note
 }
 
-const vhdNoopStatus = "kredit lu ga kepotong, jadi ga perlu refund."
-
 func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 	h, mh, d := newVHDDispatchHarness(t, true)
 	vhdFixtureFailureResponse(t, mh, http.StatusInternalServerError,
@@ -79,7 +77,10 @@ func TestVideoEnhanceProviderFailureOwnerNoopStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{personaOutageNote, vhdNoopStatus} {
+	if strings.Contains(reply, "kredit") {
+		t.Fatal("credit copy on exempt failure")
+	}
+	for _, want := range []string{personaOutageNote} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("owner reply = %q, want %q", reply, want)
 		}
@@ -151,12 +152,12 @@ func TestVideoEnhanceProviderFailurePaidStatus(t *testing.T) {
 		t.Fatalf("replies = %q, want exactly one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{personaOutageNote, "kredit balik penuh: 20 dari 20."} {
+	for _, want := range []string{personaOutageNote} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("paid reply = %q, want %q", reply, want)
 		}
 	}
-	for _, banned := range []string{"command *vhd* gagal diproses", "kredit lu ga kepotong", "provider", "HTTP", "detail disembunyikan"} {
+	for _, banned := range []string{"command *vhd* gagal diproses", "kredit", "provider", "HTTP", "detail disembunyikan"} {
 		if strings.Contains(reply, banned) {
 			t.Fatalf("paid reply %q must not contain %q", reply, banned)
 		}
@@ -391,51 +392,101 @@ func TestVideoEnhanceResultStageFailuresAreSafe(t *testing.T) {
 }
 
 func TestVideoEnhanceSizeErrorPrecedence(t *testing.T) {
-	postErr := videoEnhancePostFailure(fmt.Errorf("enhance stream exceeded limit: %w", media.AtLeast(513, 512)))
-	requireNotUsage(t, postErr)
-	var note *dispatch.FailureNote
-	if errors.As(postErr, &note) {
-		t.Fatalf("post SizeError must stay plain, got FailureNote %+v", note)
-	}
-	var size *media.SizeError
-	if !errors.As(postErr, &size) || !size.Minimum || size.Size != 513 || size.Cap != 512 {
-		t.Fatalf("post SizeError = %+v, want minimum 513 over 512", size)
-	}
-	if hint := size.Hint(); !strings.Contains(hint, "setidaknya") || !strings.Contains(hint, "513") || !strings.Contains(hint, "512") {
-		t.Fatalf("post size hint = %q", hint)
-	}
-
 	for _, tc := range []struct {
 		name    string
-		err     error
+		cause   error
+		size    uint64
+		cap     int64
 		minimum bool
-		want    []string
-		ban     string
 	}{
-		{"result-exact", media.TooLarge(200000001, media.MaxDownloadBytes), false, []string{"200000001", "200 MB"}, "setidaknya"},
-		{"result-minimum", media.AtLeast(200000001, media.MaxDownloadBytes), true, []string{"setidaknya", "200000001", "200 MB"}, ""},
+		{"post-minimum", fmt.Errorf("enhance stream exceeded limit: %w", media.AtLeast(513, 512)), 513, 512, true},
+		{"result-exact", media.TooLarge(200000001, media.MaxDownloadBytes), 200000001, media.MaxDownloadBytes, false},
+		{"result-minimum", media.AtLeast(200000001, media.MaxDownloadBytes), 200000001, media.MaxDownloadBytes, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := videoEnhancePostFailure(tc.err)
-			requireNotUsage(t, err)
-			var resultNote *dispatch.FailureNote
-			if errors.As(err, &resultNote) {
-				t.Fatalf("result SizeError must stay plain, got FailureNote %+v", resultNote)
+			err := videoEnhancePostFailure(tc.cause)
+			note := vhdFailureNote(t, err)
+			if !errors.Is(err, tc.cause) || !note.ExplainNoop {
+				t.Fatalf("output failure lost cause or outcome: %v", err)
 			}
 			var got *media.SizeError
-			if !errors.As(err, &got) || got.Minimum != tc.minimum {
-				t.Fatalf("result SizeError = %+v, want Minimum=%v", got, tc.minimum)
+			if !errors.As(err, &got) || got.Minimum != tc.minimum || got.Size != tc.size || got.Cap != tc.cap {
+				t.Fatalf("result SizeError = %+v, want size=%d cap=%d Minimum=%v", got, tc.size, tc.cap, tc.minimum)
 			}
-			hint := got.Hint()
-			for _, want := range tc.want {
-				if !strings.Contains(hint, want) {
-					t.Fatalf("result size hint = %q, want %q", hint, want)
-				}
+			assertMediaSizeRecovery(t, note.Note, tc.size, "hasil videonya", "kegedean", "video yang lebih pendek", "kompres")
+			if strings.Contains(note.Note, "video aslinya kegedean") {
+				t.Fatalf("output failure blamed input size: %q", note.Note)
 			}
-			if tc.ban != "" && strings.Contains(hint, tc.ban) {
-				t.Fatalf("result size hint = %q, must not contain %q", hint, tc.ban)
-			}
+			assertMediaSizeRecovery(t, got.Hint(), tc.size, "kegedean", "kompres")
 		})
+	}
+}
+
+func TestVideoEnhanceSendSizeKeepsOutputCause(t *testing.T) {
+	h := newMediaToolsHarness(t)
+	cause := media.TooLarge(100000001, media.MaxInlineVideoBytes)
+	h.media.sendErr = cause
+	cc := h.cc("vhd", ingest.MediaVideo, "")
+	err := h.m.videoEnhanceCmd()(context.Background(), cc)
+	note := vhdFailureNote(t, err)
+	var size *media.SizeError
+	if !errors.Is(err, cause) || !errors.As(err, &size) || size.Size != 100000001 || size.Cap != media.MaxInlineVideoBytes || size.Minimum || !cc.MediaFailed() {
+		t.Fatalf("send size cause or outcome changed: %v", err)
+	}
+	assertMediaSizeRecovery(t, note.Note, size.Size, "hasil videonya", "kompres", "video yang lebih pendek")
+	if len(h.postBodies) != 1 || len(h.media.videos) != 1 {
+		t.Fatalf("posts=%d sends=%d, want one attempt each", len(h.postBodies), len(h.media.videos))
+	}
+}
+
+func TestVideoEnhanceOutputSizeDispatcherKeepsRefundAndDedupe(t *testing.T) {
+	h, mh, d := newVHDDispatchHarness(t, false)
+	cause := media.AtLeast(200000001, media.MaxDownloadBytes)
+	mh.setRhinAPI(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, cause
+	}))
+	if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.DB.AddCredits(context.Background(), userJID, 100); err != nil {
+		t.Fatal(err)
+	}
+	before, err := h.deps.DB.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := converterEnvelope("vhd", ingest.MediaVideo, nil, "")
+	env.MessageID = "vhd-output-size"
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultFailed {
+		t.Fatalf("dispatch = %v, want real output failure", got)
+	}
+	after, err := h.deps.DB.GetProfile(context.Background(), credits.CanonicalUserJID(userJID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Credits != before.Credits || after.PeriodCreditUsed != before.PeriodCreditUsed || after.CommandCount != before.CommandCount {
+		t.Fatal("output size failure must refund without counting a command")
+	}
+	var count, cost, refunded int64
+	var status string
+	if err := h.deps.DB.QueryRow(`SELECT COUNT(*), cost, refunded, status FROM credit_transactions`).Scan(&count, &cost, &refunded, &status); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || cost != 20 || refunded != 20 || status != "refunded" {
+		t.Fatalf("ledger = %d/%d/%d/%s, want 1/20/20/refunded", count, cost, refunded, status)
+	}
+	if len(h.msgr.replies) != 1 {
+		t.Fatalf("replies = %q, want one output recovery", h.msgr.replies)
+	}
+	assertMediaSizeRecovery(t, h.msgr.replies[0], 200000001, "hasil videonya", "kompres", "video yang lebih pendek")
+	if got := d.Dispatch(context.Background(), env, time.Now()); got != dispatch.ResultDuplicate {
+		t.Fatalf("redelivery = %v, want Duplicate", got)
+	}
+	if mh.downloads != 1 || len(mh.postBodies) != 1 || len(mh.media.videos) != 0 || len(h.msgr.replies) != 1 {
+		t.Fatal("output failure must not replay provider work or send")
+	}
+	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM credit_transactions`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("redelivery ledger count = %d, err=%v", count, err)
 	}
 }
 

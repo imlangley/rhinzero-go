@@ -206,7 +206,7 @@ func TestDocInfoPDFCard(t *testing.T) {
 		t.Fatalf("docinfo replies = %d, want 1", len(h.media.replies))
 	}
 	card := h.media.replies[0]
-	if !strings.Contains(card, "document info") || !strings.Contains(card, "laporan.pdf") || !strings.Contains(card, "support") {
+	if !strings.Contains(card, "Informasi Dokumen") || !strings.Contains(card, "laporan.pdf") || !strings.Contains(card, "- *Baca teks*: Tersedia") {
 		t.Errorf("unexpected card:\n%s", card)
 	}
 }
@@ -241,7 +241,7 @@ func TestPdfTextRepliesWithPageMarkers(t *testing.T) {
 	if !strings.Contains(out, "[halaman 1]") || !strings.Contains(out, "[halaman 2]") || !strings.Contains(out, "alpha") {
 		t.Errorf("missing page markers/text:\n%s", out)
 	}
-	if !strings.Contains(out, "PDF text") {
+	if !strings.Contains(out, "*Teks PDF*") {
 		t.Errorf("missing header:\n%s", out)
 	}
 	if len(h.media.docs) != 0 {
@@ -312,7 +312,7 @@ func TestPdfTextClampedRangeNoticesTruthfully(t *testing.T) {
 		t.Fatalf("pdftext: %v", err)
 	}
 	out := strings.Join(h.media.replies, "\n")
-	if !strings.Contains(out, "halaman 1-50") || !strings.Contains(out, "dipotong ke maksimal 50 halaman") {
+	if !strings.Contains(out, "Halaman 1-50") || !strings.Contains(out, "maksimal 50 halaman") {
 		t.Errorf("clamp notice missing:\n%s", out)
 	}
 }
@@ -582,8 +582,8 @@ func TestDocAskLongAnswerGoesToTextDocument(t *testing.T) {
 
 func TestDocumentUnavailableCopyIsHonest(t *testing.T) {
 	tooLarge := requireUsage(t, classifyExtractErr(document.ErrTooLarge, document.MaxPDFBytes+1))
-	if !strings.Contains(tooLarge.Message, "15 MiB") || strings.Contains(tooLarge.Message, "15 MB") {
-		t.Errorf("too-large copy = %q, want honest 15 MiB", tooLarge.Message)
+	if !strings.Contains(tooLarge.Message, "kompres") || strings.Contains(tooLarge.Message, "MiB") || strings.Contains(tooLarge.Message, "15 MB") {
+		t.Errorf("too-large copy = %q, want recovery without technical limits", tooLarge.Message)
 	}
 	missing := requireUsage(t, classifyExtractErr(document.ErrDependencyMissing, 0))
 	if !strings.Contains(missing.Message, "belum aktif") || strings.Contains(missing.Message, "pdftotext") {

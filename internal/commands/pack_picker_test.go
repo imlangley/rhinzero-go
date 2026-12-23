@@ -35,7 +35,7 @@ func (f *fakePackInteractive) SendInteractive(_ context.Context, _ string, msg *
 	return nil
 }
 
-type pickerRow struct{ Title, ID string }
+type pickerRow struct{ Title, ID, Badge, Section, Description string }
 
 // packPickerRows decodes the rows the real builder put into the single_select
 // button params, plus the body text, from the emitted proto.
@@ -45,9 +45,12 @@ func packPickerRows(t *testing.T, msg *waE2E.Message) (string, []pickerRow) {
 	body := leaf.GetInteractiveMessage().GetBody().GetText()
 	var params struct {
 		Sections []struct {
-			Rows []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
+			Title string `json:"title"`
+			Badge string `json:"highlight_label"`
+			Rows  []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}
@@ -67,7 +70,7 @@ func packPickerRows(t *testing.T, msg *waE2E.Message) (string, []pickerRow) {
 	rows := make([]pickerRow, 0)
 	for _, sec := range params.Sections {
 		for _, row := range sec.Rows {
-			rows = append(rows, pickerRow{Title: row.Title, ID: row.ID})
+			rows = append(rows, pickerRow{Title: row.Title, ID: row.ID, Badge: sec.Badge, Section: sec.Title, Description: row.Description})
 		}
 	}
 	return body, rows
@@ -91,10 +94,10 @@ func TestPackListEmitsNativePickerOnce(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != ".pack send 1" {
 		t.Fatalf("rows = %+v, want the one chat pack as .pack send 1", rows)
 	}
-	if !strings.Contains(rows[0].Title, "3") {
-		t.Fatalf("row title %q does not carry the sticker count", rows[0].Title)
+	if rows[0].Badge != "✦ 3 Stiker" || strings.Contains(rows[0].Title, "3 stiker") || rows[0].Section == rows[0].Title {
+		t.Fatalf("count is not exclusive to the correct row badge: %+v", rows[0])
 	}
-	if !strings.Contains(body, "1 pack") || !strings.Contains(body, "3 sticker") {
+	if !strings.Contains(body, "1 paket") || !strings.Contains(body, "3 stiker") {
 		t.Fatalf("body %q missing pool count/status", body)
 	}
 }
@@ -159,8 +162,8 @@ func TestPackPickerFullListNeverOmitsRows(t *testing.T) {
 		if len([]rune(row.Title)) > 24 {
 			t.Fatalf("row title %q over the 24-codepoint bound", row.Title)
 		}
-		if !strings.Contains(row.Title, "st") {
-			t.Fatalf("row title %q lost its sticker count", row.Title)
+		if row.Badge != fmt.Sprintf("✦ %d Stiker", n) || !strings.HasPrefix(row.Description, all[n-1].Name) || !strings.Contains(row.Section+row.Description, packContents(all[n-1])) || row.Section == "" || strings.Contains(row.Section, row.Title) {
+			t.Fatalf("pack %d lost full label, count or animation metadata: %+v", n, row)
 		}
 	}
 	if len(seen) != len(all) {

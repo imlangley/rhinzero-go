@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // accessFake adds onlyjoingc's invite/member surfaces to the already-wired
@@ -128,8 +130,8 @@ func TestOnlyJoinGCMemberAndNotice(t *testing.T) {
 	if got := a.HandleInboundMessage(ctx, groupEvent("JG-NO", group, nonMember, ".menu")); got != dispatch.ResultOK {
 		t.Fatalf("non-member command = %v, want silent terminal drop", got)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "mesti join") || !strings.Contains(replies.texts[0], link) {
-		t.Fatalf("join notice = %v", replies.texts)
+	if len(replies.texts) != 0 || len(replies.sent) != 1 || !strings.Contains(replies.sent[0].String(), "cta_url") || !strings.Contains(replies.sent[0].String(), link) {
+		t.Fatal("expected a single native invitation, no URL text")
 	}
 
 	replies.texts = nil
@@ -145,7 +147,7 @@ func TestOnlyJoinGCMemberAndNotice(t *testing.T) {
 	if got := a.HandleInboundMessage(ctx, groupEvent("JG-COLLIDE", group, "123456789@s.whatsapp.net", ".menu")); got != dispatch.ResultOK {
 		t.Fatalf("PN/LID collision = %v, want terminal drop", got)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "mesti join") {
+	if len(replies.texts) != 0 || len(replies.sent) != 2 || !strings.Contains(replies.sent[1].String(), link) {
 		t.Fatalf("PN/LID collision must not gain access: %v", replies.texts)
 	}
 
@@ -215,5 +217,24 @@ func TestPublicModeFromConfigFileGatesAdmission(t *testing.T) {
 	}
 	if len(replies.texts) == 0 || !strings.Contains(replies.texts[len(replies.texts)-1], "Mode Bot") {
 		t.Fatalf("boot onlygc group reply = %v", replies.texts)
+	}
+}
+
+// A long invite list must still offer groups to join, never a dead end.
+func TestOnlyJoinGCNoticeCapsLongInviteLists(t *testing.T) {
+	_, replies := e2eApp(t)
+	var links []string
+	for i := 0; i < 40; i++ {
+		links = append(links, fmt.Sprintf("https://chat.whatsapp.com/ABCDEFGHIJKLMNOPQ%03d", i))
+	}
+	env := ingest.Envelope{ChatJID: "120363000000000002@g.us", MessageID: "m", SenderJID: "6289992222222@s.whatsapp.net"}
+	if err := onlyJoinGCNotice(context.Background(), replies, env, links); err != nil {
+		t.Fatal(err)
+	}
+	if len(replies.texts) != 0 || len(replies.sent) != 1 {
+		t.Fatalf("texts = %v, native = %d; want one native invitation", replies.texts, len(replies.sent))
+	}
+	if got := strings.Count(replies.sent[0].String(), "cta_url"); got != maxJoinGCNoticeLinks {
+		t.Fatalf("buttons = %d, want %d", got, maxJoinGCNoticeLinks)
 	}
 }

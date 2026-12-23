@@ -283,14 +283,14 @@ func TestVoiceDefaultCatalogListingLowercases(t *testing.T) {
 func TestVoiceUnknownVoiceAndMissingTextAreUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
 	h.wantUsage(t, "voice", "nobody halo", "voice-nya ga ada")
-	h.wantUsage(t, "voice", "prabowo", "VOICE") // no text -> catalog
+	h.wantUsage(t, "voice", "prabowo", "`.voice prabowo halo`")
 	h.wantUsage(t, "prabowo", "", "tulis teks yang mau diomongin")
 }
 
 func TestElevenLabsMissingArgsIsUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	h.wantUsage(t, "elevenlabs", "", "VOICE")
-	h.wantUsage(t, "elevenlabs", "nobody|halo", "VOICE")
+	h.wantUsage(t, "elevenlabs", "", "*Pilihan Suara*")
+	h.wantUsage(t, "elevenlabs", "nobody|halo", "*Pilihan Suara*")
 }
 
 // TestVoiceLegacyDefaultKeyDoesNotUnlock proves legacy xterm env/config keys no
@@ -672,7 +672,7 @@ func runVoice(t *testing.T, router *dispatch.Router, media *fakeMedia, cmd, args
 func TestVoiceCatalogUsesIndonesianPrefixText(t *testing.T) {
 	v := &voiceCommands{voices: []string{"Prabowo", "Myka"}}
 	card := v.catalog("!")
-	for _, want := range []string{"VOICE", "2 pilihan", "`prabowo`", "!voice", "!prabowo"} {
+	for _, want := range []string{"*Pilihan Suara*", "2 pilihan", "`prabowo`", "!voice", "!prabowo"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("catalog missing %q:\n%s", want, card)
 		}

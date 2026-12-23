@@ -134,8 +134,8 @@ func TestRhinAPIWaifuExplicitTagCountAndSingleShape(t *testing.T) {
 		t.Fatalf("request = %v", query)
 	}
 	if len(got) != 1 || got[0].URL != "https://cdn.waifu.im/one.png" || got[0].Source != "https://pixiv.net/a" ||
-		got[0].Title != "Waifu #42" || !strings.Contains(got[0].Body, "Rating: safe") ||
-		!strings.Contains(got[0].Body, "Artist: Artist One") {
+		got[0].Title != "Waifu #42" || !strings.Contains(got[0].Body, "*Konten*: Aman") ||
+		!strings.Contains(got[0].Body, "*Pembuat*: Artist One") {
 		t.Fatalf("result = %+v", got)
 	}
 
@@ -150,8 +150,8 @@ func TestRhinAPIWaifuExplicitTagCountAndSingleShape(t *testing.T) {
 	if query.Get("nsfw") != "true" || query.Get("tags") != "waifu" || query.Get("count") != "3" {
 		t.Fatalf("nsfw request = %v", query)
 	}
-	if len(got2) != 1 || !strings.Contains(got2[0].Body, "Rating: nsfw") ||
-		strings.Contains(got2[0].Body, "Artist:") || strings.Contains(got2[0].Body, "Unknown") ||
+	if len(got2) != 1 || !strings.Contains(got2[0].Body, "*Konten*: Dewasa") ||
+		strings.Contains(got2[0].Body, "Pembuat") || strings.Contains(got2[0].Body, "Unknown") ||
 		strings.Contains(got2[0].Body, "by rhinzu") {
 		t.Fatalf("nsfw result = %+v", got2)
 	}
@@ -182,8 +182,8 @@ func TestRhinAPINekoSingleShapeAndParams(t *testing.T) {
 		t.Fatalf("request = %v", query)
 	}
 	if len(got) != 1 || got[0].URL != "https://cdn.nekosapi.com/a.webp" || got[0].Source != "https://pixiv.net/a" ||
-		got[0].Title != "Neko #77" || !strings.Contains(got[0].Body, "Rating: safe") ||
-		!strings.Contains(got[0].Body, "Artist: Artist N") {
+		got[0].Title != "Neko #77" || !strings.Contains(got[0].Body, "*Konten*: Aman") ||
+		!strings.Contains(got[0].Body, "*Pembuat*: Artist N") {
 		t.Fatalf("result = %+v", got)
 	}
 }
@@ -202,7 +202,7 @@ func TestRhinAPIOpenverseNeverReturnsSourcePage(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.example/real.jpg" || got[0].Source != "https://src.example/page2" {
 		t.Fatalf("source page leaked as image: %+v", got)
 	}
-	if !strings.Contains(got[0].Body, "License: cc0 1.0") || !strings.Contains(got[0].Body, "Mature: yes") {
+	if !strings.Contains(got[0].Body, "*Lisensi*: cc0 1.0") || !strings.Contains(got[0].Body, "*Konten dewasa*: Ya") {
 		t.Fatalf("body = %q", got[0].Body)
 	}
 }
@@ -256,7 +256,7 @@ func TestRhinAPINekoSafetyFailsClosed(t *testing.T) {
 			if len(got) != tc.wantLen {
 				t.Fatalf("len = %d, want %d (%+v)", len(got), tc.wantLen, got)
 			}
-			if tc.wantLen == 1 && strings.Contains(got[0].Body, "Rating: unknown") {
+			if tc.wantLen == 1 && strings.Contains(got[0].Body, "Tidak diketahui") {
 				t.Fatalf("accepted result fabricated unknown rating: %+v", got[0])
 			}
 		})
@@ -352,7 +352,7 @@ func TestRhinAPIDanbooruSensitiveRatingRejectedByDefault(t *testing.T) {
 	if len(got) != 1 || got[0].URL != "https://cdn.example/g.jpg" {
 		t.Fatalf("modern Danbooru s=sensitive leaked in SAFE mode: %+v", got)
 	}
-	if got[0].Body != "Rating: safe\nScore: 1\nTags: general" {
+	if got[0].Body != "- *Konten*: Aman\n- *Skor*: 1\n- *Tag*: general" {
 		t.Fatalf("body = %q", got[0].Body)
 	}
 	if ratingLabel("s") != "sensitive" || ratingLabel("q") != "questionable" || ratingLabel("g") != "safe" {

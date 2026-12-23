@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -14,10 +13,8 @@ import (
 // message.
 const maxDownloadCaptionRunes = 1500
 
-// buildDownloadCaption mirrors v1 helpers/Events/downloader/formatting.js
-// buildCaption: heading, only available fields. A metadata miss still yields
-// platform + filename + real size, never an empty caption.
-func buildDownloadCaption(meta download.MediaMetadata, platform download.Platform, size int64, fileName string) string {
+// Use the actual output extension. File size belongs to the WhatsApp attachment.
+func buildDownloadCaption(meta download.MediaMetadata, platform download.Platform, _ int64, fileName string) string {
 	if meta.Platform == download.PlatformUnknown {
 		meta.Platform = platform
 	}
@@ -25,21 +22,18 @@ func buildDownloadCaption(meta download.MediaMetadata, platform download.Platfor
 		meta.Platform = download.Platform("download")
 	}
 	name := captionField(meta.Title)
-	if name == "" {
+	if name == "" && !strings.HasPrefix(strings.ToLower(fileName), "media.") {
 		name = captionField(fileName)
 	}
 	uploader := captionField(meta.Uploader)
 	if uploader == "" {
 		uploader = captionField(meta.Channel)
 	}
-	if size <= 0 {
-		size = meta.FileSize
-	}
-	if name == "" {
-		name = "-"
-	}
 
-	rows := []string{uiFact("Judul", name)}
+	var rows []string
+	if name != "" {
+		rows = append(rows, uiFact("Judul", name))
+	}
 	if quality := captionQuality(meta.Format); quality != "" {
 		rows = append(rows, uiFact("Kualitas", quality))
 	}
@@ -61,13 +55,7 @@ func buildDownloadCaption(meta download.MediaMetadata, platform download.Platfor
 	if meta.UploadDate != "" {
 		rows = append(rows, uiFact("Diunggah", captionDate(meta.UploadDate)))
 	}
-	if size > 0 {
-		rows = append(rows, uiFact("Ukuran", captionBytes(size)))
-	}
-	heading := "Unduhan"
-	if meta.Platform != download.PlatformUnknown {
-		heading = strings.ToUpper(string(meta.Platform))
-	}
+	heading := downloadPlatformTitle(meta.Platform)
 	status := "nih hasil unduhannya."
 	if strings.HasPrefix(strings.ToLower(captionMediaKind(fileName, meta.Format)), "video") {
 		status = "nih videonya."
@@ -139,13 +127,27 @@ func captionField(s string) string {
 }
 
 func captionCount(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return strconv.FormatFloat(float64(n)/1_000_000, 'f', 1, 64) + "M"
-	case n >= 1000:
-		return strconv.FormatFloat(float64(n)/1000, 'f', 1, 64) + "K"
+	return uiMetric(strconv.FormatInt(n, 10))
+}
+
+func downloadPlatformTitle(platform download.Platform) string {
+	switch strings.ToLower(string(platform)) {
+	case "youtube":
+		return "YouTube"
+	case "tiktok":
+		return "TikTok"
+	case "soundcloud":
+		return "SoundCloud"
+	case "mediafire":
+		return "MediaFire"
+	case "github":
+		return "GitHub"
+	case "rednote":
+		return "RedNote"
+	case "instagram", "facebook", "spotify", "pinterest", "threads", "twitter", "bandcamp", "mixcloud", "x", "reddit":
+		return resultCardLabel(strings.ToLower(string(platform)))
 	default:
-		return strconv.FormatInt(n, 10)
+		return "Hasil Unduhan"
 	}
 }
 
@@ -169,38 +171,10 @@ func twoDigits(n int64) string {
 
 func captionDate(s string) string {
 	s = captionField(s)
-	if len(s) == 8 {
-		digits := true
-		for _, r := range s {
-			if r < '0' || r > '9' {
-				digits = false
-				break
-			}
-		}
-		if digits {
-			return s[:4] + "-" + s[4:6] + "-" + s[6:8]
-		}
-	}
-	if len(s) > 10 {
+	if len(s) > 10 && s[4] == '-' && s[7] == '-' {
 		s = s[:10]
 	}
-	return s
-}
-
-func captionBytes(bytes int64) string {
-	if bytes <= 0 {
-		return "0 B"
-	}
-	units := []string{"B", "KiB", "MiB", "GiB"}
-	index := int(math.Log(float64(bytes)) / math.Log(1024))
-	if index >= len(units) {
-		index = len(units) - 1
-	}
-	value := float64(bytes) / math.Pow(1024, float64(index))
-	if index == 0 {
-		return strconv.FormatInt(bytes, 10) + " B"
-	}
-	return strconv.FormatFloat(value, 'f', 1, 64) + " " + units[index]
+	return uiDate(s)
 }
 
 func clampDownloadCaption(s string) string {

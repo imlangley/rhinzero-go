@@ -155,14 +155,14 @@ func NewPayloadRelay() *PayloadRelay {
 func (p *PayloadRelay) Register(reg *dispatch.Registry) error {
 	if err := reg.Register(dispatch.RouteSpec{
 		Name: "colong", Aliases: []string{"c"}, Category: "utility",
-		Description: "Salin pesan lengkap yang di-reply (via DM)",
+		Description: "Salin pesan yang dibalas ke chat pribadi",
 		Handler:     p.colongHandler(),
 	}); err != nil {
 		return err
 	}
 	return reg.Register(dispatch.RouteSpec{
 		Name: "colongplay", Aliases: []string{"cp"}, Category: "utility", Hidden: true,
-		Description: "Tampilkan ulang salinan sekali pakai",
+		Description: "Tampilkan salinan pesan",
 		Handler:     p.playHandler(),
 	})
 }
@@ -178,7 +178,7 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if env.Quoted == nil {
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "reply dulu pesan yang mau lu salin ya\n\ncara pake:\n" + uiItem(uiCommand(prefix+"colong")+" (reply pesan)") + "\n" + uiItem(uiCommand(prefix+"c")+" (reply pesan)")}
+			return &dispatch.UsageError{Message: uiJoin("balas dulu pesan yang mau disalin ya.", usageSteps(prefix+"colong (balas pesan)", prefix+"c (balas pesan)"))}
 		}
 		if env.Quoted.RawQuoted == nil {
 			return &dispatch.UsageError{Message: "pesan itu udah ga bisa gua ambil nih, mungkin kekirim sebelum gua restart"}
@@ -187,7 +187,7 @@ func (p *PayloadRelay) colongHandler() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "pengirim atau chatnya ga ketauan nih"}
 		}
 		if size := proto.Size(env.Quoted.RawQuoted); size > payloadRelayMaxProto {
-			return &dispatch.UsageError{Message: fmt.Sprintf("pesannya kegedean buat gua colong nih: %d byte (batas %s ya)", size, media.LimitLabel(payloadRelayMaxProto))}
+			return &dispatch.UsageError{Message: "pesan ini terlalu besar buat gua teruskan. pilih satu pesan yang lebih pendek ya."}
 		}
 		raw := proto.Clone(env.Quoted.RawQuoted).(*waE2E.Message)
 		if !relayPayloadSupported(raw) {

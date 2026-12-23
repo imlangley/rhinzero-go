@@ -32,6 +32,8 @@ type CarouselCard struct {
 	Buttons   []QuickReply
 	CTAURL    string
 	CTALabel  string
+	// MoreCTAs are extra link buttons after the main one.
+	MoreCTAs []CTA
 }
 
 // BuildCarousel builds a bare interactiveMessage carrying a carouselMessage
@@ -99,18 +101,22 @@ func cardNativeButtons(card CarouselCard, index int) ([]*waE2E.InteractiveMessag
 	if err != nil {
 		return nil, fmt.Errorf("interactive: carousel card %d: %w", index, err)
 	}
-	if card.CTAURL == "" {
-		return buttons, nil
+	links := card.MoreCTAs
+	if card.CTAURL != "" {
+		links = append([]CTA{{Text: card.CTALabel, URL: card.CTAURL}}, links...)
 	}
-	label := card.CTALabel
-	if label == "" {
-		label = "Source"
+	for _, link := range links {
+		label := link.Text
+		if label == "" {
+			label = "Buka Sumber"
+		}
+		params, err := json.Marshal(map[string]string{"display_text": label, "url": link.URL})
+		if err != nil {
+			return nil, fmt.Errorf("interactive: carousel card %d cta: %w", index, err)
+		}
+		buttons = append(buttons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+			Name: proto.String("cta_url"), ButtonParamsJSON: proto.String(string(params)),
+		})
 	}
-	params, err := json.Marshal(map[string]string{"display_text": label, "url": card.CTAURL})
-	if err != nil {
-		return nil, fmt.Errorf("interactive: carousel card %d cta: %w", index, err)
-	}
-	return append(buttons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
-		Name: proto.String("cta_url"), ButtonParamsJSON: proto.String(string(params)),
-	}), nil
+	return buttons, nil
 }

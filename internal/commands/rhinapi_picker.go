@@ -66,8 +66,8 @@ const (
 	// It is a hard safety bound per cached view; overflow root bodies become
 	// concise overview + cached detail rows, never a giant joined body.
 	rhinapiPickMaxBody = 8000
-	// rhinapiPickMaxTitle / rhinapiPickRowTitle clamp UI labels only; the body is
-	// always delivered whole and full labels stay in the grouped legend.
+	// Header and row visible titles are short; complete row labels stay in
+	// descriptions and are never moved to a body legend.
 	rhinapiPickMaxTitle = 60
 	rhinapiPickRowTitle = 24
 	// rhinapiPickMaxRawArgs matches dispatch's nested raw-args limit so a stored
@@ -103,11 +103,12 @@ type RhinAPIDetail struct {
 // caller compatibility with legacy page indices and becomes a semantic cached
 // detail choice unless its label is generated navigation.
 type RhinAPIChoice struct {
-	Title   string
-	Command string
-	RawArgs string
-	Jump    int
-	Detail  *RhinAPIDetail
+	Title       string
+	Description string
+	Command     string
+	RawArgs     string
+	Jump        int
+	Detail      *RhinAPIDetail
 }
 
 // RhinAPIPage is one input slice of a caller's read: a complete body plus the
@@ -117,6 +118,8 @@ type RhinAPIPage struct {
 	Title   string
 	Body    string
 	Choices []RhinAPIChoice
+	// Kind names one row ("Suara", "Hasil") when a row has no purpose of its own.
+	Kind string
 	// CTAs optionally attach validated external link buttons.
 	CTAs []interactive.CTA
 	// Cards optionally hold a cached visual deck (2-10 items) shown for free
@@ -143,17 +146,19 @@ type RhinAPIPicker struct {
 // can read its copy without holding the lock.
 type rhinapiPageIn struct {
 	title, body string
+	kind        string
 	choices     []rhinapiChoiceState
 	ctas        []interactive.CTA
 	cards       []rhinapiCard
 }
 
 type rhinapiChoiceState struct {
-	title     string
-	inv       dispatch.NestedInvocation
-	jump      int
-	generated bool
-	detail    *rhinapiDetailState
+	title       string
+	description string
+	inv         dispatch.NestedInvocation
+	jump        int
+	generated   bool
+	detail      *rhinapiDetailState
 }
 
 type rhinapiDetailState struct {
@@ -184,10 +189,11 @@ func (v rhinapiPickView) allRows() []rhinapiRowState {
 }
 
 type rhinapiRowState struct {
-	title string
-	token string
-	inv   dispatch.NestedInvocation
-	view  int // cached detail view index when inv.Command is empty
+	title       string
+	description string
+	token       string
+	inv         dispatch.NestedInvocation
+	view        int // cached detail view index when inv.Command is empty
 }
 
 type rhinapiSession struct {
@@ -241,7 +247,7 @@ func (p *RhinAPIPicker) Register(reg *dispatch.Registry) error {
 	}
 	return reg.Register(dispatch.RouteSpec{
 		Name: "rhinapi_pick", Category: "rhinapi", Hidden: true,
-		Description: "pilih hasil layanan (token sekali pakai)",
+		Description: "internal action with a scoped one-shot token",
 		Handler:     p.pickHandler(),
 	})
 }
@@ -280,6 +286,10 @@ func (p *RhinAPIPicker) Show(ctx context.Context, cc *dispatch.CommandContext, t
 		return err
 	}
 	root := frozen.views[0]
+	// Standalone links require no tokens and can use the regular proto sender.
+	if len(root.allRows()) == 0 && len(root.ctas) > 0 && len(root.cards) < 2 {
+		return p.deps.replyResultLinks(ctx, cc, title, root.body, root.ctas)
+	}
 	// A body with nothing to choose, link, or show as cards is pure text: no
 	// session, no token, one complete reply even when the native sender exists.
 	if len(root.allRows()) == 0 && len(root.ctas) == 0 && len(root.cards) < 2 {
@@ -342,7 +352,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 		if err := budgetExceeded(); err != nil {
 			return rhinapiFrozen{}, err
 		}
-		pin := rhinapiPageIn{title: strings.TrimSpace(page.Title), body: body}
+		pin := rhinapiPageIn{title: strings.TrimSpace(page.Title), body: body, kind: fallback(strings.TrimSpace(page.Kind), "Pilihan")}
 		var costAdd int
 		pin.ctas, costAdd = rhinapiFreezeCTAs(page.CTAs)
 		cost += costAdd
@@ -414,23 +424,23 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 				viewIdx := nextView()
 				detailRows := make([]rhinapiRowState, 0, len(choice.detail.choices))
 				for _, action := range choice.detail.choices {
-					detailRows = append(detailRows, rhinapiRowState{title: action.title, inv: action.inv})
+					detailRows = append(detailRows, rhinapiRowState{title: action.title, description: action.description, inv: action.inv})
 				}
 				frozen.views[viewIdx] = rhinapiPickView{
 					body:     choice.detail.body,
 					sections: rhinapiSections("Pilihan", detailRows, nil),
 					ctas:     append([]interactive.CTA(nil), choice.detail.ctas...),
 				}
-				rows = append(rows, rhinapiRowState{title: choice.title, view: viewIdx})
+				rows = append(rows, rhinapiRowState{title: choice.title, description: choice.description, view: viewIdx})
 			case choice.jump != 0:
 				viewIdx, ok := detailPageView[choice.jump-1]
 				if !ok {
 					viewIdx = nextView()
 					detailPageView[choice.jump-1] = viewIdx
 				}
-				rows = append(rows, rhinapiRowState{title: choice.title, view: viewIdx})
+				rows = append(rows, rhinapiRowState{title: choice.title, description: choice.description, view: viewIdx})
 			default:
-				rows = append(rows, rhinapiRowState{title: choice.title, inv: choice.inv})
+				rows = append(rows, rhinapiRowState{title: choice.title, description: choice.description, inv: choice.inv})
 			}
 		}
 		return rows
@@ -444,7 +454,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 		rows := buildRows(i)
 		frozen.views[viewIdx] = rhinapiPickView{
 			body:     in[i].body,
-			sections: rhinapiSections("Pilihan", rows, nil),
+			sections: rhinapiSections(in[i].kind, rows, nil),
 			ctas:     append([]interactive.CTA(nil), in[i].ctas...),
 			cards:    append([]rhinapiCard(nil), in[i].cards...),
 		}
@@ -465,7 +475,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 			viewIdx := nextView()
 			frozen.views[viewIdx] = rhinapiPickView{
 				body:     in[idx].body,
-				sections: rhinapiSections("Pilihan", rows, nil),
+				sections: rhinapiSections(in[idx].kind, rows, nil),
 				ctas:     append([]interactive.CTA(nil), in[idx].ctas...),
 				cards:    append([]rhinapiCard(nil), in[idx].cards...),
 			}
@@ -473,7 +483,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 		}
 		frozen.views[0] = rhinapiPickView{
 			body:     in[0].body,
-			sections: rhinapiSections("Pilihan", rootRows, extraRows),
+			sections: rhinapiSections(in[0].kind, rootRows, extraRows),
 			ctas:     append([]interactive.CTA(nil), in[0].ctas...),
 			cards:    append([]rhinapiCard(nil), in[0].cards...),
 		}
@@ -492,7 +502,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 		}
 		frozen.views[0] = rhinapiPickView{
 			body:     combined,
-			sections: rhinapiSections("Pilihan", allRows, nil),
+			sections: rhinapiSections(in[0].kind, allRows, nil),
 			ctas:     ctas,
 			cards:    cards,
 		}
@@ -517,7 +527,7 @@ func rhinapiFreezePages(pages []RhinAPIPage) (rhinapiFrozen, error) {
 		}
 		frozen.views[0] = rhinapiPickView{
 			body:     rhinapiOverviewBody(common),
-			sections: rhinapiSections("Pilihan", primaryRows, chunkRows),
+			sections: rhinapiSections(in[0].kind, primaryRows, chunkRows),
 			ctas:     ctas,
 			cards:    cards,
 		}
@@ -566,8 +576,8 @@ func rhinapiFreezeChoice(choice RhinAPIChoice, pageIdx, choiceIdx, pageCount int
 			Message: fmt.Sprintf("pilihan %d di bagian %d ga valid nih.", choiceIdx+1, pageIdx+1),
 		}
 	}
-	state := rhinapiChoiceState{title: title}
-	cost := len(title)
+	state := rhinapiChoiceState{title: title, description: strings.TrimSpace(choice.Description)}
+	cost := len(title) + len(state.description)
 	switch {
 	case choice.Detail != nil:
 		detail, dcost, err := rhinapiFreezeDetail(*choice.Detail)
@@ -626,8 +636,8 @@ func rhinapiFreezeDetail(detail RhinAPIDetail) (*rhinapiDetailState, int, error)
 		if err != nil {
 			return nil, 0, err
 		}
-		state.choices = append(state.choices, rhinapiChoiceState{title: title, inv: inv})
-		cost += len(title) + len(inv.Command) + len(inv.RawArgs)
+		state.choices = append(state.choices, rhinapiChoiceState{title: title, description: strings.TrimSpace(choice.Description), inv: inv})
+		cost += len(title) + len(choice.Description) + len(inv.Command) + len(inv.RawArgs)
 		if cost > rhinapiPickMaxBytes {
 			return nil, 0, &dispatch.UsageError{Message: "menu yang nunggu kebanyakan nih. coba lagi bentar ya."}
 		}
@@ -918,7 +928,7 @@ func (p *RhinAPIPicker) sendList(ctx context.Context, cc *dispatch.CommandContex
 	if p.deps == nil || p.deps.InteractiveSender == nil {
 		return p.replyComplete(ctx, cc, rhinapiFallbackText(prefix, view))
 	}
-	msg, err := rhinapiListMessage(prefix, session.title, view, rhinapiPickChatFooter(cc))
+	msg, err := rhinapiListMessage(prefix, session.title, view)
 	if err != nil {
 		// The builder refused before any send: the text card is still complete.
 		return p.replyComplete(ctx, cc, rhinapiFallbackText(prefix, view))
@@ -977,13 +987,11 @@ func (p *RhinAPIPicker) replyComplete(ctx context.Context, cc *dispatch.CommandC
 	return nil
 }
 
-// rhinapiListMessage builds the single native message of one view: the complete
-// body plus every selectable row in one scrollable list. Long/duplicate row
-// titles get an ordinal + concise clamp while the grouped legend keeps the
-// complete original labels in the body.
-func rhinapiListMessage(prefix, title string, view rhinapiPickView, extraFooter string) (*waE2E.Message, error) {
+// rhinapiListMessage builds one native message with all choices in a scrollable
+// list. Complete choice labels remain in row descriptions, not a body legend.
+func rhinapiListMessage(prefix, title string, view rhinapiPickView) (*waE2E.Message, error) {
 	header := clampRunes(title, rhinapiPickMaxTitle)
-	footer := extraFooter
+	const footer = ""
 	var nav []interactive.QuickReply
 	if view.cardToken != "" {
 		nav = append(nav, interactive.QuickReply{
@@ -1001,12 +1009,6 @@ func rhinapiListMessage(prefix, title string, view rhinapiPickView, extraFooter 
 	}
 	plan := planListTitles(groups, rhinapiPickRowTitle)
 	body := strings.TrimSpace(view.body)
-	if plan.legend != "" {
-		if body != "" {
-			body += "\n\n"
-		}
-		body += plan.legend
-	}
 	if len(view.sections) == 0 {
 		if len(nav) == 0 && len(view.ctas) == 0 {
 			return nil, errors.New("rhinapi picker: nothing to choose")
@@ -1016,16 +1018,31 @@ func rhinapiListMessage(prefix, title string, view rhinapiPickView, extraFooter 
 		}
 		return interactive.BuildNativeFlowActions(header, body, footer, nav, view.ctas)
 	}
-	sections := make([]interactive.ListSection, 0, len(view.sections))
+	rows := make([]interactive.ListRow, 0, len(view.allRows()))
 	for si, sec := range view.sections {
-		if len(sec.rows) == 0 {
-			continue
-		}
-		rows := make([]interactive.ListRow, 0, len(sec.rows))
 		for ri, row := range sec.rows {
-			rows = append(rows, interactive.ListRow{Title: plan.titles[si][ri], RowID: rhinapiPickID(prefix, row.token)})
+			description := row.description
+			if description == row.title {
+				description = ""
+			}
+			rows = append(rows, interactive.ListRow{
+				Title:       plan.titles[si][ri],
+				Description: description,
+				RowID:       rhinapiPickID(prefix, row.token),
+			})
 		}
-		sections = append(sections, interactive.ListSection{Title: sec.title, Rows: rows})
+	}
+	purpose := "Pilihan"
+	if len(view.sections) > 0 {
+		purpose = view.sections[0].title
+	}
+	sections := listSingleRowSections(purpose, rows)
+	for i, row := range view.allRows() {
+		// A shortened label keeps its complete text in the row itself.
+		out := &sections[i].Rows[0]
+		if row.title != out.Title && !strings.Contains(out.Description, row.title) {
+			out.Description = strings.TrimSpace(row.title + "\n" + out.Description)
+		}
 	}
 	if len(sections) == 0 {
 		return nil, errors.New("rhinapi picker: nothing to choose")
@@ -1033,32 +1050,28 @@ func rhinapiListMessage(prefix, title string, view rhinapiPickView, extraFooter 
 	return interactive.BuildListMessageWithActions(header, body, rhinapiPickButton, footer, sections, nav, view.ctas)
 }
 
-func rhinapiPickChatFooter(cc *dispatch.CommandContext) string {
-	if cc != nil && strings.HasSuffix(cc.Envelope.ChatJID, "@g.us") {
-		return "tombol buat yang nyari."
-	}
-	return ""
-}
-
-// rhinapiFallbackText is one complete text card for the current view: the whole
-// view body plus every choice in copy-pasteable command syntax. Detail rows
-// carry their cached detail token; there is no page navigation.
+// rhinapiFallbackText is a bounded, complete pre-send text used when no native
+// list can be sent. Without buttons, the typed command and the link are the only
+// way forward, so both are shown; internal picker tokens never are.
 func rhinapiFallbackText(prefix string, view rhinapiPickView) string {
 	var lines []string
 	for _, sec := range view.sections {
-		if title := strings.TrimSpace(sec.title); title != "" {
-			lines = append(lines, uiBold(title))
-		}
 		for _, row := range sec.rows {
 			title := strings.TrimSpace(row.title)
 			if title == "" {
 				title = "Pilihan"
 			}
-			lines = append(lines, uiItem(title+": "+uiCommand(rhinapiPickID(prefix, row.token))))
+			if row.description != "" && row.description != title {
+				title += " · " + row.description
+			}
+			if row.inv.Command != "" {
+				title += " · " + uiCommand(strings.TrimSpace(prefix+row.inv.Command+" "+row.inv.RawArgs))
+			}
+			lines = append(lines, uiItem(title))
 		}
 	}
 	for _, cta := range view.ctas {
-		lines = append(lines, uiItem(cta.Text+": "+cta.URL))
+		lines = append(lines, uiFact(cta.Text, cta.URL))
 	}
 	if len(lines) == 0 {
 		return view.body

@@ -22,7 +22,7 @@ const (
 	personaBusyNote        = "lagi rame banget nih, coba lagi bentar ya."
 	personaUnsupportedNote = "yang ini belum bisa gua lakuin, maaf ya."
 	personaBadInputNote    = "permintaannya ga kebaca nih, coba cek lagi ya."
-	personaNotFoundNote    = "datanya ga ketemu nih, coba yang lain ya."
+	personaNotFoundNote    = "gua belum bisa memastikan datanya. cek ejaan atau ID-nya, lalu coba lagi nanti ya."
 	personaNoDataNote      = "datanya lagi ga beres nih, coba lagi bentar ya."
 	personaUploadNote      = "upload medianya gagal nih, coba lagi bentar ya."
 )

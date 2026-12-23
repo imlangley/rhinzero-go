@@ -656,7 +656,7 @@ func (s *Service) handleEvent(evt any) {
 					s.opts.Logger.Info("call_rejected")
 				}
 				// v1 replies "JANGAN TELFON!" through the send pipeline.
-				if _, err := s.sender.SendText(ctx, from, "JANGAN TELFON!"); err != nil {
+				if _, err := s.sender.SendText(ctx, from, "gua ga bisa menerima panggilan. kirim pesan lewat chat aja ya."); err != nil {
 					s.opts.Logger.Warn("call_reply_failed", "err", err)
 				}
 			}

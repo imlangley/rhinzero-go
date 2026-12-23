@@ -173,7 +173,7 @@ func TestRhinEmptyTurnSkipsProvider(t *testing.T) {
 	}
 	// v1 ai.js:157: a bare `.rhin` is the info card — exactly one reply, no
 	// provider call, nothing persisted.
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "RHINZERO AI") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "Rhinzero AI") {
 		t.Fatalf("noarg info card = %v", h.msgr.replies)
 	}
 	if provider.called != 0 {
@@ -198,7 +198,7 @@ func TestAIInfoCardPropagatesCancelledContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	privateEnv := uxEnvelope("rhin")
-	if got := h.deps.aiInfoCard(ctx, privateEnv); !strings.Contains(got, "AI chat ini") || !strings.Contains(got, "override") {
+	if got := h.deps.aiInfoCard(ctx, privateEnv); !strings.Contains(got, "AI chat ini") || !strings.Contains(got, "(khusus)") {
 		t.Fatalf("live private info card = %q", got)
 	}
 	if got := h.deps.aiInfoCard(cancelled, privateEnv); strings.Contains(got, "AI chat ini") {

@@ -85,19 +85,19 @@ const converterAdapterNotReady = "koneksi WhatsApp-nya belum siap nih, coba bent
 func registerConverterCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "toimage", Aliases: []string{"toimg"},
-			Category: "converter", AllowReaction: true, Description: "Sticker jadi gambar (JPEG)",
+			Category: "converter", AllowReaction: true, Description: "Ubah stiker jadi gambar",
 			Handler: deps.toImageCmd()},
 		{Name: "tomp4", Aliases: []string{"tovideo", "togif", "mp4"},
-			Category: "converter", Description: "Sticker/video jadi MP4 (togif = GIF-play)",
+			Category: "converter", Description: "Ubah stiker atau video jadi MP4",
 			Handler: deps.toVideoCmd()},
 		{Name: "webp2jpg", Aliases: []string{"webptojpg", "webp2png", "webptopng"},
-			Category: "converter", Description: "WebP jadi JPG atau PNG",
+			Category: "converter", Description: "Ubah WebP jadi JPG atau PNG",
 			Handler: deps.webpRasterCmd()},
 		{Name: "tomp3", Aliases: []string{"toaudio", "tovn", "mp3"},
-			Category: "converter", Description: "Video/audio jadi MP3 (tovn = voice note)",
+			Category: "converter", Description: "Ubah video atau audio jadi MP3",
 			Handler: deps.toAudioCmd()},
 		{Name: "textdoc", Aliases: []string{"todoc"},
-			Category: "converter", Description: "Teks jadi dokumen PDF",
+			Category: "converter", Description: "Ubah teks jadi PDF",
 			Handler: deps.textDocCmd()},
 	}
 	for _, s := range specs {
@@ -160,7 +160,7 @@ func (d *Deps) converterMedia(ctx context.Context, cc *dispatch.CommandContext, 
 
 func (d *Deps) toImageCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		usage := "reply/attach sticker dengan caption " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"toimg")
+		usage := mediaUsage("stiker", menuPrefix(cc.Envelope.Prefix)+"toimg")
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker)
 		if err != nil {
@@ -183,7 +183,7 @@ func (d *Deps) toImageCmd() dispatch.HandlerFunc {
 func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach sticker atau video dengan caption " + uiCommand(prefix+"tomp4") + " (" + uiCommand(prefix+"togif") + " buat mode GIF)"
+		usage := uiJoin(mediaUsage("stiker atau video", prefix+"tomp4"), uiFact("Mode GIF", uiCommand(prefix+"togif")))
 		// togif is a GIF-play MP4 (v1 gifPlayback intent), never a real GIF
 		// labelled as video. The verb is checked BEFORE the encode: a missing
 		// capability is a cheap usage refund, never wasted CPU on a file the
@@ -225,7 +225,7 @@ func (d *Deps) toVideoCmd() dispatch.HandlerFunc {
 func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach sticker/image dengan caption " + uiCommand(prefix+"webp2jpg") + " atau " + uiCommand(prefix+"webp2png")
+		usage := uiJoin(mediaUsage("stiker atau gambar WebP", prefix+"webp2jpg"), uiFact("Format PNG", uiCommand(prefix+"webp2png")))
 		data, quotedID, err := d.converterMedia(ctx, cc, usage,
 			ingest.MediaSticker, ingest.MediaAnimatedSticker, ingest.MediaImage)
 		if err != nil {
@@ -252,7 +252,7 @@ func (d *Deps) webpRasterCmd() dispatch.HandlerFunc {
 func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := "reply/attach video atau audio dengan caption " + uiCommand(prefix+"tomp3") + " (" + uiCommand(prefix+"tovn") + " buat voice note)"
+		usage := uiJoin(mediaUsage("video atau audio", prefix+"tomp3"), uiFact("Pesan suara", uiCommand(prefix+"tovn")))
 		// tovn rides the core SendAudio(pctt) verb. tomp3 needs the explicit
 		// audio/mpeg label, so its capability is checked BEFORE the download and
 		// encode: a missing verb is a cheap full refund, never wasted CPU or a
@@ -301,7 +301,7 @@ func (d *Deps) toAudioCmd() dispatch.HandlerFunc {
 func (d *Deps) textDocCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		usage := uiCommand(menuPrefix(env.Prefix)+"textdoc <teks>") + " - tulis teksnya abis command ya"
+		usage := commandUsage("Ubah teks jadi PDF.", menuPrefix(env.Prefix)+"textdoc <teks>")
 		text := strings.TrimSpace(env.RawArgs)
 		// v1 also accepted the quoted message text as the source.
 		if text == "" && env.Quoted != nil {

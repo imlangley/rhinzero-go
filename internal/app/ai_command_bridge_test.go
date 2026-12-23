@@ -28,7 +28,7 @@ func TestAIParityCommandBridgeRuntimeWiring(t *testing.T) {
 	if err != nil || len(lists) != 1 || len(lists[0].Items) != 2 {
 		t.Fatalf("checklists=%+v err=%v", lists, err)
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "checklist jadi") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "checklist-nya udah gua simpan") {
 		t.Fatalf("terminal reply=%q", replies.texts)
 	}
 	ledger := passiveLedger(t, a)

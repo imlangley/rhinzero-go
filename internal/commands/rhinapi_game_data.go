@@ -23,10 +23,7 @@ const (
 	gameDataMaxQ      = 64
 	gameDataMaxFields = 12
 	gameDataMaxValue  = 512
-	gameDataMaxURL    = 1024
 	gameDataMaxBody   = 2 << 20
-	gameDataPageSize  = 10
-	gameDataPageBody  = 7500 // RhinAPIPicker.Show hard cap is 8000 runes
 )
 
 var gameDataMLBBModes = []string{"build", "counter", "tier", "equipment", "synergy", "damage"}
@@ -129,7 +126,7 @@ func RegisterRhinAPIGameDataCommands(reg *dispatch.Registry, deps *Deps) error {
 			Name:         "mlbb",
 			Aliases:      []string{"mlbbapi"},
 			Category:     "games",
-			Description:  "Data MLBB: build/counter/tier/equipment/synergy/damage",
+			Description:  "Data hero dan item Mobile Legends",
 			FreeMenuArgs: []string{""},
 			Handler:      g.mlbbCmd(),
 		},
@@ -137,7 +134,7 @@ func RegisterRhinAPIGameDataCommands(reg *dispatch.Registry, deps *Deps) error {
 			Name:         "kataloggame",
 			Aliases:      []string{"gameapi"},
 			Category:     "games",
-			Description:  "Katalog game: pokemon/dragonball/giveaway/free-game",
+			Description:  "Katalog game dan giveaway",
 			FreeMenuArgs: []string{""},
 			Handler:      g.gameCatalogCmd(),
 		},
@@ -172,21 +169,21 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
 		if len(args) == 0 {
-			return g.showPicker(ctx, cc, "MODE MLBB", gameDataMLBBModes, "mlbb")
+			return g.showPicker(ctx, cc, "Mobile Legends", gameDataMLBBModes, "mlbb")
 		}
 		if err := g.ready(ctx); err != nil {
 			return err
 		}
 		mode := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataMLBBModes, mode) {
-			return &dispatch.UsageError{Message: "mode mlbb-nya ga ada nih. pilih salah satu: " + strings.Join(gameDataMLBBModes, "/")}
+			return &dispatch.UsageError{Message: "pilihan itu ga ada nih. ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"mlbb") + " buat lihat semua pilihannya ya."}
 		}
 		q, _, err := gameDataQuery(args[1:], nil)
 		if err != nil {
 			return err
 		}
 		if q == "" && (mode == "build" || mode == "counter" || mode == "synergy") {
-			return &dispatch.UsageError{Message: "mode " + mode + " butuh nama hero/query. contoh: " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"mlbb "+mode+" layla")}
+			return &dispatch.UsageError{Message: commandUsage(labelFor(gameDataLabels, mode).purpose+".", menuPrefix(cc.Envelope.Prefix)+"mlbb "+mode+" <nama hero>", menuPrefix(cc.Envelope.Prefix)+"mlbb "+mode+" layla")}
 		}
 		params := url.Values{"mode": {mode}}
 		if q != "" {
@@ -196,7 +193,7 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		return g.render(ctx, cc, "MLBB · "+mode, resp, meta.Provider, mode)
+		return g.render(ctx, cc, labelFor(gameDataLabels, mode).title, resp, meta.Provider, mode)
 	}
 }
 
@@ -204,21 +201,21 @@ func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := strings.Fields(strings.TrimSpace(cc.Envelope.RawArgs))
 		if len(args) == 0 {
-			return g.showPicker(ctx, cc, "KATALOG GAME", gameDataCatalogSources, "kataloggame")
+			return g.showPicker(ctx, cc, "Katalog Game", gameDataCatalogSources, "kataloggame")
 		}
 		if err := g.ready(ctx); err != nil {
 			return err
 		}
 		source := strings.ToLower(args[0])
 		if !containsGameDataValue(gameDataCatalogSources, source) {
-			return &dispatch.UsageError{Message: "pilihan kataloggame-nya: " + strings.Join(gameDataCatalogSources, "/")}
+			return &dispatch.UsageError{Message: "pilihan itu ga ada nih. ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"kataloggame") + " buat lihat semua pilihannya ya."}
 		}
 		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
 		if err != nil {
 			return err
 		}
 		if q != "" && source != "pokemon" && source != "dragonball" {
-			return &dispatch.UsageError{Message: "query cuma bisa buat pokemon dan dragonball ya."}
+			return &dispatch.UsageError{Message: "kata kunci cuma bisa buat Pokémon dan Dragon Ball ya."}
 		}
 		if platform != "" && source != "giveaway" && source != "free-game" {
 			return &dispatch.UsageError{Message: "--platform cuma bisa buat giveaway dan free-game ya."}
@@ -293,13 +290,8 @@ func (g *rhinAPIGameData) showPicker(ctx context.Context, cc *dispatch.CommandCo
 	if p == nil {
 		return &dispatch.UsageError{Message: "pilihannya belum nyala nih, coba lagi bentar ya."}
 	}
-	pages := []RhinAPIPage{{Body: title}}
-	for _, v := range values {
-		pages[0].Choices = append(pages[0].Choices, RhinAPIChoice{
-			Title: v, Command: command, RawArgs: v,
-		})
-	}
-	if err := p.Show(ctx, cc, title, pages); err != nil {
+	body := "Pilih data yang mau dibuka."
+	if err := p.Offer(ctx, cc, title, body, labelledChoices(gameDataLabels, command, values)); err != nil {
 		return fmt.Errorf("game data picker: %w", err)
 	}
 	return &dispatch.UsageError{}
@@ -326,9 +318,7 @@ func (g *rhinAPIGameData) fetch(ctx context.Context, route string, params url.Va
 	return out, meta, nil
 }
 
-// render paginates every returned item through the shared picker: at most ten
-// items per page and 7500 runes per body. No choices are offered because there
-// is no per-item detail route; navigation is the picker's opaque cached IDs.
+// Each item owns its cached details and links; no refetch on selection.
 func (g *rhinAPIGameData) render(ctx context.Context, cc *dispatch.CommandContext, heading string, resp gameDataResponse, provider, fieldKey string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("game data reply: %w", err)
@@ -350,38 +340,30 @@ func (g *rhinAPIGameData) render(ctx context.Context, cc *dispatch.CommandContex
 func gameDataPages(heading string, resp gameDataResponse, provider, fieldKey string) []RhinAPIPage {
 	_ = provider // provider identity stays in logs, never in user cards
 	allowed := gameDataFieldsAllowed[fieldKey]
-	var pages []RhinAPIPage
-	var rows []string
-	flush := func() {
-		if len(rows) == 0 {
-			return
-		}
-		body := uiCard(heading, rows...)
-		pages = append(pages, RhinAPIPage{Body: body})
-		rows = nil
-	}
+	choices := make([]RhinAPIChoice, 0, len(resp.Items))
 	for i, item := range resp.Items {
-		candidate := gameDataItemRow(i+1, item, allowed)
-		body := uiCard(heading, append(append([]string{}, rows...), candidate)...)
-		if len(rows) > 0 && (len(rows) >= gameDataPageSize || utf8.RuneCountInString(body) > gameDataPageBody) {
-			flush()
-			body = uiCard(heading, candidate)
+		title := gameDataClean(item.Title, 160)
+		if title == "" {
+			title = fmt.Sprintf("Hasil %d", i+1)
 		}
-		rows = append(rows, candidate)
-		if len(rows) >= gameDataPageSize || utf8.RuneCountInString(body) > gameDataPageBody {
-			flush()
+		detail := &RhinAPIDetail{Body: gameDataItemRow(i+1, item, allowed)}
+		if gameDataPublicURL(item.URL) {
+			detail.CTAs = catalogCTAs(item.URL, "Buka Detail")
 		}
+		if item.Poster != item.URL && gameDataPublicURL(item.Poster) {
+			detail.CTAs = append(detail.CTAs, catalogCTAs(item.Poster, "Lihat Gambar")...)
+		}
+		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
 	}
-	flush()
-	return pages
+	return resultPages(heading, choices)
 }
 
 func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 	title := gameDataClean(item.Title, 160)
 	if title == "" {
-		title = gameDataClean(item.ID, 160)
+		title = fmt.Sprintf("Hasil %d", n)
 	}
-	row := uiItem(fmt.Sprintf("%d. %s", n, title))
+	row := uiBold(title)
 	seenValues := map[string]bool{}
 	if title != "" {
 		seenValues[strings.ToLower(strings.TrimSpace(title))] = true
@@ -392,16 +374,17 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 			return
 		}
 		seenValues[key] = true
-		row += "\n  " + uiFact(label, clampRunes(value, 160))
+		row += "\n" + uiItem(uiFact(label, clampRunes(value, 160)))
 	}
 	if subtitle := gameDataClean(decodeProviderText(item.Subtitle), 220); subtitle != "" && subtitle != title {
-		row += "\n  " + uiFact("Deskripsi", gameDataTrimWords(subtitle, 180))
+		row += "\n" + uiItem(uiFact("Deskripsi", gameDataTrimWords(subtitle, 180)))
 	}
 	fieldValues := make(map[string]string, len(item.Fields))
 	for _, f := range item.Fields {
 		fieldValues[strings.ToLower(strings.TrimSpace(f.Key))] = f.Value
 	}
-	typeDuplicated := false
+	// Internal type tokens such as counter_heroes describe the feed, not the item.
+	typeDuplicated := strings.Contains(item.Type, "_")
 	if t := strings.ToLower(strings.TrimSpace(item.Type)); t != "" {
 		for _, v := range fieldValues {
 			if strings.ToLower(strings.TrimSpace(v)) == t {
@@ -417,6 +400,9 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 			continue
 		}
 		if value := gameDataClean(fact.value, gameDataMaxValue); value != "" {
+			if fact.label == "Peringkat" {
+				value = uiMetric(value)
+			}
 			addRowFact(fact.label, value)
 		}
 	}
@@ -443,7 +429,7 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 		if !ok {
 			continue
 		}
-		value = gameDataFieldPretty(lk, lk, gameDataClean(decodeProviderText(value), gameDataMaxValue))
+		value = gameDataFieldPretty(lk, gameDataClean(decodeProviderText(value), gameDataMaxValue))
 		if rhinapiPlaceholderValue(value) {
 			continue
 		}
@@ -453,19 +439,13 @@ func gameDataItemRow(n int, item gameDataItem, allowed []string) string {
 			shown++
 		}
 	}
-	if u := gameDataClean(item.URL, gameDataMaxURL); u != "" && gameDataPublicURL(u) {
-		row += "\n  " + uiFact("Tautan", u)
-	}
-	if poster := gameDataClean(item.Poster, gameDataMaxURL); poster != "" && gameDataPublicURL(poster) {
-		row += "\n  " + uiFact("Poster", poster)
-	}
 	return row
 }
 
 func gameDataFieldLabel(key string) string {
 	labels := map[string]string{
-		"roles": "Peran", "lanes": "Lane", "win_rate": "Win rate", "pick_rate": "Pick rate",
-		"ban_rate": "Ban rate", "damage": "Damage", "category": "Kategori", "score": "Skor",
+		"roles": "Peran", "lanes": "Jalur", "win_rate": "Tingkat kemenangan", "pick_rate": "Tingkat pemilihan",
+		"ban_rate": "Tingkat pemblokiran", "damage": "Daya serang", "category": "Kategori", "score": "Skor",
 		"types": "Tipe", "abilities": "Kemampuan", "height": "Tinggi", "weight": "Berat",
 		"base_experience": "Pengalaman dasar", "stats": "Statistik",
 		"race": "Ras", "affiliation": "Afiliasi", "gender": "Gender", "ki": "Ki", "maxki": "Ki maksimum",
@@ -485,7 +465,17 @@ func gameDataFieldLabel(key string) string {
 	return string(r)
 }
 
-func gameDataFieldPretty(_ string, key, value string) string {
+// gameDataRate adds the unit to a rate. The source already sends percentages
+// (52.49), so a small value such as 0.5 stays half a percent.
+func gameDataRate(value string) string {
+	f, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "%")), 64)
+	if err != nil {
+		return value
+	}
+	return uiMetric(strconv.FormatFloat(f, 'f', 1, 64) + "%")
+}
+
+func gameDataFieldPretty(key, value string) string {
 	switch key {
 	case "stats":
 		parts := strings.Split(value, ",")
@@ -505,14 +495,20 @@ func gameDataFieldPretty(_ string, key, value string) string {
 		return strings.Join(parts, ", ")
 	case "height":
 		if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && f > 0 {
-			return strconv.FormatFloat(f/10, 'f', -1, 64) + " m"
+			return uiMetric(strconv.FormatFloat(f/10, 'f', -1, 64)) + " m"
 		}
 	case "weight":
 		if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && f > 0 {
-			return strconv.FormatFloat(f/10, 'f', -1, 64) + " kg"
+			return uiMetric(strconv.FormatFloat(f/10, 'f', -1, 64)) + " kg"
 		}
+	case "win_rate", "pick_rate", "ban_rate":
+		return gameDataRate(value)
+	case "users", "base_experience":
+		return uiMetric(value)
+	case "end_date", "release_date":
+		return uiDate(value)
 	}
-	return value
+	return uiMetadata(key, value)
 }
 
 func gameDataStatLabel(stat string) string {

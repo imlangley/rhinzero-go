@@ -48,11 +48,11 @@ func reminderOccurrenceDelivery(send func(context.Context, types.JID, *waE2E.Mes
 			return nil
 		}
 		version := strconv.FormatInt(d.Reminder.OccurrenceVersion, 10)
-		body := d.Text + "\n\n" + fmt.Sprintf("Reminder berulang %s • ke-%d", d.Reminder.SeriesID, d.Reminder.OccurrenceIndex)
-		msg, err := interactive.BuildNativeFlowQuickReplies("REMINDER", body, "", []interactive.QuickReply{
-			{Title: "Tunda 15 menit", ID: prefix + "remind snooze " + d.Reminder.ReminderID + " " + version},
+		body := d.Text + "\n\n" + fmt.Sprintf("_Pengingat berulang · ke-%d_", d.Reminder.OccurrenceIndex)
+		msg, err := interactive.BuildNativeFlowQuickReplies("Pengingat", body, "", []interactive.QuickReply{
+			{Title: "Tunda 15 Menit", ID: prefix + "remind snooze " + d.Reminder.ReminderID + " " + version},
 			{Title: "Selesai", ID: prefix + "remind done " + d.Reminder.ReminderID + " " + version},
-			{Title: "Batal seri", ID: prefix + "remind cancelseries " + d.Reminder.SeriesID},
+			{Title: "Batalkan Seri", ID: prefix + "remind cancelseries " + d.Reminder.SeriesID},
 		})
 		if err != nil {
 			return fmt.Errorf("app: reminder notification build: %w", err)

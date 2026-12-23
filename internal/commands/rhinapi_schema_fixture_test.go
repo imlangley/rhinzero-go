@@ -58,7 +58,7 @@ func TestRhinAPIStalkSplitCommandsAndRealProfileShapes(t *testing.T) {
 
 	// No-arg per-platform command gives its exact format and makes no request.
 	gotQuery = nil
-	if _, err := invoke("cekmlbb"); err == nil || !strings.Contains(err.Error(), ".cekmlbb <id> <zone>") {
+	if _, err := invoke("cekmlbb"); err == nil || !strings.Contains(err.Error(), ".cekmlbb <id> <server>") {
 		t.Fatalf("cekmlbb missing args err = %v", err)
 	}
 	if gotQuery != nil {
@@ -118,7 +118,7 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 		got := msgr.replies[0]
-		for _, want := range []string{"Sun", "*Peringkat*: 5.46", "*Grup*: counter_heroes"} {
+		for _, want := range []string{"Sun", "*Peringkat*: 5,46", "*Grup*: counter_heroes"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("build reply missing %q: %s", want, got)
 			}
@@ -137,7 +137,7 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 		got := msgr.replies[0]
-		for _, want := range []string{"*Ban rate*: 52.49", "*Peringkat*: 976.73"} {
+		for _, want := range []string{"*Tingkat pemblokiran*: 52,5%", "*Peringkat*: 976,73"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("tier reply missing %q: %s", want, got)
 			}
@@ -150,8 +150,8 @@ func TestRhinAPIGameDataRealShapesAndValidation(t *testing.T) {
 		}{
 			{"pokemon", `{"data":{"source":"pokemon","items":[{"id":"25","title":"pikachu","type":"electric","fields":{"abilities":"static","base_experience":"112","height":"4","types":"electric","weight":"60"}}]},"meta":{"request_id":"req","provider":"pokeapi","attempts":1}}`, []string{"*Kemampuan*: static", "*Pengalaman dasar*: 112", "*Tipe*: electric"}},
 			{"dragonball", `{"data":{"source":"dragonball","items":[{"id":"1","title":"Goku","type":"Saiyan","fields":{"affiliation":"Z Fighter","gender":"Male","ki":"60.000.000","maxki":"90 Sextillion","race":"Saiyan"}}]},"meta":{"request_id":"req","provider":"dragonball","attempts":1}}`, []string{"*Afiliasi*: Z Fighter", "*Gender*: Male", "*Ki*: 60.000.000", "*Ki maksimum*: 90 Sextillion", "*Ras*: Saiyan"}},
-			{"giveaway", `{"data":{"source":"giveaway","items":[{"id":"3887","title":"Giveaway","fields":{"end_date":"2026-12-25","platforms":"PC","status":"Active","type":"Game","worth":"$29.99"}}]},"meta":{"request_id":"req","provider":"gamerpower","attempts":1}}`, []string{"*Berakhir*: 2026-12-25", "*Platform*: PC", "*Nilai*: $29.99"}},
-			{"free-game", `{"data":{"source":"free-game","items":[{"id":"540","title":"Overwatch","fields":{"developer":"Blizzard Entertainment","genre":"Shooter","platform":"PC (Windows)","publisher":"Activision Blizzard","release_date":"2022-10-04"}}]},"meta":{"request_id":"req","provider":"freetogame","attempts":1}}`, []string{"*Pengembang*: Blizzard Entertainment", "*Genre*: Shooter", "*Rilis*: 2022-10-04"}},
+			{"giveaway", `{"data":{"source":"giveaway","items":[{"id":"3887","title":"Giveaway","fields":{"end_date":"2026-12-25","platforms":"PC","status":"Active","type":"Game","worth":"$29.99"}}]},"meta":{"request_id":"req","provider":"gamerpower","attempts":1}}`, []string{"*Berakhir*: 25 Desember 2026", "*Platform*: PC", "*Nilai*: $29.99"}},
+			{"free-game", `{"data":{"source":"free-game","items":[{"id":"540","title":"Overwatch","fields":{"developer":"Blizzard Entertainment","genre":"Shooter","platform":"PC (Windows)","publisher":"Activision Blizzard","release_date":"2022-10-04"}}]},"meta":{"request_id":"req","provider":"freetogame","attempts":1}}`, []string{"*Pengembang*: Blizzard Entertainment", "*Genre*: Shooter", "*Rilis*: 4 Oktober 2022"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.source, func(t *testing.T) {
@@ -230,9 +230,9 @@ func TestRhinAPIInfoRealShapesAndValidation(t *testing.T) {
 		wants      []string
 	}{
 		{"quran", `{"data":{"mode":"surah","title":"Al-Fatihah","translation":"Pembukaan","items":[{"number":"1","text":"Bismillah","translation":"Dengan nama Allah"}]}}`, []string{"surah", "1"}, []string{"Al-Fatihah", "Pembukaan", "Dengan nama Allah"}},
-		{"islami", `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}}`, []string{"doa"}, []string{"Doa Keseharian", "Doa Bangun Tidur"}},
+		{"islami", `{"data":{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}}`, []string{"doa"}, []string{"Daftar Doa", "Doa Bangun Tidur"}},
 		{"primbon", `{"data":{"title":"zodiak","type":"zodiak","fields":{"zodiak":"Ramalan Capricorn sintetis"}}}`, []string{"--type", "zodiak", "--date", "1990-01-01"}, []string{"Ramalan Capricorn sintetis"}},
-		{"berita", `{"data":{"source":"tribunnews","items":[{"title":"Judul Berita","published_at":"2026-12-17 23:18:33"}]}}`, []string{"tribunnews"}, []string{"Judul Berita", "2026-12-17 23:18:33"}},
+		{"berita", `{"data":{"source":"tribunnews","items":[{"title":"Judul Berita","published_at":"2026-12-17 23:18:33"}]}}`, []string{"tribunnews"}, []string{"Judul Berita", "17 Desember 2026 · 23.18"}},
 		{"lokasi", `{"data":{"mode":"country","items":[{"title":"Malaysia","day":"neighbors"}]}}`, []string{"country", "Malaysia"}, []string{"*Negara tetangga*: Malaysia"}},
 		{"random", `{"data":{"source":"meal","title":"Banana den Forno","text":"Resep sederhana","url":"https://93.184.216.34/meal","fields":{"strcategory":"Dessert"}}}`, []string{"meal"}, []string{"Banana den Forno", "Resep sederhana", "https://93.184.216.34/meal", "*Kategori*: Dessert"}},
 		{"random", `{"data":{"title":"Kimetsu","artist":"Sabito","text":"Kutipan","source":"anime-quote"}}`, []string{"anime-quote"}, []string{"Kimetsu", "*Artis*: Sabito", "Kutipan"}},
@@ -245,12 +245,7 @@ func TestRhinAPIInfoRealShapesAndValidation(t *testing.T) {
 			if err := infoTestCall(t, context.Background(), router, tc.name, tc.args, reply, false); err != nil {
 				t.Fatalf("handler: %v", err)
 			}
-			joined := strings.Join(reply.replies, "\n")
-			for _, want := range tc.wants {
-				if !strings.Contains(joined, want) {
-					t.Errorf("reply missing %q: %q", want, joined)
-				}
-			}
+			reply.result(t, tc.wants)
 			if calls != 1 {
 				t.Fatalf("calls = %d, want 1", calls)
 			}
@@ -297,14 +292,21 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 	p := catalogComicDomain.comicDetailPage(catalogComicDomain.ops["detail"], rhinapi.Meta{Provider: "synthetic"}, nil, d)
 	var body strings.Builder
 	var chapterChoice *RhinAPIChoice
+	var titles []string
 	for _, seg := range p.segments {
 		body.WriteString(seg.text)
 		body.WriteString("\n")
 		if seg.choice != nil && chapterChoice == nil {
 			chapterChoice = seg.choice
 		}
+		if seg.choice != nil {
+			titles = append(titles, seg.choice.Title)
+		}
 	}
-	for _, want := range []string{"Judul Komik", "*Jenis*: Manhwa", "Fantasy, Romance", "Chapter 54", "Chapter 53"} {
+	if strings.Join(titles, "|") != "Chapter 54|Chapter 53" || strings.Contains(body.String(), "Chapter 5") {
+		t.Fatalf("chapter labels must be present only in ordered rows: %q", titles)
+	}
+	for _, want := range []string{"Judul Komik", "*Jenis*: Manhwa", "Fantasy, Romance"} {
 		if !strings.Contains(body.String(), want) {
 			t.Errorf("comic detail missing %q: %s", want, body.String())
 		}
@@ -321,7 +323,7 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 		movieBody.WriteString(seg.text)
 		movieBody.WriteString("\n")
 	}
-	for _, want := range []string{"*Rating*: 6.813", "*Rilis*: 2026-12-16"} {
+	for _, want := range []string{"*Rating*: 6,813", "*Rilis*: 16 Desember 2026"} {
 		if !strings.Contains(movieBody.String(), want) {
 			t.Errorf("movie detail missing %q: %s", want, movieBody.String())
 		}
@@ -344,8 +346,12 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 	for _, seg := range page.segments {
 		if seg.choice != nil {
 			hasChoice = true
-			if seg.choice.Command != "anime" || !strings.Contains(seg.choice.RawArgs, "--id 1piece-sub-indo") || strings.Contains(seg.choice.RawArgs, "--source") {
-				t.Fatalf("auto detail choice = %+v", seg.choice)
+			if seg.choice.Detail == nil || len(seg.choice.Detail.Choices) != 1 || seg.choice.Command != "" {
+				t.Fatal("missing cached entry with one distinct action")
+			}
+			action := seg.choice.Detail.Choices[0]
+			if action.Command != "anime" || !strings.Contains(action.RawArgs, "--id 1piece-sub-indo") || strings.Contains(action.RawArgs, "--source") {
+				t.Fatalf("auto detail choice = %+v", action)
 			}
 		}
 	}

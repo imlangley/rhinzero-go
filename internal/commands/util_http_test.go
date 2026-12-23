@@ -274,8 +274,12 @@ func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
 	if gotPath != "/v1/tools/tourl" || gotQuery != "" {
 		t.Fatalf("upload request path=%q query=%q, want /v1/tools/tourl without key query", gotPath, gotQuery)
 	}
-	out := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(out, "https://93.184.216.34/f/x.png") || strings.Contains(strings.ToLower(out), "tmpfiles") || strings.Contains(strings.ToLower(out), "provider") {
+	if len(msgr.sent) != 1 || len(msgr.replies) != 0 {
+		t.Fatal("expected one native upload result")
+	}
+	assertResultCTA(t, msgr.sent[0], "Buka Media", "https://93.184.216.34/f/x.png")
+	out := nativeBody(t, msgr.sent[0])
+	if strings.Contains(strings.ToLower(out), "tmpfiles") || strings.Contains(strings.ToLower(out), "provider") {
 		t.Fatalf("reply = %q, want URL without provider attribution", out)
 	}
 }

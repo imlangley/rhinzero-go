@@ -22,7 +22,7 @@ func TestRemindShorthandSchedulesOneMinuteOnce(t *testing.T) {
 	if len(h.msgr.sent) != 1 {
 		t.Fatalf("shorthand sent %d replies, want one", len(h.msgr.sent))
 	}
-	if out := h.msgr.last().Text; !strings.Contains(out, "reminder diset") || !strings.Contains(out, "rmd_") {
+	if out := h.msgr.last().Text; !strings.Contains(out, "udah gua jadwalkan") || !strings.Contains(out, "remind show rmd_") {
 		t.Fatalf("shorthand reply fell back to help or another copy: %q", out)
 	}
 	list, err := h.db.ListReminders(context.Background(), userJID, 20)
@@ -67,7 +67,7 @@ func TestRemindShorthandKeepsExplicitGrammars(t *testing.T) {
 		if err := h.call("remind", args, false, userJID); err != nil {
 			t.Fatalf("args %q returned %v, want help reply", args, err)
 		}
-		if got := h.msgr.last().Text; !strings.Contains(got, "Pengingat Personal") {
+		if got := h.msgr.last().Text; !strings.Contains(got, "Cara Pakai") {
 			t.Fatalf("args %q reply = %q, want help", args, got)
 		}
 	}
@@ -211,16 +211,17 @@ func TestPersonalReminderListLongTextFullBody(t *testing.T) {
 		t.Fatalf("long list = %v", got)
 	}
 	msg := d.lastPager(t).msg
-	if !strings.Contains(nativeBody(t, msg), long) {
-		t.Fatalf("long reminder text missing from native body")
+	rows := pickerListRows(t, msg)
+	if len(rows) != 1 || !strings.Contains(rows[0].Title+rows[0].Description, long) || strings.Contains(nativeBody(t, msg), long) {
+		t.Fatal("expected full reminder text in sheet only")
 	}
 	ids := nativeListRowIDs(t, msg)
 	if len(ids) != 1 || ids[0] != ".remind show "+rem.ReminderID {
 		t.Fatalf("long list rows = %v, want stable show id", ids)
 	}
 	title := nativeListRowTitles(t, msg)[0]
-	if utf8.RuneCountInString(title) > listMaxTitleRunes || !strings.HasPrefix(title, "1. ") {
-		t.Fatalf("long row title = %q (runes=%d), want bounded ordinal title", title, utf8.RuneCountInString(title))
+	if utf8.RuneCountInString(title) > listMaxTitleRunes || strings.HasPrefix(title, "1. ") {
+		t.Fatalf("long row title = %q (runes=%d), want a bounded title without its own number", title, utf8.RuneCountInString(title))
 	}
 }
 
@@ -239,7 +240,7 @@ func TestPersonalNoPrefixUsesInvokingPrefix(t *testing.T) {
 		t.Fatalf("no-prefix remind help: %v", err)
 	}
 	got := h.msgr.last().Text
-	if !strings.Contains(got, "`remind 1m tes`") || strings.Contains(got, ".remind") {
+	if !strings.Contains(got, "`remind 10 menit minum obat`") || strings.Contains(got, ".remind") {
 		t.Fatalf("no-prefix remind help = %q, want unprefixed commands", got)
 	}
 
@@ -255,7 +256,7 @@ func TestPersonalNoPrefixUsesInvokingPrefix(t *testing.T) {
 	if err := h.deps.checklistCmd()(ctx, chkCC); err != nil {
 		t.Fatalf("no-prefix checklist list fallback: %v", err)
 	}
-	if got := h.msgr.last().Text; !strings.Contains(got, "pakai checklist show "+c.ChecklistID) || strings.Contains(got, ".checklist") {
+	if got := h.msgr.last().Text; !strings.Contains(got, "item lagi: `checklist show "+c.ChecklistID) || strings.Contains(got, ".checklist") {
 		t.Fatalf("no-prefix checklist fallback = %q, want unprefixed show hint", got)
 	}
 	// Native row ids are unprefixed registered commands too.

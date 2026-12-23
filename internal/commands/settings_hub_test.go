@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,6 +94,11 @@ func TestSetChIDFromQuotedChannelKeepsOldURL(t *testing.T) {
 			},
 		},
 	}}
+	var cards []*waE2E.Message
+	h.deps.InteractiveSender = interactiveSenderFunc(func(_ context.Context, _ string, msg *waE2E.Message) error {
+		cards = append(cards, msg)
+		return nil
+	})
 	env := uxEnvelope("set", "chid")
 	env.Quoted = &ingest.QuotedMessage{RawQuoted: raw}
 	if err := invokeUX(t, h, env, true); err != nil {
@@ -107,8 +111,12 @@ func TestSetChIDFromQuotedChannelKeepsOldURL(t *testing.T) {
 	if ch.ChannelURL != "https://whatsapp.com/channel/lama" {
 		t.Fatalf("quoted path changed URL to %q", ch.ChannelURL)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "URL kanalnya ga berubah") {
-		t.Fatalf("quoted reply = %q", out)
+	if len(cards) != 1 || len(h.msgr.replies) != 0 {
+		t.Fatalf("channel card sends = %d replies = %v, want one card", len(cards), h.msgr.replies)
+	}
+	body, wire := nativeBody(t, cards[0]), cards[0].String()
+	if !strings.Contains(body, "Tautan kanal tidak berubah") || strings.Contains(body, "https://") || !strings.Contains(wire, "Buka Kanal") {
+		t.Fatalf("channel card body = %q, want the link only on its button", body)
 	}
 }
 
@@ -129,7 +137,7 @@ func TestSetChIDResetAndStatus(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("set", "chid"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "KANAL") || !strings.Contains(out, "set chid") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "Kanal Menu") || !strings.Contains(out, "set chid") {
 		t.Fatalf("status reply = %q", out)
 	}
 }
@@ -167,9 +175,8 @@ func registerHubCommands(t *testing.T, h *harness) *dispatch.Router {
 
 // TestSetHubCategoriesResolveAndSerializeClean proves the ONE full hub list
 // carries every category section and setting row, row targets are real routes,
-// no row carries a description, no page/navigation rows or aggregate badges
-// exist (a highlighted section is one-row), and every setting is reached in
-// the single reply.
+// every row carries its own description, and no page/navigation rows or
+// aggregate badges exist (a highlighted section is one-row).
 func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 	h := newHarness(t)
 	router := registerHubCommands(t, h)
@@ -199,14 +206,24 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 		}
 		for _, row := range section.Rows {
 			rows++
-			if row.Description != nil {
-				t.Fatalf("row %q carries a description", row.ID)
+			if row.Description == nil || *row.Description == "" {
+				t.Fatalf("row %q carries no description", row.ID)
 			}
 			if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") {
 				t.Fatalf("hub emitted a navigation row: %+v", row)
 			}
 			if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
 				t.Fatalf("row %q title = %d runes, max %d", row.Title, got, listMaxTitleRunes)
+			}
+			_, tapID := ingest.ExtractText(&waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+				InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+					NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+						ParamsJSON: proto.String(`{"id":"` + row.ID + `"}`),
+					},
+				},
+			}})
+			if tapID != row.ID {
+				t.Fatalf("hub row tap id = %q, want %q", tapID, row.ID)
 			}
 			fields := strings.Fields(strings.TrimPrefix(row.ID, "!"))
 			if len(fields) == 0 || len(fields) > 2 {
@@ -231,8 +248,11 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 	cfg := &h.deps.Config.Snapshot().Cfg
 	expected := map[string]bool{}
 	for _, cat := range setHubCategories {
-		for _, row := range h.deps.setCategoryRows(cat, cfg, "!", true) {
-			expected[row.RowID] = true
+		for _, section := range h.deps.setCategorySections(cat, cfg, "!", true) {
+			if section.Title == "Pengaturan "+strings.ToLower(cat.title) {
+				t.Fatalf("setting %q has no purpose heading", section.Rows[0].Title)
+			}
+			expected[section.Rows[0].RowID] = true
 		}
 	}
 	if len(seen) != len(expected) {
@@ -253,11 +273,11 @@ func TestSetHubCategoriesResolveAndSerializeClean(t *testing.T) {
 	if a, b := decodeList(t, sent[0]), decodeList(t, sent[1]); len(a.Sections) != len(b.Sections) {
 		t.Fatalf("page arg changed hub sections: %d != %d", len(b.Sections), len(a.Sections))
 	}
-	// Unknown categories are one usage reply listing the real ids.
+	// Unknown categories are one usage reply that points at the full menu.
 	if err := invokeUX(t, h, uxEnvelope("set", "nope"), true); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "tampilan") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "`!set`") {
 		t.Fatalf("unknown category hint = %q", out)
 	}
 }
@@ -278,8 +298,11 @@ func TestSetCategoryFiltersToItsItems(t *testing.T) {
 		t.Fatalf("tampilan category sent a redundant text bubble: %v", h.msgr.replies)
 	}
 	var rowTitles []string
-	for _, row := range decodeList(t, sent[0]).Sections[0].Rows {
-		rowTitles = append(rowTitles, row.Title)
+	for _, section := range decodeList(t, sent[0]).Sections {
+		if len(section.Rows) != 1 {
+			t.Fatalf("settings section %q has %d rows, want one", section.Title, len(section.Rows))
+		}
+		rowTitles = append(rowTitles, section.Rows[0].Title)
 	}
 	joined := strings.Join(rowTitles, "\n")
 	for _, want := range []string{"Tipe menu", "Prefix", "Kanal menu"} {
@@ -287,7 +310,7 @@ func TestSetCategoryFiltersToItsItems(t *testing.T) {
 			t.Fatalf("tampilan rows missing %q: %q", want, joined)
 		}
 	}
-	if strings.Contains(joined, "Indikator mengetik") || strings.Contains(joined, "Set plan") {
+	if strings.Contains(joined, "Indikator mengetik") || strings.Contains(joined, "Atur paket") {
 		t.Fatalf("tampilan rows leaked other categories: %q", joined)
 	}
 	// A command with no route in this build stays out of its category.
@@ -295,7 +318,7 @@ func TestSetCategoryFiltersToItsItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.msgr.replies[len(h.msgr.replies)-1]
-	if strings.Contains(out, "Set plan") {
+	if strings.Contains(out, "Atur paket") {
 		t.Fatalf("unregistered command advertised: %q", out)
 	}
 	if !strings.Contains(out, "belum punya pengaturan") {
@@ -329,8 +352,8 @@ func TestSetMediaMenuRowOpensCategory(t *testing.T) {
 			}
 		}
 	}
-	if rowID != "!set media" || section != "Media" {
-		t.Fatalf("Media menu row = %q in section %q, want !set media in Media", rowID, section)
+	if rowID != "!set media" || section == "" || section == "Media menu" {
+		t.Fatalf("Media menu row = %q in section %q, want !set media in a descriptive section", rowID, section)
 	}
 
 	// The category it opens is the `.set media` view: the batch value plus the
@@ -355,8 +378,8 @@ func TestSetMediaMenuRowOpensCategory(t *testing.T) {
 	}
 }
 
-// TestSetHubJSONHasNoDescription keeps the raw payload contract explicit.
-func TestSetHubJSONHasNoDescription(t *testing.T) {
+// TestSetHubJSONCarriesDescription keeps the raw payload contract explicit.
+func TestSetHubJSONCarriesDescription(t *testing.T) {
 	h := newHarness(t)
 	registerHubCommands(t, h)
 	var sent []*waE2E.Message
@@ -371,11 +394,7 @@ func TestSetHubJSONHasNoDescription(t *testing.T) {
 		t.Fatal("no interactive category list")
 	}
 	raw := menuSectionsButton(t, sent[0]).GetButtonParamsJSON()
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(raw, `"description"`) {
-		t.Fatal("category payload carries a description field")
+	if !strings.Contains(raw, `"description"`) {
+		t.Fatal("category payload carries no description field")
 	}
 }

@@ -213,7 +213,7 @@ func TestCarigambarDefaultAmountIsOne(t *testing.T) {
 // g/general/safe. q/e, questionable/sensitive/explicit, nsfw=true and unsafe
 // URLs never reach the image client.
 func TestCarigambarSafetyFilters(t *testing.T) {
-	// yande/konachan: only "s" is accepted; q/e/missing/other are dropped.
+	// Both s and safe are explicit; q/e/missing stay blocked.
 	for _, source := range []string{"yande", "konachan"} {
 		t.Run(source+"_s_accepted", func(t *testing.T) {
 			items := []string{
@@ -230,11 +230,11 @@ func TestCarigambarSafetyFilters(t *testing.T) {
 			if _, err := runCg(t, h, source+" miku --geser 10"); err != nil {
 				t.Fatalf("handler: %v", err)
 			}
-			if h.client.imageCalls != 2 {
-				t.Fatalf("%s imageRequests = %d, want only the two 's' posts", source, h.client.imageCalls)
+			if h.client.imageCalls != 3 {
+				t.Fatalf("%s imageRequests = %d, want only s and safe", source, h.client.imageCalls)
 			}
-			if h.media.leaves != 2 || len(h.media.images) != 0 {
-				t.Fatalf("prepared leaves = %d, bubble images = %d, want 2/0", h.media.leaves, len(h.media.images))
+			if h.media.leaves != 3 || len(h.media.images) != 0 {
+				t.Fatalf("prepared leaves = %d, bubble images = %d, want 3/0", h.media.leaves, len(h.media.images))
 			}
 		})
 	}
@@ -312,7 +312,7 @@ func TestCarigambarPreservesAttribution(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("results = %+v, want 1", got)
 	}
-	for _, want := range []string{"Rating: g", "Skor: 12", "artist-name", "by"} {
+	for _, want := range []string{"*Skor*: 12", "artist-name", "by"} {
 		if !strings.Contains(got[0].Body, want) {
 			t.Fatalf("body = %q, missing %q", got[0].Body, want)
 		}
@@ -502,13 +502,12 @@ func TestCarigambarPickerRowTapIsSourceOnly(t *testing.T) {
 	if _, err := pickerTap(t, router, h.media, env, rows[0]); err != nil {
 		t.Fatalf("picker tap: %v", err)
 	}
-	if got.Command != carigambarRoute || got.RawArgs != carigambarSources[0] {
-		t.Fatalf("picker nested inv = %+v, want command=%q rawArgs=%q (source only)",
-			got, carigambarRoute, carigambarSources[0])
+	if got.Command != "" || len(h.media.replies) != 1 || !strings.Contains(h.media.replies[0], carigambarRoute+" "+carigambarSources[0]+" pemandangan") {
+		t.Fatal("expected source-specific guidance, not nested execution")
 	}
 
 	// Source-only args (no query) answer usage guidance and never fetch.
-	if _, err := runCg(t, h, got.RawArgs); err == nil {
+	if _, err := runCg(t, h, carigambarSources[0]); err == nil {
 		t.Fatal("source-only args must return usage guidance")
 	}
 	if len(h.reqs) != 0 || h.client.imageCalls != 0 {

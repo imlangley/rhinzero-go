@@ -95,7 +95,7 @@ func TestManualWarnListIdentityTimeline(t *testing.T) {
 	if len(msgr.replies) != 0 {
 		t.Fatalf("warnlist also sent passive fallback: %v", msgr.replies)
 	}
-	if !strings.Contains(lister.lastText, "@150000000000001") || !strings.Contains(lister.lastText, "2/3") {
+	if !strings.Contains(lister.lastText, "@150000000000001") || !strings.Contains(lister.lastText, "2 dari 3") {
 		t.Fatalf("warnlist text = %q, want active mention token + 2/3", lister.lastText)
 	}
 	if strings.Contains(lister.lastText, "anggota 1") {
@@ -122,9 +122,9 @@ func TestManualWarnListIdentityTimeline(t *testing.T) {
 	}
 }
 
-// TestManualWarnListPagingMentions proves paged lists send one active-mention
-// message per page, only for rows on that page, and clamp an out-of-range page.
-func TestManualWarnListPagingMentions(t *testing.T) {
+// TestManualWarnListFullRosterMentions proves the full bounded warn roster is
+// sent once with active mentions and without generated paging.
+func TestManualWarnListFullRosterMentions(t *testing.T) {
 	h, fake, _ := newWarnHarness(t)
 	lister := &warnListSendLister{warnFakeLister: fake}
 	h.deps.GroupLister = lister
@@ -144,37 +144,38 @@ func TestManualWarnListPagingMentions(t *testing.T) {
 	before := lister.sends
 	res, msgr := h.warnDispatch(t, userJID, "warnlist", "1", nil, nil)
 	if res != dispatch.ResultOK || lister.sends != before+1 || len(msgr.replies) != 0 {
-		t.Fatalf("page 1: result=%v sends=%d replies=%v", res, lister.sends-before, msgr.replies)
+		t.Fatalf("full list: result=%v sends=%d replies=%v", res, lister.sends-before, msgr.replies)
 	}
-	if !strings.Contains(lister.lastText, "halaman 1/2") || len(lister.lastTo) != 10 {
-		t.Fatalf("page 1: text=%q targets=%v", lister.lastText, lister.lastTo)
+	if strings.Contains(lister.lastText, "halaman") || len(lister.lastTo) != len(members) {
+		t.Fatalf("full list: text=%q targets=%v", lister.lastText, lister.lastTo)
 	}
 	for _, target := range lister.lastTo {
-		if target == members[0].JID {
-			t.Fatalf("page 1 leaked oldest member %s", target)
-		}
 		user, _, _ := strings.Cut(target, "@")
 		if !strings.Contains(lister.lastText, "@"+user) {
-			t.Fatalf("page 1 target %s has no visible token in %q", target, lister.lastText)
+			t.Fatalf("target %s has no visible token in %q", target, lister.lastText)
 		}
 	}
+}
 
-	before = lister.sends
-	res, msgr = h.warnDispatch(t, userJID, "warnlist", "2", nil, nil)
-	if res != dispatch.ResultOK || lister.sends != before+1 || len(msgr.replies) != 0 {
-		t.Fatalf("page 2: result=%v sends=%d replies=%v", res, lister.sends-before, msgr.replies)
+func TestManualWarnListRejectsOverLimit(t *testing.T) {
+	h, fake, _ := newWarnHarness(t)
+	lister := &warnListSendLister{warnFakeLister: fake}
+	h.deps.GroupLister = lister
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	for i := 0; i <= manualWarnListMax; i++ {
+		lid := fmt.Sprintf("1600%010d@lid", i)
+		if _, err := h.deps.DB.ManualWarnAdd(ctx, warnGroupJIDStr, lid, now+int64(i)); err != nil {
+			t.Fatalf("seed warn %d: %v", i, err)
+		}
 	}
-	if !strings.Contains(lister.lastText, "halaman 2/2") || len(lister.lastTo) != 1 || lister.lastTo[0] != members[0].JID {
-		t.Fatalf("page 2: text=%q targets=%v, want [%s]", lister.lastText, lister.lastTo, members[0].JID)
+	before := lister.sends
+	_, msgr := h.warnDispatch(t, userJID, "warnlist", "", nil, nil)
+	if lister.sends != before {
+		t.Fatalf("over-limit warnlist sent mentions: %d", lister.sends-before)
 	}
-
-	before = lister.sends
-	res, msgr = h.warnDispatch(t, userJID, "warnlist", "99", nil, nil)
-	if res != dispatch.ResultOK || lister.sends != before+1 || len(msgr.replies) != 0 {
-		t.Fatalf("clamped page: result=%v sends=%d replies=%v", res, lister.sends-before, msgr.replies)
-	}
-	if !strings.Contains(lister.lastText, "halaman 2/2") || len(lister.lastTo) != 1 || lister.lastTo[0] != members[0].JID {
-		t.Fatalf("clamped page: text=%q targets=%v", lister.lastText, lister.lastTo)
+	if len(msgr.replies) == 0 || !strings.Contains(strings.Join(msgr.replies, "\n"), "kegedean") {
+		t.Fatalf("over-limit warnlist replies = %v, want explicit error", msgr.replies)
 	}
 }
 
@@ -194,7 +195,7 @@ func TestManualWarnListFallbackWithoutMentions(t *testing.T) {
 			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
 		}
 		got := msgr.replies[0]
-		if !strings.Contains(got, "anggota 1") || !strings.Contains(got, "1/3") {
+		if !strings.Contains(got, "Anggota 1") || !strings.Contains(got, "1 dari 3") {
 			t.Fatalf("fallback list = %q, want safe index + 1/3", got)
 		}
 		if strings.Contains(got, "150000000000009") || strings.Contains(got, "@") {
@@ -217,7 +218,7 @@ func TestManualWarnListFallbackWithoutMentions(t *testing.T) {
 			t.Fatalf("unverified row triggered a mention send: %q", lister.mentionText)
 		}
 		got := msgr.replies[0]
-		if !strings.Contains(got, "anggota 1") {
+		if !strings.Contains(got, "Anggota 1") {
 			t.Fatalf("unverified fallback = %q, want safe index", got)
 		}
 		if strings.Contains(got, "150000000000099") || strings.Contains(got, "@") {

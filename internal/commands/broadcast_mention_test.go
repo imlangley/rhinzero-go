@@ -193,7 +193,7 @@ func TestBroadcastSWGCCaptionNeutralizesCopiedMention(t *testing.T) {
 	if strings.Contains(caption, "@628123456789") || strings.Contains(caption, "@628999999999") {
 		t.Fatalf("status caption carries a token: %q", caption)
 	}
-	if !strings.Contains(caption, "_*Broadcast from*_ Owner") {
+	if !strings.Contains(caption, "*Pengumuman dari* Owner") {
 		t.Fatalf("owner label missing: %q", caption)
 	}
 }

@@ -214,8 +214,8 @@ func TestAuditPersonalGroupListDMFailureStaysFailure(t *testing.T) {
 	if !strings.Contains(group[0].Text, "coba command-nya dari DM gua") {
 		t.Fatalf("group hint not truthful: %q", group[0].Text)
 	}
-	if !strings.Contains(group[0].Text, "kredit balik penuh") {
-		t.Fatalf("group hint hid the financial result: %q", group[0].Text)
+	if strings.Contains(group[0].Text, "kredit") || !strings.Contains(group[0].Text, "detail personal") {
+		t.Fatalf("group hint lost the delivery failure or revealed private accounting: %q", group[0].Text)
 	}
 	if strings.Contains(group[0].Text, "rahasia personal") {
 		t.Fatalf("group feedback leaked private detail: %q", group[0].Text)
@@ -277,8 +277,10 @@ func TestAuditPersonalReminderListFullNativeList(t *testing.T) {
 		t.Fatalf("list rows = %d, want 25 full rows", len(ids))
 	}
 	for remID, text := range wantIDs {
-		if !strings.Contains(body, text) || !strings.Contains(body, remID) {
-			t.Fatalf("list body missing %s/%s: %q", remID, text, body)
+		if strings.Contains(body, text) || strings.Contains(body, remID) || !slices.ContainsFunc(pickerListRows(t, sent.msg), func(r pickerListRow) bool {
+			return r.ID == ".remind show "+remID && strings.Contains(r.Title+r.Description, text)
+		}) {
+			t.Fatalf("missing or echoed reminder row for %s", remID)
 		}
 		if !slices.Contains(ids, ".remind show "+remID) {
 			t.Fatalf("list rows missing stable show id for %s: %v", remID, ids)
@@ -399,7 +401,7 @@ func TestAuditPersonalChecklistFullListAndDetail(t *testing.T) {
 	}
 	showMsg := h.lastPager(t).msg
 	detail := nativeBody(t, showMsg)
-	for _, want := range []string{"Besar", "barang-01", "barang-10", "0/10"} {
+	for _, want := range []string{"Besar", "barang-01", "barang-10", "0 dari 10 selesai"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail missing %q: %q", want, detail)
 		}
@@ -428,10 +430,11 @@ func TestAuditPersonalChecklistFullListAndDetail(t *testing.T) {
 }
 
 // assertPersonalSectionsNoGroupBadge proves every native section is
-// unambiguous: a highlight badge is only allowed on a one-row section, and
-// personal lists currently omit badges rather than printing group totals.
+// unambiguous: one row per descriptive emoji-free section whose heading does
+// not duplicate the row identity, and badges stay row-owned rather than totals.
 func assertPersonalSectionsNoGroupBadge(t *testing.T, msg *waE2E.Message) {
 	t.Helper()
+	seenSections := map[string]bool{}
 	for _, b := range nativeButtons(t, msg) {
 		if b.GetName() != "single_select" {
 			continue
@@ -441,8 +444,9 @@ func assertPersonalSectionsNoGroupBadge(t *testing.T, msg *waE2E.Message) {
 				Title          string `json:"title"`
 				HighlightLabel string `json:"highlight_label"`
 				Rows           []struct {
-					Title string `json:"title"`
-					ID    string `json:"id"`
+					Title       string `json:"title"`
+					Description string `json:"description"`
+					ID          string `json:"id"`
 				} `json:"rows"`
 			} `json:"sections"`
 		}
@@ -450,10 +454,25 @@ func assertPersonalSectionsNoGroupBadge(t *testing.T, msg *waE2E.Message) {
 			t.Fatalf("list params: %v", err)
 		}
 		for _, s := range params.Sections {
+			if len(s.Rows) != 1 {
+				t.Fatalf("section %q has %d rows, want one row per section", s.Title, len(s.Rows))
+			}
+			if s.Title == "" || seenSections[s.Title] {
+				t.Fatalf("section title missing or repeated: %q", s.Title)
+			}
+			seenSections[s.Title] = true
+			for _, ch := range s.Title {
+				if ch > 127 {
+					t.Fatalf("section title %q must be ASCII/emoji-free", s.Title)
+				}
+			}
 			if s.HighlightLabel != "" && len(s.Rows) != 1 {
 				t.Fatalf("section %q badge %q covers %d rows, want one-row sections only", s.Title, s.HighlightLabel, len(s.Rows))
 			}
 			for _, r := range s.Rows {
+				if s.Title == r.Title || (r.Description != "" && s.Title == r.Description) {
+					t.Fatalf("section heading duplicates row identity: %q / %+v", s.Title, r)
+				}
 				if strings.Contains(r.Title, "Sebelumnya") || strings.Contains(r.Title, "Berikutnya") || strings.Contains(r.ID, " list ") {
 					t.Fatalf("row kept pagination: %+v", r)
 				}

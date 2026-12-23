@@ -763,6 +763,9 @@ func readBlobRoot(root *os.Root, scope, hash string) ([]byte, error) {
 		return nil, errors.New("pack: bad blob hash")
 	}
 	f, err := root.Open(blobName(scope, hash))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %w", errPackIneligible, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -772,10 +775,10 @@ func readBlobRoot(root *os.Root, scope, hash string) ([]byte, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("pack: blob is not a regular file")
+		return nil, fmt.Errorf("%w: blob is not a regular file", errPackIneligible)
 	}
 	if info.Size() > MaxStoredStickerBytes {
-		return nil, fmt.Errorf("pack: blob is %d bytes, over the %d byte sticker cap", info.Size(), MaxStoredStickerBytes)
+		return nil, fmt.Errorf("%w: blob is %d bytes, over the %d byte sticker cap", errPackIneligible, info.Size(), MaxStoredStickerBytes)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxStoredStickerBytes+1))
 	if err != nil {
@@ -788,7 +791,7 @@ func readBlobRoot(root *os.Root, scope, hash string) ([]byte, error) {
 		return nil, errors.New("pack: blob changed size during read")
 	}
 	if sha256Hex(raw) != hash {
-		return nil, errors.New("pack: blob content does not match its name")
+		return nil, fmt.Errorf("%w: blob content does not match its name", errPackIneligible)
 	}
 	return raw, nil
 }

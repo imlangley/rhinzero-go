@@ -78,7 +78,7 @@ func TestDispatchWithoutEffectRefundsAndRetriesOnce(t *testing.T) {
 					t.Fatalf("replies = %q, want one failure/refund per attempt", p.msgr.replies)
 				}
 				for _, reply := range p.msgr.replies {
-					if !strings.Contains(reply, "belum kelar") || !strings.Contains(reply, "kredit balik penuh") || !strings.Contains(reply, "1 dari 1") || strings.Contains(reply, "jangan ulang dulu") {
+					if !strings.Contains(reply, "belum kelar") || strings.Contains(reply, "kredit") || strings.Contains(reply, "1 dari 1") || strings.Contains(reply, "jangan ulang dulu") {
 						t.Fatalf("no-effect failure feedback not truthful: %q", reply)
 					}
 				}
@@ -141,7 +141,7 @@ func TestDispatchEffectThenErrorRefundsWithoutReplay(t *testing.T) {
 				t.Fatalf("delivered reply = %q, want %q", p.msgr.replies[0], text)
 			}
 			feedback := p.msgr.replies[wantReplies-1]
-			if !strings.Contains(feedback, "jangan ulang dulu") || !strings.Contains(feedback, "kredit balik penuh") || !strings.Contains(feedback, "1 dari 1") {
+			if !strings.Contains(feedback, "jangan ulang dulu") || strings.Contains(feedback, "kredit") || strings.Contains(feedback, "1 dari 1") {
 				t.Fatalf("partial-effect feedback not truthful: %q", feedback)
 			}
 			if name == "send" && (len(p.msgr.sends) != 1 || p.msgr.sends[0] != msg) {

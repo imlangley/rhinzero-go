@@ -448,8 +448,15 @@ func TestInviteInfoExtractsCodeAndRenders(t *testing.T) {
 	if native.inviteCode != "AbC-123_xyz" {
 		t.Fatalf("code = %q, want the bare code", native.inviteCode)
 	}
-	out := reply.replies[len(reply.replies)-1]
-	for _, want := range []string{"*Nama*: Grup Uji", grpGroupJID, "*Anggota*: 7", "*Pembuat*: 6281****11", "chat.whatsapp.com/AbC-123_xyz"} {
+	if len(reply.replies) != 0 || len(reply.sent) != 1 {
+		t.Fatal("expected one invitation")
+	}
+	assertResultCTA(t, reply.sent[0], "Buka Undangan", "https://chat.whatsapp.com/AbC-123_xyz")
+	out := nativeBody(t, reply.sent[0])
+	if strings.Contains(out, grpGroupJID) {
+		t.Fatal("raw JID in invite")
+	}
+	for _, want := range []string{"*Nama*: Grup Uji", "*Anggota*: 7", "*Pembuat*: 6281****11"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("invite output missing %q:\n%s", want, out)
 		}
@@ -509,8 +516,8 @@ func TestRenderInviteInfoBoundsHugeFields(t *testing.T) {
 	if n := len([]rune(out)); n > waTextCapRunes {
 		t.Fatalf("rendered card %d runes exceeds the %d rune text cap", n, waTextCapRunes)
 	}
-	if !strings.Contains(out, "chat.whatsapp.com/Code1") {
-		t.Fatalf("link line lost after bounding:\n%.200s", out)
+	if strings.Contains(out, "chat.whatsapp.com/Code1") {
+		t.Fatalf("link leaked into body:\n%.200s", out)
 	}
 	if !strings.Contains(out, "...") {
 		t.Fatal("expected a truncation marker")

@@ -175,7 +175,7 @@ func (c APIClient) Resolve(ctx context.Context, raw string, platform Platform, r
 			rawItems[i].required = requiredFormat
 		}
 	}
-	rawItems = selectAPIRawItems(rawItems, requested, requiredFormat, single)
+	rawItems = selectAPIPostItems(platform, rawItems, requested, requiredFormat, single)
 	result, err := c.materialize(ctx, platform, rawItems, mediaMeta, dir)
 	if err != nil {
 		return APIResult{}, err

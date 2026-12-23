@@ -49,7 +49,7 @@ func TestSetBatchShowsChoicesAndPersists(t *testing.T) {
 	if len(h.msgr.replies) != 0 {
 		t.Fatalf("batch picker sent a redundant text bubble: %v", h.msgr.replies)
 	}
-	if text := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(text, "Tampilan banyak media") || !strings.Contains(text, "Carousel (default)") {
+	if text := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(text, "Tampilan banyak media") || !strings.Contains(text, "Carousel (bawaan)") {
 		t.Fatalf("batch picker interactive body = %q", text)
 	}
 	if len(sent) != 1 {
@@ -82,14 +82,29 @@ func TestSetBatchShowsChoicesAndPersists(t *testing.T) {
 	if len(sent) != 2 || len(h.msgr.replies) != 1 {
 		t.Fatalf("media category deliveries: interactive=%d text=%v", len(sent), h.msgr.replies)
 	}
+	// The row carries the current mode, so the body must not repeat it.
 	body := menuInteractive(sent[1]).GetBody().GetText()
-	if !strings.Contains(body, "Tampilan banyak media") || !strings.Contains(body, "Album") {
-		t.Fatalf("media category body missing current mode: %q", body)
+	if !strings.Contains(body, "Media") || strings.Contains(body, "Album") {
+		t.Fatalf("media category body = %q, want heading without repeated values", body)
 	}
-	for _, row := range decodeList(t, sent[1]).Sections[0].Rows {
+	foundMode := false
+	for _, section := range decodeList(t, sent[1]).Sections {
+		if len(section.Rows) != 1 {
+			t.Fatalf("media category section %q has %d rows, want one", section.Title, len(section.Rows))
+		}
+		row := section.Rows[0]
 		if utf8.RuneCountInString(row.Title) > listMaxTitleRunes {
 			t.Fatalf("media category row %q exceeds %d runes", row.Title, listMaxTitleRunes)
 		}
+		if row.Title == "Tampilan banyak media" {
+			foundMode = true
+			if row.Description == nil || !strings.Contains(*row.Description, "Album") {
+				t.Fatalf("media category description = %v, want current Album state", row.Description)
+			}
+		}
+	}
+	if !foundMode {
+		t.Fatal("media category lost the batch mode row")
 	}
 }
 

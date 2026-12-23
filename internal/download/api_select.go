@@ -9,6 +9,32 @@ import (
 // apiQualityCapHeight mirrors yt-dlp's 720p local default when an in-cap variant is available; if none is available, the picker retains the provider's best (highest) variant rather than returning all variants.
 const apiQualityCapHeight = 720
 
+// selectAPIPostItems applies one platform fact before the generic choice: a
+// TikTok or Facebook post carries at most one video, so several video entries
+// are qualities of the same clip (hd, plain, watermark) plus its sound.
+func selectAPIPostItems(platform Platform, items []apiRawItem, requested MediaMode, requiredFormat string, single bool) []apiRawItem {
+	if !single && (platform == PlatformTikTok || platform == PlatformFacebook) {
+		videos, labelled, images := 0, 0, 0
+		for _, item := range items {
+			switch item.mode {
+			case ModeVideo:
+				videos++
+				if item.quality != "" {
+					labelled++
+				}
+			case ModeImage:
+				images++
+			}
+		}
+		// At most the default entry may come without a quality label; more
+		// unlabelled videos are not known to be the same clip.
+		if videos > 0 && images == 0 && labelled >= videos-1 {
+			requested, single = ModeVideo, true
+		}
+	}
+	return selectAPIRawItems(items, requested, requiredFormat, single)
+}
+
 // selectAPIRawItems chooses what to materialize. Single-media requests (video,
 // audio) must pick one best item for the requested mode: providers such as
 // RhinAPI's download.social can return every format variant as separate
@@ -17,8 +43,22 @@ const apiQualityCapHeight = 720
 // shape and wastes one sequential download per variant. Gallery/mixed requests
 // (single=false) keep every item in provider order.
 func selectAPIRawItems(items []apiRawItem, requested MediaMode, requiredFormat string, single bool) []apiRawItem {
-	if !single || len(items) <= 1 {
+	if len(items) <= 1 {
 		return items
+	}
+	if !single {
+		// A gallery can hold several videos of equal quality, so only an exact
+		// repeated URL is dropped; identity is never inferred from file type.
+		seen := make(map[string]bool, len(items))
+		out := make([]apiRawItem, 0, len(items))
+		for _, item := range items {
+			if item.url != "" && seen[item.url] {
+				continue
+			}
+			seen[item.url] = true
+			out = append(out, item)
+		}
+		return out
 	}
 	pool := items
 	if requested != ModeUnknown {
@@ -52,6 +92,10 @@ func apiRawItemBetter(a, b apiRawItem, requested MediaMode, requiredFormat strin
 		}
 	}
 	if requested == ModeVideo {
+		aMark, bMark := strings.Contains(strings.ToLower(a.quality), "watermark"), strings.Contains(strings.ToLower(b.quality), "watermark")
+		if aMark != bMark {
+			return bMark
+		}
 		aHeight, bHeight := apiQualityHeight(a.quality), apiQualityHeight(b.quality)
 		aWithin := aHeight > 0 && aHeight <= apiQualityCapHeight
 		bWithin := bHeight > 0 && bHeight <= apiQualityCapHeight

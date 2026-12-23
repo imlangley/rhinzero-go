@@ -5,11 +5,11 @@ package commands
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
-
-	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
+	"time"
 )
 
 type rhinapiProfileSection struct {
@@ -19,12 +19,6 @@ type rhinapiProfileSection struct {
 	CTALabel string
 }
 
-// rhinapiProfileMaxBody keeps each native profile card safely under WhatsApp's
-// interactive body limit; longer sections split into cached pages.
-const rhinapiProfileMaxBody = 900
-
-// rhinapiProfileSections dispatches on the stalk platform so each format shows
-// only the relevant fields instead of dumping every canonical key.
 func rhinapiProfileSections(target rhinapiStalkTarget, profile rhinapiResearchProfile) []rhinapiProfileSection {
 	var sections []rhinapiProfileSection
 	switch target.platform {
@@ -33,7 +27,7 @@ func rhinapiProfileSections(target rhinapiStalkTarget, profile rhinapiResearchPr
 	case "instagram":
 		sections = rhinapiProfileInstagramSections(profile)
 	case "tiktok":
-		sections = rhinapiProfileTikTokSections(profile)
+		sections = rhinapiProfileTikTokVideoSections(profile, rhinapiProfileTikTokSections(profile))
 	case "github":
 		sections = rhinapiProfileGitHubSections(profile)
 	default:
@@ -69,9 +63,9 @@ func rhinapiProfileScalarText(value any) string {
 		return s
 	case bool:
 		if v {
-			return "ya"
+			return "Ya"
 		}
-		return "ga"
+		return "Tidak"
 	case float64:
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	case int:
@@ -129,11 +123,65 @@ func rhinapiProfileAddFact(rows *[]string, label, value string) {
 	if value == "" {
 		return
 	}
+	key := rhinapiProfileLabelKey(label)
+	for i, row := range *rows {
+		if rhinapiProfileLabelKey(rhinapiProfileFactLabel(row)) == key {
+			(*rows)[i] = uiFact(label, value)
+			return
+		}
+	}
 	*rows = append(*rows, uiFact(label, value))
 }
 
+func rhinapiProfileFactLabel(row string) string {
+	row = strings.TrimSpace(strings.TrimPrefix(row, "- "))
+	if strings.HasPrefix(row, "*") {
+		if end := strings.Index(row[1:], "*"); end >= 0 {
+			return row[1 : end+1]
+		}
+	}
+	if i := strings.Index(row, ":"); i >= 0 {
+		return row[:i]
+	}
+	return ""
+}
+
+func rhinapiProfileLabelKey(label string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.Trim(label, "*_ `")), " "))
+}
+
+// uiPercent formats a provider percentage. Providers already send percent
+// units, so a value below one is a small percentage, never a fraction.
+func uiPercent(raw string) string {
+	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "%"))
+	if raw == "" {
+		return ""
+	}
+	return uiMetric(raw + "%")
+}
+
+func profileVerification(value string) string {
+	switch strings.ToLower(value) {
+	case "true", "yes", "ya", "1":
+		return "Ya"
+	case "false", "no", "tidak", "0":
+		return "" // an unverified account is the normal case, not a fact
+	}
+	return value
+}
+
+func rhinapiProfileHasLabel(rows []string, label string) bool {
+	want := rhinapiProfileLabelKey(label)
+	for _, row := range rows {
+		if rhinapiProfileLabelKey(rhinapiProfileFactLabel(row)) == want {
+			return true
+		}
+	}
+	return false
+}
+
 func rhinapiProfileAddField(rows *[]string, fields map[string]any, key, label string) {
-	rhinapiProfileAddFact(rows, label, rhinapiProfileStringField(fields, key))
+	rhinapiProfileAddFact(rows, label, uiMetadata(key, rhinapiProfileStringField(fields, key)))
 }
 
 func rhinapiProfilePublicLink(fields map[string]any, keys ...string) string {
@@ -154,116 +202,162 @@ func rhinapiProfilePublicLink(fields map[string]any, keys ...string) string {
 	return ""
 }
 
+// rhinapiRankStars matches a provider's inline star count, whose star glyph
+// arrives as "★", "?" or nothing depending on the source encoding.
+var rhinapiRankStars = regexp.MustCompile(`\s*\([^0-9()]*(\d+)\)\s*$`)
+
 func rhinapiProfileRankText(m map[string]any) string {
 	if len(m) == 0 {
 		return ""
 	}
 	display := rhinapiProfileStringField(m, "display")
-	if display == "" {
-		name := rhinapiProfileStringField(m, "name")
-		div := rhinapiProfileStringField(m, "division")
-		display = strings.TrimSpace(name + " " + div)
+	stars := rhinapiProfileStringField(m, "stars")
+	if found := rhinapiRankStars.FindStringSubmatch(display); found != nil {
+		display = strings.TrimSpace(strings.TrimSuffix(display, found[0]))
+		if stars == "" {
+			stars = found[1]
+		}
 	}
 	if display == "" {
-		return rhinapiProfileStringField(m, "name")
+		display = strings.TrimSpace(rhinapiProfileStringField(m, "name") + " " + rhinapiProfileStringField(m, "division"))
 	}
-	if stars := rhinapiProfileStringField(m, "stars"); stars != "" && !strings.Contains(display, stars) {
-		display += " (" + stars + " bintang)"
+	if display != "" && stars != "" {
+		display += " (" + uiMetric(stars) + " bintang)"
 	}
 	return display
 }
 
 func rhinapiProfileAgeText(m map[string]any) string {
-	if len(m) == 0 {
-		return ""
-	}
 	if text := rhinapiProfileStringField(m, "text"); text != "" {
-		return text
+		return strings.ToLower(text)
 	}
-	years := rhinapiProfileStringField(m, "years")
-	days := rhinapiProfileStringField(m, "days")
 	var parts []string
-	if years != "" && years != "0" {
-		parts = append(parts, years+" tahun")
-	}
-	if days != "" && days != "0" {
-		parts = append(parts, days+" hari")
+	for _, unit := range [...][2]string{{"years", "tahun"}, {"days", "hari"}} {
+		if n := rhinapiProfileStringField(m, unit[0]); n != "" && n != "0" {
+			parts = append(parts, n+" "+unit[1])
+		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func rhinapiProfileFieldRowsOrdered(m map[string]any, order []string, labels map[string]string) []string {
-	if len(m) == 0 {
-		return nil
+// rhinapiProfileLocalTime formats a WIB "02/01/2006, 15.04.05" display value.
+func rhinapiProfileLocalTime(raw string) string {
+	t, err := time.Parse("02/01/2006, 15.04.05", raw)
+	if err != nil {
+		return uiDate(raw)
 	}
+	return uiDate(t.Format("2006-01-02 15:04")) + " WIB"
+}
+
+func rhinapiProfileDuration(raw string) string {
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return raw
+	}
+	seconds := int(d.Seconds())
+	if seconds < 60 {
+		return fmt.Sprintf("%d detik", seconds)
+	}
+	if seconds%60 == 0 {
+		return fmt.Sprintf("%d menit", seconds/60)
+	}
+	return fmt.Sprintf("%d menit %d detik", seconds/60, seconds%60)
+}
+
+func rhinapiProfileMatchResult(m map[string]any) string {
+	switch result := rhinapiProfileStringField(m, "result"); strings.ToLower(result) {
+	case "win", "victory", "menang":
+		return "Menang"
+	case "lose", "loss", "defeat", "kalah":
+		return "Kalah"
+	case "":
+		if win, ok := rhinapiProfileBoolField(m, "win"); ok && win {
+			return "Menang"
+		} else if ok {
+			return "Kalah"
+		}
+		return ""
+	default:
+		return result
+	}
+}
+
+// rhinapiProfilePlayStats is the shared "N pertandingan · rasio menang · MVP"
+// line used by heroes, roles and modes.
+func rhinapiProfilePlayStats(m map[string]any) []string {
 	var parts []string
-	for _, key := range order {
-		value := rhinapiProfileStringField(m, key)
-		if value == "" {
-			continue
-		}
-		label := labels[key]
-		if label == "" {
-			label = key
-		}
-		parts = append(parts, label+": "+value)
+	if v := rhinapiProfileStringField(m, "matches"); v != "" {
+		parts = append(parts, uiMetric(v)+" pertandingan")
 	}
-	if len(parts) == 0 {
-		return nil
+	if v := rhinapiProfileStringField(m, "win_rate"); v != "" {
+		parts = append(parts, "rasio menang "+uiPercent(v))
+	}
+	if v := rhinapiProfileStringField(m, "mvp"); v != "" && v != "0" {
+		parts = append(parts, uiMetric(v)+" MVP")
 	}
 	return parts
 }
 
-func rhinapiProfileCompactRow(m map[string]any, order []string, labels map[string]string) string {
-	parts := rhinapiProfileFieldRowsOrdered(m, order, labels)
-	if len(parts) == 0 {
-		return ""
+// rhinapiProfileAddCounts adds one labelled number per known key.
+func rhinapiProfileAddCounts(rows *[]string, m map[string]any, fields [][2]string) {
+	for _, field := range fields {
+		rhinapiProfileAddFact(rows, field[1], uiMetric(rhinapiProfileStringField(m, field[0])))
 	}
-	return strings.Join(parts, " · ")
 }
 
 // ---------- MLBB ----------
 
+// Lists come ranked from the service, so a card shows the leading entries.
+const rhinapiProfileListTop = 5
+
 func rhinapiProfileMLBBSections(profile rhinapiResearchProfile) []rhinapiProfileSection {
 	f := profile.Fields
-	sections := make([]rhinapiProfileSection, 0, 5)
+	sections := make([]rhinapiProfileSection, 0, 10)
+	add := func(title string, rows []string) {
+		if len(rows) > 0 {
+			sections = append(sections, rhinapiProfileSection{Title: title, Rows: rows})
+		}
+	}
 
-	// Ringkasan: operator-trimmed set. Level, following, followers, raw region,
-	// credit score, likes, live popularity, watchers and hero-lain counts are
-	// intentionally omitted.
+	// Show one complete region value and omit unrelated counters.
 	var summary []string
 	rhinapiProfileAddFact(&summary, "nama", rhinapiProfileText(profile.Name))
-	rhinapiProfileAddFact(&summary, "username", rhinapiProfileText(profile.Username))
-	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
-		rhinapiProfileAddFact(&summary, "bio", bio)
-	}
+	rhinapiProfileAddFact(&summary, "ID akun", rhinapiProfileText(profile.Username))
+	rhinapiProfileAddFact(&summary, "bio", rhinapiProfileText(rhinapiResearchRealText(profile.Bio)))
 	region := rhinapiProfileStringField(f, "region_display")
-	if region == "" {
-		region = rhinapiProfileText(profile.Region)
+	for _, part := range []string{rhinapiProfileStringField(f, "region"), rhinapiProfileText(profile.Region)} {
+		if part == "" || strings.Contains(strings.ToLower(region), strings.ToLower(part)) {
+			continue
+		}
+		if region == "" || strings.Contains(strings.ToLower(part), strings.ToLower(region)) {
+			region = part
+		} else {
+			region += " · " + part
+		}
 	}
-	rhinapiProfileAddFact(&summary, "wilayah", region)
 	server := rhinapiProfileText(profile.Server)
 	if server == "" {
 		server = rhinapiProfileStringField(f, "server")
 	}
 	rhinapiProfileAddFact(&summary, "server", server)
-	rhinapiProfileAddFact(&summary, "status akun", rhinapiProfileStringField(f, "account_status"))
-	if rank := rhinapiProfileRankText(rhinapiProfileMapField(f, "rank")); rank != "" {
-		rhinapiProfileAddFact(&summary, "peringkat", rank)
+	rhinapiProfileAddFact(&summary, "wilayah", region)
+	status := rhinapiProfileStringField(f, "account_status")
+	if strings.EqualFold(status, "verified") {
+		status = "Terverifikasi"
 	}
-	if rank := rhinapiProfileRankText(rhinapiProfileMapField(f, "highest_rank")); rank != "" {
-		rhinapiProfileAddFact(&summary, "peringkat tertinggi", rank)
+	if status == "" && profileVerification(string(profile.Verified)) == "Ya" {
+		status = "Terverifikasi"
 	}
-	rhinapiProfileAddFact(&summary, "peringkat pvp", rhinapiProfileStringField(f, "pvp_rank"))
-	rhinapiProfileAddFact(&summary, "poin peringkat", rhinapiProfileStringField(f, "rank_points"))
-	rhinapiProfileAddFact(&summary, "terakhir login", rhinapiProfileStringField(f, "last_login_display"))
-	if age := rhinapiProfileAgeText(rhinapiProfileMapField(f, "account_age")); age != "" {
-		rhinapiProfileAddFact(&summary, "umur akun", age)
-	}
-	rhinapiProfileAddFact(&summary, "verifikasi", rhinapiProfileText(string(profile.Verified)))
-	if len(summary) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
-	}
+	rhinapiProfileAddFact(&summary, "status akun", status)
+	rhinapiProfileAddFact(&summary, "umur akun", rhinapiProfileAgeText(rhinapiProfileMapField(f, "account_age")))
+	rhinapiProfileAddFact(&summary, "terakhir login", rhinapiProfileLocalTime(rhinapiProfileStringField(f, "last_login_display")))
+	add("Ringkasan", summary)
+
+	var rank []string
+	rhinapiProfileAddFact(&rank, "peringkat", rhinapiProfileRankText(rhinapiProfileMapField(f, "rank")))
+	rhinapiProfileAddFact(&rank, "peringkat tertinggi", rhinapiProfileRankText(rhinapiProfileMapField(f, "highest_rank")))
+	rhinapiProfileAddCounts(&rank, f, [][2]string{{"pvp_rank", "peringkat PvP"}, {"rank_points", "poin peringkat"}})
+	add("Peringkat", rank)
 
 	if c := rhinapiProfileMapField(f, "collection"); len(c) > 0 {
 		var rows []string
@@ -282,176 +376,107 @@ func rhinapiProfileMLBBSections(profile rhinapiResearchProfile) []rhinapiProfile
 			rhinapiProfileAddFact(&rows, "kolektor", tier)
 		}
 		if values := rhinapiProfileMapField(c, "estimated_value"); len(values) > 0 {
-			var parts []string
-			if rupiah := rhinapiProfileStringField(values, "rupiah"); rupiah != "" {
-				parts = append(parts, "Rp "+rupiah)
+			rupiah := uiMetric(rhinapiProfileStringField(values, "rupiah"))
+			diamonds := uiMetric(rhinapiProfileStringField(values, "diamonds"))
+			switch {
+			case rupiah != "" && diamonds != "":
+				rhinapiProfileAddFact(&rows, "nilai koleksi", "Rp"+rupiah+" ("+diamonds+" diamond)")
+			case rupiah != "":
+				rhinapiProfileAddFact(&rows, "nilai koleksi", "Rp"+rupiah)
+			case diamonds != "":
+				rhinapiProfileAddFact(&rows, "nilai koleksi", diamonds+" diamond")
 			}
-			if diamonds := rhinapiProfileStringField(values, "diamonds"); diamonds != "" {
-				parts = append(parts, diamonds+" diamond")
-			}
-			rhinapiProfileAddFact(&rows, "nilai koleksi", strings.Join(parts, " · "))
 		}
-		if len(rows) > 0 {
-			sections = append(sections, rhinapiProfileSection{Title: "Koleksi", Rows: rows})
-		}
+		add("Koleksi", rows)
 	}
 
 	if c := rhinapiProfileMapField(f, "career"); len(c) > 0 {
 		var rows []string
-		var parts []string
-		if v := rhinapiProfileStringField(c, "matches"); v != "" {
-			parts = append(parts, v+" match")
-		}
-		if v := rhinapiProfileStringField(c, "wins"); v != "" {
-			parts = append(parts, "menang "+v)
-		}
-		if v := rhinapiProfileStringField(c, "losses"); v != "" {
-			parts = append(parts, "kalah "+v)
-		}
-		if v := rhinapiProfileStringField(c, "win_rate"); v != "" {
-			parts = append(parts, "WR "+v+"%")
-		}
-		if v := rhinapiProfileStringField(c, "mvp"); v != "" {
-			parts = append(parts, "MVP "+v)
-		}
-		rhinapiProfileAddFact(&rows, "karier", strings.Join(parts, " · "))
-		if avg := rhinapiProfileMapField(c, "averages"); len(avg) > 0 {
-			value := rhinapiProfileCompactRow(avg,
-				[]string{"kda", "gold", "hero_damage", "damage_taken", "team_fight", "turret_damage", "join"},
-				map[string]string{
-					"kda": "KDA", "gold": "gold", "hero_damage": "damage hero",
-					"damage_taken": "damage diterima", "team_fight": "team fight",
-					"turret_damage": "damage turret", "join": "join",
-				})
-			rhinapiProfileAddFact(&rows, "rata-rata", value)
-		}
-		if multi := rhinapiProfileMapField(c, "multi_kill"); len(multi) > 0 {
-			value := rhinapiProfileCompactRow(multi,
-				[]string{"savage", "legendary", "maniac", "triple", "double"},
-				map[string]string{"savage": "savage", "legendary": "legendary", "maniac": "maniac", "triple": "triple", "double": "double"})
-			rhinapiProfileAddFact(&rows, "multi kill", value)
-		}
-		if records := rhinapiProfileMapField(c, "records"); len(records) > 0 {
-			value := rhinapiProfileCompactRow(records,
-				[]string{"max_kills", "max_assists", "max_kda", "win_streak"},
-				map[string]string{"max_kills": "kill terbanyak", "max_assists": "assist terbanyak", "max_kda": "KDA tertinggi", "win_streak": "win streak"})
-			rhinapiProfileAddFact(&rows, "rekor", value)
-		}
-		if len(rows) > 0 {
-			sections = append(sections, rhinapiProfileSection{Title: "Statistik", Rows: rows})
-		}
+		rhinapiProfileAddCounts(&rows, c, [][2]string{{"matches", "pertandingan"}, {"wins", "menang"}, {"losses", "kalah"}})
+		rhinapiProfileAddFact(&rows, "rasio kemenangan", uiPercent(rhinapiProfileStringField(c, "win_rate")))
+		rhinapiProfileAddCounts(&rows, c, [][2]string{{"mvp", "MVP"}})
+		add("Statistik", rows)
+
+		var average []string
+		rhinapiProfileAddCounts(&average, rhinapiProfileMapField(c, "averages"), [][2]string{
+			{"kda", "KDA"}, {"gold", "gold"}, {"hero_damage", "damage ke hero"}, {"damage_taken", "damage diterima"},
+			{"turret_damage", "damage ke turret"},
+		})
+		rhinapiProfileAddFact(&average, "partisipasi team fight", uiPercent(rhinapiProfileStringField(rhinapiProfileMapField(c, "averages"), "team_fight")))
+		add("Rata-rata per Pertandingan", average)
+
+		var records []string
+		rhinapiProfileAddCounts(&records, rhinapiProfileMapField(c, "records"), [][2]string{
+			{"max_kills", "kill terbanyak"}, {"max_assists", "assist terbanyak"}, {"max_kda", "KDA tertinggi"}, {"win_streak", "menang beruntun"},
+		})
+		rhinapiProfileAddCounts(&records, rhinapiProfileMapField(c, "multi_kill"), [][2]string{
+			{"savage", "savage"}, {"maniac", "maniac"}, {"legendary", "legendary"}, {"triple", "triple kill"}, {"double", "double kill"},
+		})
+		add("Rekor", records)
 	}
 
-	var activity []string
-	if matches := rhinapiProfileListField(f, "recent_matches"); len(matches) > 0 {
-		shown := 0
-		for _, raw := range matches {
-			if shown >= 5 {
-				break
+	var matches []string
+	for _, raw := range rhinapiProfileListField(f, "recent_matches") {
+		m, _ := raw.(map[string]any)
+		hero := rhinapiProfileStringField(m, "hero")
+		if hero == "" || len(matches) == rhinapiProfileListTop {
+			continue
+		}
+		var parts []string
+		for _, part := range []string{
+			rhinapiProfileMatchResult(m), rhinapiProfileStringField(m, "mode"),
+			strings.TrimSuffix("KDA "+rhinapiProfileStringField(m, "kda"), "KDA "),
+			rhinapiProfileDuration(rhinapiProfileStringField(m, "duration_display")),
+		} {
+			if part != "" {
+				parts = append(parts, part)
 			}
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			var parts []string
-			if mode := rhinapiProfileStringField(m, "mode"); mode != "" {
-				parts = append(parts, mode)
-			}
-			if hero := rhinapiProfileStringField(m, "hero"); hero != "" {
-				parts = append(parts, hero)
-			}
-			if kda := rhinapiProfileStringField(m, "kda"); kda != "" {
-				parts = append(parts, "KDA "+kda)
-			}
-			result := rhinapiProfileStringField(m, "result")
-			if result == "" {
-				if win, ok := rhinapiProfileBoolField(m, "win"); ok {
-					if win {
-						result = "menang"
-					} else {
-						result = "kalah"
-					}
-				}
-			}
-			if result != "" {
-				parts = append(parts, result)
-			}
-			if dur := rhinapiProfileStringField(m, "duration_display"); dur != "" {
-				parts = append(parts, dur)
-			}
-			if len(parts) == 0 {
-				continue
-			}
-			rhinapiProfileAddFact(&activity, fmt.Sprintf("pertandingan %d", shown+1), strings.Join(parts, " · "))
-			shown++
+		}
+		if len(parts) > 0 {
+			matches = append(matches, uiFact(hero, strings.Join(parts, " · ")))
 		}
 	}
+	add("Pertandingan Terakhir", matches)
+
 	heroList := rhinapiProfileListField(f, "top_heroes")
 	if len(heroList) == 0 {
 		heroList = rhinapiProfileListField(f, "heroes")
 	}
-	if len(heroList) > 0 {
-		shown := 0
-		for _, raw := range heroList {
-			if shown >= 5 {
-				break
-			}
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			hero := rhinapiProfileStringField(m, "hero")
-			if hero == "" {
-				hero = rhinapiProfileStringField(m, "name")
-			}
-			if hero == "" {
-				continue
-			}
-			parts := []string{hero}
-			if role := rhinapiProfileStringField(m, "role"); role != "" {
-				parts = append(parts, role)
-			}
-			if v := rhinapiProfileStringField(m, "matches"); v != "" {
-				parts = append(parts, v+" main")
-			}
-			if v := rhinapiProfileStringField(m, "win_rate"); v != "" {
-				parts = append(parts, "WR "+v+"%")
-			}
-			rhinapiProfileAddFact(&activity, fmt.Sprintf("hero teratas %d", shown+1), strings.Join(parts, " · "))
-			shown++
+	var heroes []string
+	for _, raw := range heroList {
+		m, _ := raw.(map[string]any)
+		hero := rhinapiProfileStringField(m, "hero")
+		if hero == "" {
+			hero = rhinapiProfileStringField(m, "name")
 		}
-	}
-	if emblems := rhinapiProfileListField(f, "role_emblems"); len(emblems) > 0 {
-		shown := 0
-		for _, raw := range emblems {
-			if shown >= 6 {
-				break
-			}
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			name := rhinapiProfileStringField(m, "name")
-			if name == "" {
-				continue
-			}
-			var parts []string
-			if v := rhinapiProfileStringField(m, "share_pct"); v != "" {
-				parts = append(parts, v+"%")
-			}
-			if v := rhinapiProfileStringField(m, "matches"); v != "" {
-				parts = append(parts, v+" main")
-			}
-			if v := rhinapiProfileStringField(m, "win_rate"); v != "" {
-				parts = append(parts, "WR "+v+"%")
-			}
-			rhinapiProfileAddFact(&activity, "role "+rhinapiResearchDisplay(name, 40), strings.Join(parts, " · "))
-			shown++
+		if hero == "" || len(heroes) == rhinapiProfileListTop {
+			continue
 		}
+		parts := rhinapiProfilePlayStats(m)
+		if role := rhinapiProfileStringField(m, "role"); role != "" {
+			parts = append([]string{role}, parts...)
+		}
+		if len(parts) == 0 {
+			parts = []string{"sering dimainkan"}
+		}
+		heroes = append(heroes, uiFact(hero, strings.Join(parts, " · ")))
 	}
-	if len(activity) > 0 {
-		sections = append(sections, rhinapiProfileSection{Title: "Aktivitas", Rows: activity})
+	add("Hero Teratas", heroes)
+
+	var roles []string
+	for _, raw := range rhinapiProfileListField(f, "role_emblems") {
+		m, _ := raw.(map[string]any)
+		name := rhinapiProfileStringField(m, "name")
+		if name == "" {
+			continue
+		}
+		parts := rhinapiProfilePlayStats(m)
+		if v := rhinapiProfileStringField(m, "share_pct"); v != "" {
+			parts = append([]string{uiPercent(v) + " permainan"}, parts...)
+		}
+		rhinapiProfileAddFact(&roles, rhinapiResearchDisplay(name, 40), strings.Join(parts, " · "))
 	}
+	add("Peran", roles)
 
 	// Mode section: only Classic, Ranked, and Brawl.
 	if modes := rhinapiProfileListField(f, "modes"); len(modes) > 0 {
@@ -478,21 +503,9 @@ func rhinapiProfileMLBBSections(profile rhinapiResearchProfile) []rhinapiProfile
 			if len(m) == 0 {
 				continue
 			}
-			var parts []string
-			if v := rhinapiProfileStringField(m, "matches"); v != "" {
-				parts = append(parts, v+" main")
-			}
-			if v := rhinapiProfileStringField(m, "win_rate"); v != "" {
-				parts = append(parts, "WR "+v+"%")
-			}
-			if v := rhinapiProfileStringField(m, "mvp"); v != "" {
-				parts = append(parts, "MVP "+v)
-			}
-			rhinapiProfileAddFact(&rows, "mode "+want, strings.Join(parts, " · "))
+			rhinapiProfileAddFact(&rows, want, strings.Join(rhinapiProfilePlayStats(m), " · "))
 		}
-		if len(rows) > 0 {
-			sections = append(sections, rhinapiProfileSection{Title: "Mode", Rows: rows})
-		}
+		add("Mode", rows)
 	}
 	return sections
 }
@@ -509,17 +522,22 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 		rhinapiProfileAddFact(&summary, "bio", bio)
 	}
 	rhinapiProfileAddField(&summary, f, "category", "kategori")
-	rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-	if len(summary) == 0 || !strings.Contains(strings.Join(summary, "\n"), "pengikut") {
-		if v := rhinapiProfileStringField(f, "followers_formatted"); v != "" {
-			rhinapiProfileAddFact(&summary, "pengikut", v)
+	followers := rhinapiProfileText(string(profile.Followers))
+	if followers == "" || followers == "0" {
+		if formatted := rhinapiProfileStringField(f, "followers_formatted"); formatted != "" {
+			followers = formatted
 		}
 	}
-	rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
-	if !strings.Contains(strings.Join(summary, "\n"), "mengikuti") {
-		if v := rhinapiProfileStringField(f, "following_formatted"); v != "" {
-			rhinapiProfileAddFact(&summary, "mengikuti", v)
+	rhinapiProfileAddFact(&summary, "pengikut", uiMetric(followers))
+	following := rhinapiProfileText(string(profile.Following))
+	if following == "" || following == "0" {
+		if formatted := rhinapiProfileStringField(f, "following_formatted"); formatted != "" {
+			following = formatted
 		}
+	}
+	// The provider also reports an unknown count as zero.
+	if following != "0" {
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(following))
 	}
 	posts := rhinapiProfileStringField(f, "posts")
 	if posts == "" {
@@ -527,8 +545,8 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 			posts = rhinapiProfileStringField(stats, "posts")
 		}
 	}
-	rhinapiProfileAddFact(&summary, "postingan", posts)
-	rhinapiProfileAddFact(&summary, "verifikasi", rhinapiProfileText(string(profile.Verified)))
+	rhinapiProfileAddFact(&summary, "postingan", uiMetric(posts))
+	rhinapiProfileAddFact(&summary, "verifikasi", profileVerification(rhinapiProfileText(string(profile.Verified))))
 	if len(summary) > 0 {
 		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
 	}
@@ -543,7 +561,7 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 				engagement = rhinapiProfileStringField(nested, "rate")
 			}
 		}
-		rhinapiProfileAddFact(&rows, "tingkat interaksi", engagement)
+		rhinapiProfileAddFact(&rows, "tingkat interaksi", uiPercent(engagement))
 		if len(rows) > 0 {
 			sections = append(sections, rhinapiProfileSection{Title: "Statistik", Rows: rows})
 		}
@@ -551,10 +569,10 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 
 	var account []string
 	if private, ok := rhinapiProfileBoolField(f, "is_private"); ok && private {
-		rhinapiProfileAddFact(&account, "akun privat", "ya")
+		rhinapiProfileAddFact(&account, "akun privat", "Ya")
 	}
 	if business, ok := rhinapiProfileBoolField(f, "is_business"); ok && business {
-		rhinapiProfileAddFact(&account, "akun bisnis", "ya")
+		rhinapiProfileAddFact(&account, "akun bisnis", "Ya")
 	}
 	accountLink := rhinapiProfilePublicLink(f, "external_url")
 	if len(account) > 0 || accountLink != "" {
@@ -607,47 +625,41 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 	}
 	verified := rhinapiProfileText(string(profile.Verified))
 	if verified == "" {
-		if ok, set := rhinapiProfileBoolField(user, "verified"); set && ok {
-			verified = "ya"
+		if ok, set := rhinapiProfileBoolField(user, "verified"); set {
+			verified = strconv.FormatBool(ok)
 		}
 	}
-	switch verified {
-	case "true":
-		verified = "ya"
-	case "false":
-		verified = ""
-	}
-	rhinapiProfileAddFact(&summary, "terverifikasi", verified)
+	rhinapiProfileAddFact(&summary, "verifikasi", profileVerification(verified))
 	followers := rhinapiProfileText(string(profile.Followers))
 	if followers == "" {
 		followers = rhinapiProfileStringField(stats, "followers")
 	}
-	rhinapiProfileAddFact(&summary, "pengikut", followers)
+	rhinapiProfileAddFact(&summary, "pengikut", uiMetric(followers))
 	following := rhinapiProfileText(string(profile.Following))
 	if following == "" {
 		following = rhinapiProfileStringField(stats, "following")
 	}
-	rhinapiProfileAddFact(&summary, "mengikuti", following)
+	rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(following))
 	likes := rhinapiProfileStringField(f, "likes")
 	if likes == "" {
 		likes = rhinapiProfileStringField(stats, "likes")
 	}
-	rhinapiProfileAddFact(&summary, "suka", likes)
+	rhinapiProfileAddFact(&summary, "suka", uiMetric(likes))
 	posts := rhinapiProfileStringField(f, "posts")
 	if posts == "" {
 		posts = rhinapiProfileStringField(stats, "videos")
 	}
-	rhinapiProfileAddFact(&summary, "postingan", posts)
+	rhinapiProfileAddFact(&summary, "postingan", uiMetric(posts))
 	friends := rhinapiProfileStringField(f, "friends")
 	if friends == "" {
 		friends = rhinapiProfileStringField(stats, "friends")
 	}
-	rhinapiProfileAddFact(&summary, "teman", friends)
+	rhinapiProfileAddFact(&summary, "teman", uiMetric(friends))
 	created := rhinapiProfileStringField(f, "created")
 	if created == "" {
 		created = rhinapiProfileStringField(user, "created")
 	}
-	rhinapiProfileAddFact(&summary, "dibuat", created)
+	rhinapiProfileAddFact(&summary, "dibuat", uiDate(created))
 	if len(summary) > 0 {
 		sections = append(sections, rhinapiProfileSection{Title: "Ringkasan", Rows: summary})
 	}
@@ -655,7 +667,7 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 	if analytics := rhinapiProfileMapField(f, "analytics"); len(analytics) > 0 {
 		var rows []string
 		if score := rhinapiProfileStringField(analytics, "activity_score"); score != "" {
-			rhinapiProfileAddFact(&rows, "skor aktivitas", score)
+			rhinapiProfileAddFact(&rows, "skor aktivitas", uiMetric(score))
 		}
 		engagement := rhinapiProfileStringField(analytics, "engagement_rate")
 		if engagement == "" {
@@ -663,45 +675,9 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 				engagement = rhinapiProfileStringField(nested, "rate")
 			}
 		}
-		rhinapiProfileAddFact(&rows, "tingkat interaksi", engagement)
+		rhinapiProfileAddFact(&rows, "tingkat interaksi", uiPercent(engagement))
 		if len(rows) > 0 {
 			sections = append(sections, rhinapiProfileSection{Title: "Statistik", Rows: rows})
-		}
-	}
-
-	if videos := rhinapiProfileListField(f, "recent_videos"); len(videos) > 0 {
-		var rows []string
-		var mediaLink string
-		shown := 0
-		for _, raw := range videos {
-			if shown >= 3 {
-				break
-			}
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			caption := rhinapiResearchDisplay(rhinapiProfileStringField(m, "caption"), 120)
-			if caption == "" {
-				continue
-			}
-			if mediaLink == "" {
-				mediaLink = rhinapiProfilePublicLink(m, "url")
-			}
-			value := caption
-			if views := rhinapiProfileStringField(m, "views"); views != "" {
-				value += " · " + views + " tayangan"
-			}
-			rhinapiProfileAddFact(&rows, fmt.Sprintf("video %d", shown+1), value)
-			shown++
-		}
-		if len(rows) > 0 {
-			section := rhinapiProfileSection{Title: "Media", Rows: rows}
-			if mediaLink != "" {
-				section.CTAURL = mediaLink
-				section.CTALabel = "Buka Video"
-			}
-			sections = append(sections, section)
 		}
 	}
 
@@ -710,7 +686,7 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 		rhinapiProfileAddFact(&account, "kategori", category)
 	}
 	if private, ok := rhinapiProfileBoolField(f, "is_private"); ok && private {
-		rhinapiProfileAddFact(&account, "akun privat", "ya")
+		rhinapiProfileAddFact(&account, "akun privat", "Ya")
 	}
 	if len(account) > 0 {
 		sections = append(sections, rhinapiProfileSection{Title: "Akun", Rows: account})
@@ -730,18 +706,18 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
 		rhinapiProfileAddFact(&summary, "bio", bio)
 	}
-	rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-	rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
+	rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+	rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
 	repos := rhinapiProfileStringField(f, "public_repos")
 	if repos == "" {
 		repos = rhinapiProfileStringField(stats, "public_repos")
 	}
-	rhinapiProfileAddFact(&summary, "repo publik", repos)
+	rhinapiProfileAddFact(&summary, "repo publik", uiMetric(repos))
 	gists := rhinapiProfileStringField(f, "public_gists")
 	if gists == "" {
 		gists = rhinapiProfileStringField(stats, "public_gists")
 	}
-	rhinapiProfileAddFact(&summary, "gist publik", gists)
+	rhinapiProfileAddFact(&summary, "gist publik", uiMetric(gists))
 	rhinapiProfileAddField(&summary, f, "company", "perusahaan")
 	rhinapiProfileAddField(&summary, f, "location", "lokasi")
 	var summaryLink, summaryCTALabel string
@@ -751,7 +727,7 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	}
 	rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	rhinapiProfileAddField(&summary, f, "updated_at", "diperbarui")
-	rhinapiProfileAddFact(&summary, "verifikasi", rhinapiProfileText(string(profile.Verified)))
+	rhinapiProfileAddFact(&summary, "verifikasi", profileVerification(rhinapiProfileText(string(profile.Verified))))
 	if len(summary) > 0 || summaryLink != "" {
 		sections = append(sections, rhinapiProfileSection{
 			Title: "Ringkasan", Rows: summary, CTAURL: summaryLink, CTALabel: summaryCTALabel,
@@ -759,12 +735,8 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	}
 
 	if repos := rhinapiProfileListField(f, "repositories"); len(repos) > 0 {
-		var rows []string
 		shown := 0
 		for _, raw := range repos {
-			if shown >= 5 {
-				break
-			}
 			m, ok := raw.(map[string]any)
 			if !ok {
 				continue
@@ -773,27 +745,22 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 			if name == "" {
 				name = rhinapiProfileStringField(m, "name")
 			}
-			if name == "" {
+			if name == "" || shown == rhinapiProfileListTop {
 				continue
 			}
-			parts := []string{name}
-			if lang := rhinapiProfileStringField(m, "language"); lang != "" {
-				parts = append(parts, lang)
+			var rows []string
+			rhinapiProfileAddFact(&rows, "nama", name)
+			if desc := rhinapiProfileStringField(m, "description"); desc != "" {
+				rhinapiProfileAddFact(&rows, "deskripsi", desc)
 			}
-			if stars := rhinapiProfileStringField(m, "stars"); stars != "" {
-				parts = append(parts, "★ "+stars)
-			}
-			if forks := rhinapiProfileStringField(m, "forks"); forks != "" {
-				parts = append(parts, "fork "+forks)
-			}
-			if desc := rhinapiResearchDisplay(rhinapiProfileStringField(m, "description"), 120); desc != "" {
-				parts = append(parts, desc)
-			}
-			rhinapiProfileAddFact(&rows, fmt.Sprintf("repo %d", shown+1), strings.Join(parts, " · "))
+			rhinapiProfileAddField(&rows, m, "language", "bahasa")
+			rhinapiProfileAddField(&rows, m, "stars", "bintang")
+			rhinapiProfileAddField(&rows, m, "forks", "fork")
 			shown++
-		}
-		if len(rows) > 0 {
-			sections = append(sections, rhinapiProfileSection{Title: "Aktivitas", Rows: rows})
+			sections = append(sections, rhinapiProfileSection{
+				Title: fmt.Sprintf("Repositori %d", shown), Rows: rows,
+				CTAURL: rhinapiProfilePublicLink(m, "html_url", "url"), CTALabel: "Buka Repositori",
+			})
 		}
 	}
 
@@ -817,14 +784,7 @@ func rhinapiProfileSocialSummary(profile rhinapiResearchProfile, nameFallback, u
 	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
 		rhinapiProfileAddFact(&rows, "bio", bio)
 	}
-	verification := rhinapiProfileText(string(profile.Verified))
-	switch verification {
-	case "true":
-		verification = "ya"
-	case "false":
-		verification = ""
-	}
-	rhinapiProfileAddFact(&rows, "verifikasi", verification)
+	rhinapiProfileAddFact(&rows, "verifikasi", profileVerification(rhinapiProfileText(string(profile.Verified))))
 	return rows
 }
 
@@ -840,30 +800,38 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 	switch target.platform {
 	case "youtube":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "subscriber", rhinapiProfileStringField(f, "subscribers"))
-		if raw := rhinapiProfileStringField(f, "videos_raw"); raw != "" && raw != "-1" {
-			rhinapiProfileAddFact(&summary, "video", raw)
+		subscribers := rhinapiProfileStringField(f, "subscribers")
+		if subscribers == "" {
+			subscribers = rhinapiProfileText(string(profile.Followers))
 		}
+		videos := rhinapiProfileStringField(f, "videos")
+		if raw := rhinapiProfileStringField(f, "videos_raw"); videos == "" && raw != "-1" {
+			videos = raw
+		}
+		rhinapiProfileAddFact(&summary, "subscriber", uiMetric(subscribers))
+		rhinapiProfileAddFact(&summary, "tayangan", uiMetric(rhinapiProfileStringField(f, "views")))
+		rhinapiProfileAddFact(&summary, "video", uiMetric(videos))
 	case "twitter":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
-		rhinapiProfileAddFact(&summary, "postingan", rhinapiProfileStringField(f, "posts"))
-		rhinapiProfileAddFact(&summary, "suka", rhinapiProfileStringField(f, "likes"))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
+		rhinapiProfileAddFact(&summary, "postingan", uiMetric(rhinapiProfileStringField(f, "posts")))
+		rhinapiProfileAddFact(&summary, "suka", uiMetric(rhinapiProfileStringField(f, "likes")))
+		rhinapiProfileAddFact(&summary, "daftar", uiMetric(rhinapiProfileStringField(f, "lists")))
+		rhinapiProfileAddField(&summary, f, "description", "bio")
 		rhinapiProfileAddField(&summary, f, "location", "lokasi")
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	case "threads":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
-		rhinapiProfileAddFact(&summary, "postingan", rhinapiProfileStringField(f, "posts"))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
+		rhinapiProfileAddFact(&summary, "postingan", uiMetric(rhinapiProfileStringField(f, "posts")))
 	case "pinterest":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
-		rhinapiProfileAddFact(&summary, "postingan", rhinapiProfileStringField(f, "posts"))
-		rhinapiProfileAddFact(&summary, "board", rhinapiProfileStringField(f, "boards"))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
+		rhinapiProfileAddFact(&summary, "postingan", uiMetric(rhinapiProfileStringField(f, "posts")))
+		rhinapiProfileAddFact(&summary, "papan", uiMetric(rhinapiProfileStringField(f, "boards")))
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 		if link := rhinapiProfilePublicLink(f, "external_url"); link != "" {
 			summaryLink = link
@@ -884,7 +852,7 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 				}
 			}
 			if len(names) > 0 {
-				rhinapiProfileAddFact(&activityRows, "contoh board", strings.Join(names, " · "))
+				rhinapiProfileAddFact(&activityRows, "contoh papan", strings.Join(names, " · "))
 			}
 		}
 	case "discord":
@@ -896,8 +864,8 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		rhinapiProfileAddField(&summary, f, "created_at", "dibuat")
 	case "roblox":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "teman", rhinapiProfileStringField(f, "friends"))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "teman", uiMetric(rhinapiProfileStringField(f, "friends")))
 		if presence := rhinapiProfileMapField(f, "presence"); len(presence) > 0 {
 			rhinapiProfileAddField(&summary, presence, "status", "status")
 		}
@@ -927,17 +895,44 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		}
 	case "spotify":
 		summary = rhinapiProfileSocialSummary(profile, "", "")
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
 		for _, key := range []string{"followers", "listeners", "playlists", "public_playlists"} {
+			if key == "followers" && rhinapiProfileHasLabel(summary, "pengikut") {
+				continue
+			}
 			if v := rhinapiProfileStringField(f, key); v != "" {
-				rhinapiProfileAddFact(&statsRows, rhinapiProfileGenericLabel(key), v)
+				rhinapiProfileAddFact(&statsRows, rhinapiProfileGenericLabel(key), uiMetric(v))
 			}
 		}
 	default:
 		summary = rhinapiProfileSocialSummary(profile, "", "")
 		rhinapiProfileAddFact(&summary, "wilayah", rhinapiProfileStringField(f, "region_display"))
-		if !strings.Contains(strings.Join(summary, "\n"), "wilayah") {
+		if region := rhinapiProfileStringField(f, "region"); region != "" && !rhinapiProfileHasLabel(summary, "wilayah") {
+			rhinapiProfileAddFact(&summary, "wilayah", region)
+		}
+		for _, key := range []string{"description", "bio", "category", "website", "posts", "likes", "views", "subscribers", "verified", "created"} {
+			if value := rhinapiProfileStringField(f, key); value != "" {
+				if key == "website" {
+					if link := rhinapiProfilePublicLink(f, "website"); link != "" {
+						summaryLink, summaryCTALabel = link, "Buka Situs"
+					}
+					continue
+				}
+				label := rhinapiProfileGenericLabel(key)
+				if key == "created" {
+					value = uiDate(value)
+				}
+				if key == "likes" || key == "views" || key == "posts" || key == "subscribers" {
+					value = uiMetric(value)
+				}
+				if key == "verified" {
+					value = profileVerification(value)
+				}
+				rhinapiProfileAddFact(&summary, label, value)
+			}
+		}
+		if !rhinapiProfileHasLabel(summary, "wilayah") {
 			if v := rhinapiProfileText(profile.Region); v != "" && target.argKind >= rhinapiStalkArgsGameZoneOptional {
 				rhinapiProfileAddFact(&summary, "wilayah", v)
 			}
@@ -950,19 +945,19 @@ func rhinapiProfileGenericSections(target rhinapiStalkTarget, profile rhinapiRes
 		if v := rhinapiProfileText(string(profile.Level)); v != "" {
 			rhinapiProfileAddFact(&summary, "level", v)
 		}
-		rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
-		rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
+		rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
+		rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
 	}
 
 	// Common social counts when the platform did not handle them above.
 	if target.platform == "youtube" || target.platform == "twitter" || target.platform == "threads" ||
 		target.platform == "pinterest" || target.platform == "discord" || target.platform == "roblox" ||
 		target.platform == "spotify" {
-		if !strings.Contains(strings.Join(summary, "\n"), "pengikut") {
-			rhinapiProfileAddFact(&summary, "pengikut", rhinapiProfileText(string(profile.Followers)))
+		if target.platform != "youtube" && !rhinapiProfileHasLabel(summary, "pengikut") {
+			rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
 		}
-		if !strings.Contains(strings.Join(summary, "\n"), "mengikuti") {
-			rhinapiProfileAddFact(&summary, "mengikuti", rhinapiProfileText(string(profile.Following)))
+		if !rhinapiProfileHasLabel(summary, "mengikuti") {
+			rhinapiProfileAddFact(&summary, "mengikuti", uiMetric(rhinapiProfileText(string(profile.Following))))
 		}
 	}
 	if len(summary) > 0 || summaryLink != "" {
@@ -990,6 +985,22 @@ func rhinapiProfileGenericLabel(key string) string {
 		return "pendengar"
 	case "playlists", "public_playlists":
 		return "playlist"
+	case "description":
+		return "deskripsi"
+	case "category":
+		return "kategori"
+	case "posts":
+		return "postingan"
+	case "likes":
+		return "suka"
+	case "views":
+		return "tayangan"
+	case "subscribers":
+		return "subscriber"
+	case "verified":
+		return "verifikasi"
+	case "created":
+		return "dibuat"
 	default:
 		return key
 	}
@@ -1037,11 +1048,7 @@ func rhinapiProfilePhotoCandidates(profile rhinapiResearchProfile) []string {
 }
 
 func rhinapiProfileHeading(target rhinapiStalkTarget) string {
-	heading := "STALK " + strings.ToUpper(target.platform)
-	if strings.TrimSpace(target.platform) == "" {
-		heading = "STALK"
-	}
-	return heading
+	return strings.TrimSpace("Profil " + target.label)
 }
 
 func rhinapiProfileHasData(profile rhinapiResearchProfile) bool {
@@ -1065,159 +1072,31 @@ func rhinapiProfileNonEmptySections(target rhinapiStalkTarget, profile rhinapiRe
 	raw := rhinapiProfileSections(target, profile)
 	out := make([]rhinapiProfileSection, 0, len(raw))
 	for _, section := range raw {
-		if len(section.Rows) > 0 || section.CTAURL != "" {
-			out = append(out, section)
+		if len(section.Rows) == 0 && section.CTAURL == "" {
+			continue
 		}
+		// One self-explanatory field does not deserve its own card.
+		if len(out) > 0 && len(section.Rows) == 1 && section.CTAURL == "" && rhinapiProfileInlineSection(section.Title) {
+			out[0].Rows = append(slices.Clone(out[0].Rows), section.Rows...)
+			continue
+		}
+		out = append(out, section)
 	}
 	return out
 }
 
-func rhinapiProfileFallbackRows(section rhinapiProfileSection) []string {
-	rows := append([]string(nil), section.Rows...)
-	if section.CTAURL != "" {
-		rows = append(rows, uiFact("Tautan", section.CTAURL))
+func rhinapiProfileInlineSection(title string) bool {
+	switch title {
+	case "Akun", "Peringkat", "Statistik", "Aktivitas":
+		return true
 	}
-	return rows
+	return false
 }
 
 func rhinapiProfileCompleteText(heading string, sections []rhinapiProfileSection) string {
 	blocks := make([]string, 0, len(sections))
 	for _, section := range sections {
-		blocks = append(blocks, uiCard(heading+" · "+section.Title, rhinapiProfileFallbackRows(section)...))
+		blocks = append(blocks, uiCard(section.Title, section.Rows...))
 	}
-	return strings.Join(blocks, "\n\n")
-}
-
-func rhinapiProfilePages(target rhinapiStalkTarget, profile rhinapiResearchProfile) ([]RhinAPIPage, error) {
-	if err := rhinapiProfileValidate(profile); err != nil {
-		return nil, err
-	}
-	sections := rhinapiProfileNonEmptySections(target, profile)
-	if len(sections) == 0 {
-		return nil, errResearchEmpty
-	}
-	return rhinapiProfileBuildPages(rhinapiProfileHeading(target), sections)
-}
-
-func rhinapiProfileListPages(heading string, sections []rhinapiProfileSection) ([]RhinAPIPage, error) {
-	if len(sections) == 0 {
-		return nil, errResearchEmpty
-	}
-	choices := make([]RhinAPIChoice, 0, len(sections))
-	for _, section := range sections {
-		detail := &RhinAPIDetail{Body: uiCard(strings.TrimSpace(section.Title), section.Rows...)}
-		if section.CTAURL != "" {
-			detail.CTAs = []interactive.CTA{{Text: section.CTALabel, URL: section.CTAURL}}
-		}
-		choices = append(choices, RhinAPIChoice{Title: strings.TrimSpace(section.Title), Detail: detail})
-	}
-	firstRows := sections[0].Rows
-	return []RhinAPIPage{{
-		Title:   heading,
-		Body:    uiCard(heading, firstRows...),
-		Choices: choices,
-	}}, nil
-}
-
-func rhinapiProfileBuildPages(heading string, sections []rhinapiProfileSection) ([]RhinAPIPage, error) {
-	limit := rhinapiProfileMaxBody - 60
-	type builtPage struct {
-		section int
-		body    string
-	}
-	var built []builtPage
-	firstPage := make([]int, len(sections))
-	for si, section := range sections {
-		firstPage[si] = len(built) + 1
-		cardHeading := heading + " · " + section.Title
-		var current []string
-		flush := func() error {
-			if len(current) == 0 {
-				return nil
-			}
-			page, err := rhinapiResearchPage(cardHeading, current, nil)
-			if err != nil {
-				return err
-			}
-			built = append(built, builtPage{section: si, body: page.Body})
-			current = nil
-			return nil
-		}
-		for _, row := range rhinapiProfileFallbackRows(section) {
-			if strings.TrimSpace(row) == "" {
-				continue
-			}
-			trial := append(append([]string(nil), current...), row)
-			if len(current) > 0 && utf8.RuneCountInString(uiCard(cardHeading, trial...)) > limit {
-				if err := flush(); err != nil {
-					return nil, err
-				}
-				trial = []string{row}
-			}
-			if utf8.RuneCountInString(uiCard(cardHeading, trial...)) > limit {
-				for _, chunk := range rhinapiProfileSplitRow(row, limit-80) {
-					page, err := rhinapiResearchPage(cardHeading, []string{chunk}, nil)
-					if err != nil {
-						return nil, err
-					}
-					built = append(built, builtPage{section: si, body: page.Body})
-				}
-				current = nil
-				continue
-			}
-			current = trial
-		}
-		if err := flush(); err != nil {
-			return nil, err
-		}
-	}
-	if len(built) == 0 {
-		return nil, errResearchEmpty
-	}
-	const maxContentChoices = rhinapiPickMaxChoices - 2 // list row limit minus navigation headroom
-	pages := make([]RhinAPIPage, 0, len(built))
-	for _, bp := range built {
-		var choices []RhinAPIChoice
-		for si, section := range sections {
-			if si == bp.section {
-				continue
-			}
-			choices = append(choices, RhinAPIChoice{Title: section.Title, Jump: firstPage[si]})
-			if len(choices) >= maxContentChoices {
-				break
-			}
-		}
-		pages = append(pages, RhinAPIPage{Body: bp.body, Choices: choices})
-	}
-	return pages, nil
-}
-
-func rhinapiProfileSplitRow(row string, maxRunes int) []string {
-	if maxRunes < 120 {
-		maxRunes = 120
-	}
-	if utf8.RuneCountInString(row) <= maxRunes {
-		return []string{row}
-	}
-	var chunks []string
-	var b strings.Builder
-	count := 0
-	for _, word := range strings.Fields(row) {
-		r := utf8.RuneCountInString(word)
-		if count > 0 && count+1+r > maxRunes {
-			chunks = append(chunks, strings.TrimSpace(b.String()))
-			b.Reset()
-			count = 0
-		}
-		if count > 0 {
-			b.WriteByte(' ')
-			count++
-		}
-		b.WriteString(word)
-		count += r
-	}
-	if strings.TrimSpace(b.String()) != "" {
-		chunks = append(chunks, strings.TrimSpace(b.String()))
-	}
-	return chunks
+	return uiJoin(uiBold(heading), strings.Join(blocks, "\n\n"))
 }

@@ -153,7 +153,7 @@ func TestPackEmptyCacheIsUsage(t *testing.T) {
 	for _, args := range [][]string{{}, {"list"}, {"info"}} {
 		h.msgr.replies = nil
 		msg := usageMessage(h.invoke(t, args...))
-		if !strings.Contains(msg, "pack masih kosong") {
+		if !strings.Contains(msg, "paket stiker masih kosong") {
 			t.Errorf("args %v usage = %q, want the empty hint", args, msg)
 		}
 		if len(h.msgr.replies) != 0 {
@@ -189,7 +189,7 @@ func TestPackInfoAndListRender(t *testing.T) {
 	h.msgr.replies = nil
 	h.invokeOK(t, "info")
 	info := h.lastReply(t)
-	for _, want := range []string{pack.PackName, "3 sticker", "1 pack"} {
+	for _, want := range []string{pack.PackName, "3 stiker", "1 paket"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info missing %q:\n%s", want, info)
 		}
@@ -383,10 +383,8 @@ func TestPackCopyUsesInvokingPrefixAndExplicitCounts(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != "!pack send 1" {
 		t.Fatalf("rows = %+v, want id !pack send 1", rows)
 	}
-	for _, want := range []string{"3 stiker", "1 animasi"} {
-		if !strings.Contains(rows[0].Title, want) {
-			t.Errorf("row title %q missing %q", rows[0].Title, want)
-		}
+	if rows[0].Title != "Tim" || rows[0].Badge != "✦ 3 Stiker" || rows[0].Description != "" || rows[0].Section != "1 animasi dan 2 diam" {
+		t.Errorf("misplaced count or state: %+v", rows[0])
 	}
 	if strings.ContainsAny(rows[0].Title, "◀▶") {
 		t.Errorf("row title %q still carries a decorative arrow", rows[0].Title)

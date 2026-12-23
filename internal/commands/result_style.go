@@ -41,17 +41,16 @@ func resultCardFormatLine(line string) string {
 		return ""
 	}
 	if strings.HasPrefix(line, "- ") {
-		body := strings.TrimSpace(strings.TrimPrefix(line, "- "))
-		if label, value, ok := resultCardSplitFact(body); ok {
-			return resultCardFact(label, value)
-		}
-		return line
+		return uiCardLine(line)
 	}
 	if strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "```") ||
 		strings.HasPrefix(line, "`") || strings.HasPrefix(line, "! ") ||
 		(strings.HasPrefix(line, "_") && strings.HasSuffix(line, "_") && len(line) > 2) ||
 		(strings.HasPrefix(line, "*") && strings.HasSuffix(line, "*") && len(line) > 2) {
 		return line
+	}
+	if label, _, ok := strings.Cut(strings.TrimPrefix(line, "*"), "*: "); ok && strings.HasPrefix(line, "*") && label != "" {
+		return "- " + line
 	}
 	if label, value, ok := resultCardSplitFact(line); ok {
 		return resultCardFact(label, value)
@@ -127,43 +126,44 @@ func resultCardWrapLine(line string, limit int) []string {
 // line boundaries. Every input line survives in some chunk; callers decide
 // whether continuation cards fit or must fall back to full text/picker pages.
 func resultCardChunks(body string) []string {
-	body = strings.ReplaceAll(body, "\r\n", "\n")
+	return resultCardChunksMax(body, resultCardMaxLines)
+}
+
+// resultCardChunksMax spreads lines evenly over the fewest chunks that respect
+// both bounds, so a continuation card never holds one stray field.
+func resultCardChunksMax(body string, maxLines int) []string {
 	var lines []string
-	for _, raw := range strings.Split(body, "\n") {
-		line := resultCardFormatLine(raw)
-		if line == "" {
-			continue
+	for raw := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		if line := resultCardFormatLine(raw); line != "" {
+			lines = append(lines, resultCardWrapLine(line, resultCardMaxRunes)...)
 		}
-		lines = append(lines, resultCardWrapLine(line, resultCardMaxRunes)...)
 	}
 	if len(lines) == 0 {
 		return []string{""}
 	}
-	var chunks []string
-	var current []string
-	curRunes := 0
-	flush := func() {
-		if len(current) == 0 {
-			return
+	chunks := resultCardPack(lines, maxLines)
+	for limit := (len(lines) + len(chunks) - 1) / len(chunks); limit < maxLines; limit++ {
+		if even := resultCardPack(lines, limit); len(even) == len(chunks) {
+			return even
 		}
-		chunks = append(chunks, strings.Join(current, "\n"))
-		current = nil
-		curRunes = 0
-	}
-	for _, line := range lines {
-		lineRunes := utf8.RuneCountInString(line)
-		if len(current) > 0 && (len(current) >= resultCardMaxLines || curRunes+1+lineRunes > resultCardMaxRunes) {
-			flush()
-		}
-		if len(current) > 0 {
-			curRunes++
-		}
-		current = append(current, line)
-		curRunes += lineRunes
-	}
-	flush()
-	if len(chunks) == 0 {
-		return []string{""}
 	}
 	return chunks
+}
+
+func resultCardPack(lines []string, maxLines int) []string {
+	var chunks, current []string
+	runes := 0
+	for _, line := range lines {
+		n := utf8.RuneCountInString(line)
+		if len(current) > 0 && (len(current) >= maxLines || runes+1+n > resultCardMaxRunes) {
+			chunks = append(chunks, strings.Join(current, "\n"))
+			current, runes = nil, 0
+		}
+		if len(current) > 0 {
+			runes++
+		}
+		current = append(current, line)
+		runes += n
+	}
+	return append(chunks, strings.Join(current, "\n"))
 }

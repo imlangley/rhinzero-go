@@ -101,7 +101,7 @@ func TestBurikNoWorkOutcomes(t *testing.T) {
 		},
 		{
 			name: "nil-adapter", kind: ingest.MediaImage,
-			media: nil, wantSub: "reply/attach", wantNoDL: true,
+			media: nil, wantSub: "balas gambar", wantNoDL: true,
 		},
 		{
 			name: "mp3-without-mime-verb", kind: ingest.MediaAudio,

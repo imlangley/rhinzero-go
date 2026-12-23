@@ -91,7 +91,7 @@ func TestRhinAPIPickerFullListJumpCachedDetailFree(t *testing.T) {
 // TestRhinAPIPickerExplicitDetail20HeadlinesSingleFullList covers the designer
 // contract: one overview body + 20 long headline choices, each opening a cached
 // full-detail view for free; the full list stays native, labels are complete in
-// the legend/body, and a detail's action is still paid/one-shot.
+// row descriptions, and a detail's action is still paid/one-shot.
 func TestRhinAPIPickerExplicitDetail20HeadlinesSingleFullList(t *testing.T) {
 	sender := &pickerTestSender{}
 	msgr := &pickerTestMessenger{}
@@ -106,7 +106,7 @@ func TestRhinAPIPickerExplicitDetail20HeadlinesSingleFullList(t *testing.T) {
 	for i := range choices {
 		headline := fmt.Sprintf("Headline Berita Paling Panjang Nomor %02d", i+1)
 		choices[i] = RhinAPIChoice{
-			Title: headline,
+			Title: headline, Description: headline,
 			Detail: &RhinAPIDetail{
 				Body: fmt.Sprintf("DETAIL ARTIKEL %02d\n%s", i+1, strings.Repeat("isi detail ", 40)),
 				Choices: []RhinAPIChoice{{
@@ -126,7 +126,7 @@ func TestRhinAPIPickerExplicitDetail20HeadlinesSingleFullList(t *testing.T) {
 		t.Fatalf("rows = %d, want 20", len(rows))
 	}
 	seen := map[string]bool{}
-	for _, row := range rows {
+	for i, row := range rows {
 		if row.Badge != "" {
 			t.Fatalf("generic choice row %q carries badge %q", row.Title, row.Badge)
 		}
@@ -134,10 +134,15 @@ func TestRhinAPIPickerExplicitDetail20HeadlinesSingleFullList(t *testing.T) {
 			t.Fatalf("row title %q invalid/duplicate (max %d)", row.Title, rhinapiPickRowTitle)
 		}
 		seen[row.Title] = true
+		if !strings.Contains(row.Description, "Berita") || row.SecTitle == "" {
+			t.Fatalf("row %d payload lost detail label/section: %+v", i, row)
+		}
 	}
-	body := nativeBody(t, sender.sent[0].msg)
-	if !strings.Contains(body, "Headline Berita Paling Panjang Nomor 20") {
-		t.Fatalf("full label missing from grouped body legend: %q", body)
+	if strings.Contains(nativeBody(t, sender.sent[0].msg), "Pilihan Lengkap") {
+		t.Fatal("duplicate body legend present")
+	}
+	if got := rows[len(rows)-1].Description; !strings.Contains(got, "Headline Berita Paling Panjang Nomor 20") {
+		t.Fatalf("last row description = %q", got)
 	}
 	if quick := pickerQuickIDs(t, sender.sent[0].msg); len(quick) != 0 {
 		t.Fatalf("full list quick replies = %v, want no nav", quick)
@@ -206,10 +211,13 @@ func TestRhinAPIPickerLegacyLongMultiPageBoundedAndCachedDetail(t *testing.T) {
 	rows := pickerListRows(t, sender.sent[0].msg)
 	var actionRows, detailRows []pickerListRow
 	for _, row := range rows {
-		if strings.HasPrefix(row.SecTitle, "Rincian") {
-			detailRows = append(detailRows, row)
-		} else {
+		if row.SecTitle == "" || strings.EqualFold(row.SecTitle, row.Title) {
+			t.Fatalf("picker heading %q repeats or misses row %q", row.SecTitle, row.Title)
+		}
+		if strings.HasPrefix(row.Title, "Aksi ") {
 			actionRows = append(actionRows, row)
+		} else {
+			detailRows = append(detailRows, row)
 		}
 	}
 	if len(actionRows) != 4 || len(detailRows) != 4 {
@@ -248,8 +256,9 @@ func TestRhinAPIPickerLongDuplicateTitlesStayNative(t *testing.T) {
 	choices := make([]RhinAPIChoice, 24)
 	for i := range choices {
 		choices[i] = RhinAPIChoice{
-			Title:   fmt.Sprintf("Judul Pilihan Sangat Panjang Sekali %02d", i+1),
-			Command: "testop", RawArgs: fmt.Sprintf("arg-%d", i+1),
+			Title:       fmt.Sprintf("Judul Pilihan Sangat Panjang Sekali %02d", i+1),
+			Description: fmt.Sprintf("Judul Pilihan Sangat Panjang Sekali %02d", i+1),
+			Command:     "testop", RawArgs: fmt.Sprintf("arg-%d", i+1),
 		}
 	}
 	if err := p.Offer(context.Background(), pickerCC(userJID, userJID, msgr), "JUDUL", "BODY", choices); err != nil {
@@ -263,14 +272,20 @@ func TestRhinAPIPickerLongDuplicateTitlesStayNative(t *testing.T) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(choices))
 	}
 	seen := map[string]bool{}
-	for _, row := range rows {
-		if row.Title == "" || len([]rune(row.Title)) > rhinapiPickRowTitle || seen[row.Title] {
+	for i, row := range rows {
+		if row.Title == "" || seen[row.Title] {
 			t.Fatalf("row title %q invalid/duplicate", row.Title)
 		}
 		seen[row.Title] = true
+		if row.SecTitle == "" || strings.Contains(row.SecTitle, row.Title) || strings.Contains(row.Description, row.SecTitle) {
+			t.Fatalf("row %d has no descriptive section", i)
+		}
+		if row.Description != choices[i].Description {
+			t.Fatalf("row %d full description = %q", i, row.Description)
+		}
 	}
-	if body := nativeBody(t, sender.sent[0].msg); !strings.Contains(body, "Judul Pilihan Sangat Panjang Sekali 24") {
-		t.Fatalf("full label missing from legend: %q", body)
+	if body := nativeBody(t, sender.sent[0].msg); strings.Contains(body, "Pilihan Lengkap") {
+		t.Fatalf("duplicate body legend present: %q", body)
 	}
 	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), rows[23].ID); err != nil {
 		t.Fatalf("last row tap: %v", err)

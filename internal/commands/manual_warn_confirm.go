@@ -266,7 +266,7 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 	}
 	prefix := menuPrefix(env.Prefix)
 	buttons := []interactive.QuickReply{
-		{Title: "Kick", ID: prefix + "warn_confirm " + ids["kick"]},
+		{Title: "Keluarkan", ID: prefix + "warn_confirm " + ids["kick"]},
 		{Title: "Maafkan", ID: prefix + "warn_confirm " + ids["forgive"]},
 		{Title: "Batal", ID: prefix + "warn_confirm " + ids["cancel"]},
 	}
@@ -281,11 +281,11 @@ func (d *Deps) warnOffer(ctx context.Context, cc *dispatch.CommandContext, targe
 	}
 	body := fmt.Sprintf("%s udah kena %d peringatan.", who, store.ManualWarnMax)
 	if reason != "" {
-		body += "\n" + uiNote("alasan: "+reason)
+		body += "\n" + uiFact("Alasan", reason)
 	}
 	body += "\n\nmau gua keluarin dari grup? kalau pilih *Maafkan*, hitungannya balik ke 0. *Batal* biarin tetap 3/3."
 	footer := fmt.Sprintf("cuma admin yang kasih warn ini yang bisa pilih · %d menit", int(warnConfirmTTL.Minutes()))
-	msg, err := interactive.BuildNativeFlowQuickReplies("WARN 3/3", body, footer, buttons)
+	msg, err := interactive.BuildNativeFlowQuickReplies(fmt.Sprintf("Peringatan %d dari %d", store.ManualWarnMax, store.ManualWarnMax), body, footer, buttons)
 	if err != nil {
 		tokens.drop(group)
 		return fmt.Errorf("warn offer: %w", err)

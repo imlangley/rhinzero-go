@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
 	"strings"
 	"testing"
 
@@ -71,6 +72,14 @@ func TestBuildBundleRejectsOversizeStill(t *testing.T) {
 	}
 	if size.Size != uint64(len(raw)) || size.Cap != int64(media.MaxStickerStaticBytes) {
 		t.Fatalf("size error = %+v, want %d over %d", size, len(raw), media.MaxStickerStaticBytes)
+	}
+	eligible, skipped, err := s.Sendable(ctx, chatA)
+	if err != nil || len(eligible) != 0 || skipped != 1 {
+		t.Fatalf("oversize pack offered: %v, skipped %d, %v", eligible, skipped, err)
+	}
+	stored, err := s.List(ctx, chatA)
+	if err != nil || len(stored) != 1 || stored[0].Total != 1 {
+		t.Fatalf("preflight mutated stored pack: %v, %v", stored, err)
 	}
 }
 
@@ -191,4 +200,34 @@ func TestBuildBundleAcceptsEXIFSticker(t *testing.T) {
 		t.Fatalf("build bundle: %v", err)
 	}
 	bundle.Remove()
+}
+
+// One pack with a damaged sticker file must not hide the packs that still work.
+func TestSendableSkipsOnlyThePackWithADamagedFile(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	for i := 0; i < StickersPerPack+1; i++ {
+		if err := s.Capture(ctx, chatA, variantSticker(t, i)); err != nil {
+			t.Fatalf("capture %d: %v", i, err)
+		}
+	}
+	refs, err := s.packRefs(ctx, chatA, 2)
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("pack 2 refs = %v, %v", refs, err)
+	}
+	f, err := s.root.OpenFile(blobName(scopeKey(chatA), refs[0].Hash), os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("rusak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Writing may reorder the scope by time, so either pack may hold the bad file.
+	got, skipped, err := s.Sendable(ctx, chatA)
+	if err != nil || len(got) != 1 || skipped != 1 {
+		t.Fatalf("sendable = %+v, skipped %d, err %v; want one working pack", got, skipped, err)
+	}
 }

@@ -55,7 +55,6 @@ const (
 	rhinapiQuizMaxAnswerInput  = 512
 	rhinapiQuizMaxURL          = 2048
 	rhinapiQuizResponseMaxByte = 1 << 20
-	rhinapiQuizTypesPerPage    = 10 // shared picker row limit
 )
 
 var (
@@ -111,11 +110,11 @@ func RegisterRhinAPIQuizCommands(reg *dispatch.Registry, deps *Deps) error {
 func (q *rhinapiQuiz) register(reg *dispatch.Registry) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "kuis", Category: "game", FreeMenuArgs: []string{"", "list", "menu"},
-			Description: "kuis: lihat jenis atau mulai ronde baru", Handler: q.startCmd()},
+			Description: "Main kuis", Handler: q.startCmd()},
 		{Name: "jawab", Category: "game",
-			Description: "jawab ronde kuis aktif (gratis)", Handler: q.answerCmd()},
+			Description: "Jawab kuis yang sedang berjalan", Handler: q.answerCmd()},
 		{Name: "batalkuis", Category: "game",
-			Description: "batalin ronde kuis aktif (gratis)", Handler: q.cancelCmd()},
+			Description: "Batalkan kuis yang sedang berjalan", Handler: q.cancelCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -245,20 +244,19 @@ func quizValidateQuestion(requested string, d rhinapiQuizQuestion) (map[string]s
 // caption, so the playable link is shown instead of claiming a send), and the
 // answer/cancel instructions. Answers are never part of it.
 func quizPromptText(prefix, quizType string, d rhinapiQuizQuestion) string {
-	rows := []string{uiFact("Jenis", quizType)}
+	question := strings.TrimSpace(d.Question)
 	switch {
-	case strings.TrimSpace(d.Question) != "":
-		rows = append(rows, d.Question)
+	case question != "":
 	case strings.TrimSpace(d.AudioURL) != "":
-		rows = append(rows, "dengerin audio soalnya dari link di bawah, terus jawab ya.")
+		question = "Dengarkan audio sebelum menjawab."
 	case strings.TrimSpace(d.ImageURL) != "":
-		rows = append(rows, "perhatiin gambar soalnya, terus jawab ya.")
+		question = "Perhatikan gambar sebelum menjawab."
 	}
-	if strings.TrimSpace(d.AudioURL) != "" {
-		rows = append(rows, uiFact("Audio", strings.TrimSpace(d.AudioURL)))
-	}
-	rows = append(rows, "jawab: "+uiCommand(prefix+"jawab <jawaban>")+" · batal: "+uiCommand(prefix+"batalkuis"))
-	return uiCard("KUIS", rows...)
+	return uiJoin(
+		uiBold("Kuis "+strings.TrimPrefix(labelFor(quizTypeLabels, quizType).title, "Kuis ")),
+		question,
+		uiCard("", uiFact("Jawab", uiCommand(prefix+"jawab <jawaban>")), uiFact("Batal", uiCommand(prefix+"batalkuis"))),
+	)
 }
 
 // ── bounded RAM round store ──────────────────────────────────────────────────
@@ -504,7 +502,13 @@ func (q *rhinapiQuiz) startCmd() dispatch.HandlerFunc {
 			if !q.store.live(scope, round) {
 				return &dispatch.UsageError{Message: "ronde kuisnya udah dibatalin nih."}
 			}
-			if serr := cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, prompt); serr != nil {
+			var serr error
+			if audio := strings.TrimSpace(data.AudioURL); audio != "" {
+				serr = q.deps.replyResultLinks(ctx, cc, "Kuis", prompt, catalogCTAs(audio, "Dengarkan Audio"))
+			} else {
+				serr = cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, prompt)
+			}
+			if serr != nil {
 				q.store.release(scope, round)
 				return fmt.Errorf("rhinapi quiz kirim soal: %w", serr)
 			}
@@ -527,22 +531,8 @@ func (q *rhinapiQuiz) listCmd(ctx context.Context, cc *dispatch.CommandContext) 
 	if q == nil || q.deps == nil || q.deps.RhinAPIPicker == nil {
 		return &dispatch.UsageError{Message: "menu kuisnya belum nyala nih."}
 	}
-	prefix := menuPrefix(cc.Envelope.Prefix)
-	var pages []RhinAPIPage
-	for i := 0; i < len(rhinapiQuizTypes); i += rhinapiQuizTypesPerPage {
-		end := min(i+rhinapiQuizTypesPerPage, len(rhinapiQuizTypes))
-		rows := []string{
-			uiFact("Jenis", fmt.Sprintf("%d", len(rhinapiQuizTypes))),
-			"pilih jenis buat mulai ronde baru (1 kredit). jawab/batal gratis.",
-		}
-		var choices []RhinAPIChoice
-		for _, t := range rhinapiQuizTypes[i:end] {
-			rows = append(rows, uiItem("Jenis "+t+": "+uiCommand(prefix+"kuis "+t)))
-			choices = append(choices, RhinAPIChoice{Title: t, Command: "kuis", RawArgs: t})
-		}
-		pages = append(pages, RhinAPIPage{Body: uiCard("KUIS", rows...), Choices: choices})
-	}
-	if err := q.deps.RhinAPIPicker.Show(ctx, cc, "kuis", pages); err != nil {
+	choices := labelledChoices(quizTypeLabels, "kuis", rhinapiQuizTypes)
+	if err := q.deps.RhinAPIPicker.Offer(ctx, cc, "Kuis", "Pilih jenis kuis untuk mulai. Satu ronde memakai 1 kredit, menjawab dan membatalkan gratis.", choices); err != nil {
 		return err
 	}
 	// The menu itself is the complete reply: refund the paid .kuis frame so a

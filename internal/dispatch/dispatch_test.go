@@ -351,7 +351,7 @@ func TestDispatchMediaFailedRefunds(t *testing.T) {
 	if status := p.txStatus(t); status != "refunded" {
 		t.Fatalf("tx status = %s, want refunded", status)
 	}
-	if len(p.msgr.replies) == 0 || !strings.Contains(p.msgr.replies[0], "kredit balik penuh") {
+	if len(p.msgr.replies) != 1 || strings.Contains(p.msgr.replies[0], "kredit") || !strings.Contains(p.msgr.replies[0], "coba lagi") || p.txStatus(t) != "refunded" {
 		t.Fatalf("media-failure feedback missing: %q", p.msgr.replies)
 	}
 }

@@ -77,6 +77,35 @@ func buildCapabilityGuide(routes []dispatch.CompiledRoute, prefix, query string,
 	hintCats := capabilityHintCategories(routes, query)
 	relevant := capabilityRelevantLines(visible, prefix, query, hintCats)
 	var b strings.Builder
+	// A user asking about a public command may lack permission here. Explain
+	// its existence without adding it to the executable catalog or tool set.
+	terms := capabilityQueryTerms(query)
+	for _, r := range routes {
+		spec := r.Spec
+		if spec.Hidden || spec.OwnerOnly || spec.PrivateOnly || capabilityAllowed(spec, acc) {
+			continue
+		}
+		for _, term := range terms {
+			if len(term) < 2 || !capabilityExactRoute(spec, term) {
+				continue
+			}
+			var requirements []string
+			if spec.GroupOnly {
+				requirements = append(requirements, "di grup")
+			}
+			if spec.AdminOnly {
+				requirements = append(requirements, "admin grup")
+			}
+			if spec.BotAdminRequired {
+				requirements = append(requirements, "bot harus admin")
+			}
+			line := "Fitur tersedia, hanya untuk penjelasan (" + strings.Join(requirements, ", ") + "); jangan jalankan di sini: " + capabilityRouteLine(spec, prefix, term) + "\n"
+			if b.Len()+len(line) <= capabilityGuideBudget/5 {
+				b.WriteString(line)
+			}
+			break
+		}
+	}
 	if prefix == "" {
 		b.WriteString("Tanpa prefix: panggil nama perintah langsung.\n")
 	}

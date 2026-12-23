@@ -13,8 +13,9 @@ import (
 )
 
 type broadcastPickerRow struct {
-	Title string `json:"title"`
-	ID    string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	ID          string `json:"id"`
 }
 
 type broadcastPickerSection struct {
@@ -59,7 +60,7 @@ func broadcastQuickReplyIDs(t *testing.T, msg *waE2E.Message) map[string]string 
 	return ids
 }
 
-func broadcastListSection(t *testing.T, msg *waE2E.Message) broadcastPickerSection {
+func broadcastListSections(t *testing.T, msg *waE2E.Message) []broadcastPickerSection {
 	t.Helper()
 	for _, button := range broadcastInteractiveLeaf(t, msg).GetNativeFlowMessage().GetButtons() {
 		if button.GetName() != "single_select" {
@@ -69,12 +70,45 @@ func broadcastListSection(t *testing.T, msg *waE2E.Message) broadcastPickerSecti
 		if err := json.Unmarshal([]byte(button.GetButtonParamsJSON()), &params); err != nil {
 			continue
 		}
-		if len(params.Sections) == 1 {
-			return params.Sections[0]
+		if len(params.Sections) > 0 {
+			return params.Sections
 		}
 	}
-	t.Fatalf("message has no single-select section: %v", msg)
-	return broadcastPickerSection{}
+	t.Fatalf("message has no single-select sections: %v", msg)
+	return nil
+}
+
+func broadcastTargetRows(t *testing.T, msg *waE2E.Message, want int) []broadcastPickerRow {
+	t.Helper()
+	sections := broadcastListSections(t, msg)
+	if len(sections) != want {
+		t.Fatalf("target sections = %d, want %d", len(sections), want)
+	}
+	seen := make(map[string]bool, len(sections))
+	rows := make([]broadcastPickerRow, 0, len(sections))
+	for _, section := range sections {
+		if len(section.Rows) != 1 {
+			t.Fatalf("section %q has %d rows, want one target row", section.Title, len(section.Rows))
+		}
+		if section.Title == "" || seen[section.Title] {
+			t.Fatalf("target section title missing or repeated: %q", section.Title)
+		}
+		seen[section.Title] = true
+		for _, ch := range section.Title {
+			if ch > 127 {
+				t.Fatalf("target section title %q must be ASCII/emoji-free", section.Title)
+			}
+		}
+		if section.HighlightLabel != "" {
+			t.Fatalf("target section %q carries aggregate highlight %q, want none", section.Title, section.HighlightLabel)
+		}
+		row := section.Rows[0]
+		if section.Title == row.Title || (row.Description != "" && section.Title == row.Description) {
+			t.Fatalf("target section heading duplicates row identity: %q / %+v", section.Title, row)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func TestBroadcastTargetListPickerShape(t *testing.T) {
@@ -86,7 +120,7 @@ func TestBroadcastTargetListPickerShape(t *testing.T) {
 		}
 		targets = append(targets, broadcastTarget{JID: broadcastTestGroupJID(i), Subject: subject})
 	}
-	sess := broadcastSession{mode: broadcastModeChat, groups: targets}
+	sess := broadcastSession{mode: broadcastModeChat, groups: targets, selected: []int{0, 59}}
 	rows, buttons := broadcastTargetActions("!", sess)
 	if len(rows) != len(targets) {
 		t.Fatalf("rows = %d, want all %d targets in one full list", len(rows), len(targets))
@@ -96,6 +130,12 @@ func TestBroadcastTargetListPickerShape(t *testing.T) {
 	}
 	if got := len([]rune(rows[0].Title)); got != broadcastTargetRowRunes {
 		t.Fatalf("clamped title runes = %d, want %d", got, broadcastTargetRowRunes)
+	}
+	if !strings.Contains(rows[0].Description, "Terpilih") || !strings.Contains(rows[0].Description, targets[0].Subject) {
+		t.Fatalf("selected long target lost its state or full subject: %q", rows[0].Description)
+	}
+	if !strings.Contains(rows[59].Description, "Terpilih") || strings.Contains(rows[1].Description, "Terpilih") {
+		t.Fatalf("selection state leaked or missing: selected=%q other=%q", rows[59].Description, rows[1].Description)
 	}
 	ids := make(map[string]string, len(buttons))
 	for _, button := range buttons {
@@ -206,10 +246,10 @@ func TestBroadcastModePickerOffersSWGCOnlyWhenWired(t *testing.T) {
 	if len(swgcSent) != 2 {
 		t.Fatalf("SW grup wizard sent %d interactive messages, want mode + target", len(swgcSent))
 	}
-	if section := broadcastListSection(t, swgcSent[1]); len(section.Rows) != 1 {
-		t.Fatalf("SWGC target rows = %d, want 1", len(section.Rows))
+	if rows := broadcastTargetRows(t, swgcSent[1], 1); len(rows) != 1 || rows[0].ID != ".broadcast target 1" {
+		t.Fatalf("SWGC target rows = %+v, want one stable target row", rows)
 	}
-	if body := broadcastInteractiveLeaf(t, swgcSent[1]).GetBody().GetText(); !strings.Contains(body, "SW grup") {
+	if body := broadcastInteractiveLeaf(t, swgcSent[1]).GetBody().GetText(); !strings.Contains(body, "Status grup") {
 		t.Fatalf("SWGC target body lost the mode fact: %q", body)
 	}
 }
@@ -224,10 +264,10 @@ func TestBroadcastInteractiveStepsAreOneCompleteMessage(t *testing.T) {
 	})
 
 	steps := []struct{ raw, bodyWant string }{
-		{"halo", "draft-nya udah siap ya"},
-		{"mode chat", "Pilih target ya:"},
-		{"target 1", "*Target terpilih*: 1."},
-		{"target selesai", "cek broadcast"},
+		{"halo", "Draf siap. Pilih cara pengiriman."},
+		{"mode chat", "0 dari "},
+		{"target 1", "1 dari "},
+		{"target selesai", "*Isi*: halo"},
 	}
 	for i, step := range steps {
 		beforeReplies := h.msgr.replyCount()
@@ -290,15 +330,12 @@ func TestBroadcastTargetPickerListsAllGroups(t *testing.T) {
 	if err := h.runArgs("mode chat"); err != nil {
 		t.Fatalf("mode: %v", err)
 	}
-	section := broadcastListSection(t, sent[len(sent)-1])
-	if len(section.Rows) != totalGroups {
-		t.Fatalf("target picker rows = %d, want all %d groups", len(section.Rows), totalGroups)
+	rows := broadcastTargetRows(t, sent[len(sent)-1], totalGroups)
+	if len(rows) != totalGroups {
+		t.Fatalf("target picker rows = %d, want all %d groups", len(rows), totalGroups)
 	}
-	if last := section.Rows[len(section.Rows)-1].ID; last != ".broadcast target 60" {
+	if last := rows[len(rows)-1].ID; last != ".broadcast target 60" {
 		t.Fatalf("last row id = %q, want the stable 60th target", last)
-	}
-	if section.HighlightLabel != "" {
-		t.Fatalf("target list carries aggregate highlight %q, want none", section.HighlightLabel)
 	}
 	ids := broadcastQuickReplyIDs(t, sent[len(sent)-1])
 	for id := range ids {
@@ -309,8 +346,8 @@ func TestBroadcastTargetPickerListsAllGroups(t *testing.T) {
 	if ids[".broadcast target selesai"] == "" {
 		t.Fatalf("target picker lost Selesai action: %v", ids)
 	}
-	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); strings.Contains(strings.ToLower(body), "halaman") || !strings.Contains(body, "60. "+section.Rows[59].Title) {
-		t.Fatalf("target body lost full list or kept page copy: %q", body)
+	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); strings.Contains(strings.ToLower(body), "halaman") || strings.Contains(body, rows[59].Title) || !strings.Contains(body, "60 grup") {
+		t.Fatalf("target body echoed the sheet or lost total: %q", body)
 	}
 
 	// Old page tap is a harmless no-op returning the same complete list.
@@ -321,25 +358,43 @@ func TestBroadcastTargetPickerListsAllGroups(t *testing.T) {
 	if len(sent) != before+1 {
 		t.Fatalf("legacy page tap sent %d messages, want 1 full list", len(sent)-before)
 	}
-	if again := broadcastListSection(t, sent[len(sent)-1]); len(again.Rows) != totalGroups {
-		t.Fatalf("legacy page tap rows = %d, want full %d", len(again.Rows), totalGroups)
+	if again := broadcastTargetRows(t, sent[len(sent)-1], totalGroups); len(again) != totalGroups {
+		t.Fatalf("legacy page tap rows = %d, want full %d", len(again), totalGroups)
 	}
 
 	// The exact id emitted by the picker routes through ingest as command text.
+	targetID := rows[50].ID
+	if targetID != ".broadcast target 51" {
+		t.Fatalf("51st emitted row id = %q, want the stable 51st target", targetID)
+	}
 	_, tapID := ingest.ExtractText(&waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 		InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 			NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-				ParamsJSON: proto.String(`{"id":".broadcast target 51"}`),
+				ParamsJSON: proto.String(`{"id":"` + targetID + `"}`),
 			},
 		},
 	}})
-	if tapID != ".broadcast target 51" {
-		t.Fatalf("row tap id = %q", tapID)
+	if tapID != targetID {
+		t.Fatalf("row tap id = %q, want %q", tapID, targetID)
 	}
 	if err := h.runArgs(strings.TrimPrefix(strings.TrimPrefix(tapID, "."), "broadcast ")); err != nil {
 		t.Fatalf("51st target tap: %v", err)
 	}
-	if body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText(); !strings.Contains(body, "* 51. "+section.Rows[50].Title) || !strings.Contains(body, "*Target terpilih*: 1.") {
-		t.Fatalf("51st target tap did not select the stable target: %q", body)
+	selected := 0
+	var picked broadcastPickerRow
+	for _, row := range broadcastTargetRows(t, sent[len(sent)-1], totalGroups) {
+		if strings.Contains(row.Description, "Terpilih") {
+			selected++
+			if row.ID == targetID {
+				picked = row
+			}
+		}
+	}
+	if selected != 1 || picked.ID != targetID || picked.Title != rows[50].Title {
+		t.Fatalf("51st target selection = %d rows / %+v, want the stable emitted row", selected, picked)
+	}
+	body := broadcastInteractiveLeaf(t, sent[len(sent)-1]).GetBody().GetText()
+	if strings.Contains(strings.ToLower(body), "terpilih") || !strings.Contains(body, "1 dari 60 grup dipilih") {
+		t.Fatalf("selection state must live in the row description, not the body: %q", body)
 	}
 }

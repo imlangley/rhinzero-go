@@ -83,7 +83,7 @@ func TestPixivFiltering(t *testing.T) {
 	if !ok {
 		t.Fatal("sfw dropped in safe mode")
 	}
-	if !strings.Contains(res.Body, "2 pages") || !strings.Contains(res.Body, "hatsune_miku") {
+	if !strings.Contains(res.Body, "2 halaman") || !strings.Contains(res.Body, "hatsune_miku") {
 		t.Errorf("body = %q", res.Body)
 	}
 	if res.Source != "https://www.pixiv.net/artworks/200" {
@@ -396,10 +396,10 @@ func TestTraceMoeParsesEnvelopeAndPostsBody(t *testing.T) {
 		t.Fatalf("episode = %#v, want int64(1)", got[0].Episode)
 	}
 	caption := AnimeCaption(got[0])
-	if !strings.HasPrefix(caption, "*ANIME FOUND*\n- Episode: 1\n") || !strings.Contains(caption, "98.00%") || !strings.Contains(caption, "anilist.co/anime/21") {
+	if !strings.HasPrefix(caption, "*Hasil Pencarian Anime*\n- *Episode*: 1\n") || !strings.Contains(caption, "98%") || strings.Contains(caption, "http") || AnimeLink(got[0].Anilist) != "https://anilist.co/anime/21" {
 		t.Errorf("caption = %q", caption)
 	}
-	if !strings.Contains(caption, "\n- File: ep1.mkv\n") {
+	if !strings.Contains(caption, "\n- *Berkas*: ep1.mkv") {
 		t.Errorf("caption lost native fields: %q", caption)
 	}
 	if strings.Contains(caption, "╭─") || strings.Contains(caption, "│") || strings.Contains(caption, "╰─") {

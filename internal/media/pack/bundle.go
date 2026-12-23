@@ -83,6 +83,38 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 // the destination chat so the transport guard still applies, while each sticker
 // is read from the scope that actually backs it.
 func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) (*Bundle, error) {
+	return s.buildBundle(ctx, chatID, packNumber, false)
+}
+
+// Sendable checks the same immutable blobs, including legacy imports, as a
+// real send. Keep the original pack numbers when an entry is ineligible.
+func (s *Store) Sendable(ctx context.Context, chatID string) ([]PackInfo, int, error) {
+	packs, err := s.List(ctx, chatID)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := packs[:0]
+	for _, p := range packs {
+		b, err := s.buildBundle(ctx, chatID, p.Number, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if !errors.Is(err, errPackIneligible) {
+				return nil, 0, err
+			}
+			continue
+		}
+		p.Animated = b.AnimatedCount
+		p.Total = len(b.Stickers)
+		out = append(out, p)
+	}
+	return out, len(packs) - len(out), nil
+}
+
+var errPackIneligible = errors.New("pack: invalid outbound content")
+
+func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, checkOnly bool) (*Bundle, error) {
 	scope := scopeKey(chatID)
 	refs, err := s.packRefs(ctx, chatID, packNumber)
 	if err != nil {
@@ -108,19 +140,30 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 		packID = "rhinzu-" + refs[0].Hash[:8] + "-" + fmt.Sprint(packNumber)
 	}
 
-	tmp, err := os.CreateTemp(s.dir, "pack-*.zip")
-	if err != nil {
-		return nil, fmt.Errorf("pack: create bundle: %w", err)
+	var tmp *os.File
+	var tmpName string
+	if !checkOnly {
+		tmp, err = os.CreateTemp(s.dir, "pack-*.zip")
+		if err != nil {
+			return nil, fmt.Errorf("pack: create bundle: %w", err)
+		}
+		tmpName = tmp.Name()
 	}
-	tmpName := tmp.Name()
 	cleanup := func() {
+		if tmp == nil {
+			return
+		}
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
 
 	hasher := sha256.New()
-	counter := &countingWriter{w: io.MultiWriter(tmp, hasher)}
-	zw := zip.NewWriter(counter)
+	var counter *countingWriter
+	var zw *zip.Writer
+	if !checkOnly {
+		counter = &countingWriter{w: io.MultiWriter(tmp, hasher)}
+		zw = zip.NewWriter(counter)
+	}
 
 	bundle := &Bundle{
 		Scope:         scope,
@@ -156,11 +199,13 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 		animated := isAnimatedWebP(raw)
 		if err := validateOutboundSticker(raw, animated); err != nil {
 			cleanup()
-			return nil, fmt.Errorf("pack: sticker %d/%d: %w", i+1, len(bundle.Stickers), err)
+			return nil, fmt.Errorf("%w: sticker %d/%d: %w", errPackIneligible, i+1, len(bundle.Stickers), err)
 		}
-		if err := writeZipEntry(zw, ref.FileName, raw); err != nil {
-			cleanup()
-			return nil, err
+		if !checkOnly {
+			if err := writeZipEntry(zw, ref.FileName, raw); err != nil {
+				cleanup()
+				return nil, err
+			}
 		}
 		bundle.backing[ref.Hash] = refScope
 		ref.Animated = ref.Animated || animated
@@ -176,7 +221,10 @@ func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) 
 	coverImg, err := decodeCover(cover)
 	if err != nil {
 		cleanup()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errPackIneligible, err)
+	}
+	if checkOnly {
+		return bundle, nil
 	}
 	square := imaging.Fill(coverImg, CoverSide, CoverSide, imaging.Center, imaging.Lanczos)
 	if bundle.CoverThumbnail, err = encodeJPEG(square); err != nil {

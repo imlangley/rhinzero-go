@@ -16,9 +16,9 @@ func TestSetPublicNamedModes(t *testing.T) {
 	for _, tc := range []struct {
 		mode, label string
 	}{
-		{"onlypc", "Only Private Chat"},
-		{"onlygc", "Only Group"},
-		{"onlyjoingc", "Only Join Group"},
+		{"onlypc", "Hanya chat pribadi"},
+		{"onlygc", "Hanya grup"},
+		{"onlyjoingc", "Hanya grup yang diikuti"},
 	} {
 		if err := invokeUX(t, h, uxEnvelope("set", "public", tc.mode), true); err != nil {
 			t.Fatalf("set public %s: %v", tc.mode, err)

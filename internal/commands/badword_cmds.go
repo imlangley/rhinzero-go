@@ -38,13 +38,13 @@ var badwordGuardRoutes = []string{
 func RegisterModerationCommands(reg *dispatch.Registry, deps *Deps, isOwnerJID OwnerVerifier) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "blacklist", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "blacklist member (pesannya dihapus otomatis)",
+			Description: "Hapus otomatis pesan anggota tertentu",
 			Handler:     deps.blacklistCmd(isOwnerJID, false)},
 		{Name: "unblacklist", Category: "group", GroupOnly: true, AdminOnly: true, BotAdminRequired: true,
-			Description: "cabut member dari blacklist",
+			Description: "Keluarkan anggota dari daftar hitam",
 			Handler:     deps.blacklistCmd(isOwnerJID, true)},
 		{Name: "badword", Category: "owner", OwnerOnly: true,
-			Description: "kelola kata terlarang global (add/delete/list)",
+			Description: "Kelola daftar kata terlarang",
 			Handler:     deps.badwordCmd()},
 	}
 	for _, s := range specs {
@@ -131,7 +131,7 @@ func parseBadwordList(src string) []string {
 // renderBadwordList frames the list (multi-line screen style).
 func renderBadwordList(words []string) string {
 	if len(words) == 0 {
-		return uiCard("BADWORD", "(kosong)")
+		return uiCard("Filter Kata", "Belum ada kata dalam daftar.")
 	}
-	return uiCard("BADWORD", words...)
+	return uiCard("Kata yang Difilter", words...)
 }

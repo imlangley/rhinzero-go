@@ -37,7 +37,7 @@ func TestListUserModeFilters(t *testing.T) {
 	}
 
 	afkOut := h.reply(ownerEnv("listuser", "afk"))
-	if !strings.Contains(afkOut, "628111000001") || !strings.Contains(afkOut, "Lama afk") || !strings.Contains(afkOut, "tidur") {
+	if !strings.Contains(afkOut, "628111000001") || !strings.Contains(afkOut, "Lama AFK") || !strings.Contains(afkOut, "tidur") {
 		t.Fatalf("afk filter = %q", afkOut)
 	}
 	if strings.Contains(afkOut, "628111000002") || strings.Contains(afkOut, "628111000003") {
@@ -59,20 +59,19 @@ func TestListUserModeFilters(t *testing.T) {
 	if strings.Contains(premiumOut, "628111000003") {
 		t.Fatalf("a credit plan/topup was fabricated as premium: %q", premiumOut)
 	}
-	if out := h.reply(ownerEnv("listuser", "ghost")); !strings.Contains(out, "mode listuser ga dikenal") {
+	if out := h.reply(ownerEnv("listuser", "ghost")); !strings.Contains(out, "listuser afk") || strings.Contains(out, "*Paket*:") {
 		t.Fatalf("invalid mode reply = %q", out)
 	}
 
 	// Filtered output stays owner-DM private: PN rows stay bare numbers (no raw
 	// PN JID), LID rows stay labelled opaque IDs, and no balance/history leaks.
-	// Explicit page compatibility is unchanged.
 	for _, out := range []string{afkOut, banOut} {
 		if strings.Contains(out, "@s.whatsapp.net") || strings.Contains(out, "topup:") || strings.Contains(out, "plan:") {
 			t.Fatalf("filtered list leaked profile detail: %q", out)
 		}
 	}
 	defaultOut := h.reply(ownerEnv("listuser", "2"))
-	if !strings.Contains(defaultOut, "halaman 2 kosong") || strings.Contains(defaultOut, "mode listuser") {
-		t.Fatalf("default pagination changed: %q", defaultOut)
+	if defaultOut != h.reply(ownerEnv("listuser")) || strings.Contains(defaultOut, "halaman") {
+		t.Fatal("legacy invocation did not return the complete list")
 	}
 }

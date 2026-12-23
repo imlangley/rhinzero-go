@@ -131,15 +131,18 @@ func TestTextPerfRenderMenuListPreallocOutput(t *testing.T) {
 		}},
 		{Category: "custom", Commands: []dispatch.CommandInfo{{Name: "x"}}},
 	}
-	want := "*MENU*\n" +
-		"*UMUM*\n" +
+	want := "*Semua Menu*\n" +
+		"- 3 perintah · 2 kategori\n\n" +
+		"*Umum*\n" +
 		"- `!menu` · Daftar semua perintah\n" +
-		"- `!about` · Info\n" +
-		"*CUSTOM*\n" +
-		"- `!x`\n" +
-		"- ketik `!menu <kategori>` buat nyaring daftar ya."
-	if got := renderMenuList("!", "all", categories); got != want {
-		t.Fatalf("renderMenuList = %q, want %q", got, want)
+		"- `!about` · Info\n\n" +
+		"*Custom*\n" +
+		"- `!x`\n\n" +
+		"*Cara Pakai*\n" +
+		"- *Detail satu perintah*: `!menu help <perintah>`\n" +
+		"- *Satu kategori saja*: `!menu <kategori>`"
+	if got := renderFullMenu("!", true, categories); got != want {
+		t.Fatalf("renderFullMenu = %q, want %q", got, want)
 	}
 }
 

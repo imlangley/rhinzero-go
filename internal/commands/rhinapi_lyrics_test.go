@@ -77,7 +77,7 @@ func TestRhinAPILyricsManualCanonicalAndMetadata(t *testing.T) {
 		t.Fatalf("service calls = %d, want 1", calls)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	for _, want := range []string{"Lagu", "Artis", "Album X", "2020-01-02", "2:05", "https://example.invalid/song", "la la"} {
+	for _, want := range []string{"Lagu", "Artis", "Album X", "2 Januari 2020", "2:05", "la la"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("lyrics output missing %q: %q", want, out)
 		}

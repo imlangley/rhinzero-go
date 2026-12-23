@@ -75,11 +75,7 @@ func SizeHint(size uint64, limit int64) string {
 }
 
 func (e *SizeError) Hint() string {
-	qualifier := ""
-	if e.Minimum {
-		qualifier = "setidaknya "
-	}
-	return fmt.Sprintf("file kebesaran: %s%d byte (batas %s).", qualifier, e.Size, LimitLabel(e.Cap))
+	return "file ini kegedean buat gua proses. coba kompres atau kirim versi yang lebih kecil ya."
 }
 
 func LimitLabel(n int64) string {

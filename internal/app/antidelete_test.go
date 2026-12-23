@@ -152,13 +152,13 @@ func TestAntideleteCaptureGate(t *testing.T) {
 // TestAntideleteBodyAndLabel proves the v1 notice text/shape.
 func TestAntideleteBodyAndLabel(t *testing.T) {
 	body := antideleteBody("628111@s.whatsapp.net", "Budi", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}})
-	if !strings.Contains(body, "user: 628111 / Budi") || !strings.Contains(body, "tipe: gambar") {
+	if !strings.Contains(body, "*Pengirim*: 628111 · Budi") || !strings.Contains(body, "*Jenis*: gambar") {
 		t.Fatalf("body = %q", body)
 	}
-	if got := antideleteNoteText("."); !strings.Contains(got, "matiin: .off antidelete") {
+	if got := antideleteNoteText("."); !strings.Contains(got, "`.off antidelete`") {
 		t.Fatalf("note = %q", got)
 	}
-	if got := antideleteNoteText(""); !strings.Contains(got, "matiin: off antidelete") {
+	if got := antideleteNoteText(""); !strings.Contains(got, "`off antidelete`") {
 		t.Fatalf("no-prefix note = %q", got)
 	}
 	if got := antideleteTypeLabel(convLeaf("x")); got != "teks" {
@@ -173,11 +173,11 @@ func TestAntideleteBodyAndLabel(t *testing.T) {
 // while a phone sender keeps v1's bare number (no '@').
 func TestAntideleteBodyHidesLID(t *testing.T) {
 	img := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
-	if pn := antideleteBody("628111@s.whatsapp.net", "Budi", img); !strings.Contains(pn, "user: 628111 / Budi") {
+	if pn := antideleteBody("628111@s.whatsapp.net", "Budi", img); !strings.Contains(pn, "*Pengirim*: 628111 · Budi") {
 		t.Fatalf("phone body = %q", pn)
 	}
 	lid := antideleteBody("30168034869324@lid", "Budi", img)
-	if strings.Contains(lid, "30168034869324") || !strings.Contains(lid, "user: anggota / Budi") {
+	if strings.Contains(lid, "30168034869324") || !strings.Contains(lid, "*Pengirim*: anggota · Budi") {
 		t.Fatalf("lid body leaked raw id: %q", lid)
 	}
 	// A hostile push name is not echoed raw either.

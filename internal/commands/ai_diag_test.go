@@ -24,7 +24,7 @@ import (
 
 // diagCard is the one heading the owner card must carry; the guard-rejection
 // bubble must NOT carry it.
-const diagCard = "kondisi AI"
+const diagCard = "Kondisi AI"
 
 type diagHarness struct {
 	h     *extraHarness
@@ -227,12 +227,12 @@ func TestAIDiagSnapshotIsBoundedAndSanitized(t *testing.T) {
 	out := d.h.msgr.replies[0]
 
 	diagRequireAll(t, out,
-		diagCard, "v1.2.3", "abc123", "1h 30m",
-		"*Commit*: abc123", "*Uptime*: 1h 30m",
-		"*Diambil*: 2026-12-08 17:00:00 WIB",
+		diagCard, "v1.2.3", "abc123", "1 jam 30 menit",
+		"*Commit*: abc123", "*Lama aktif*: 1 jam 30 menit",
+		"*Diambil*: 8 Desember 2026 · 17.00 WIB",
 		"*Antrean*: aktif",
-		"*AI (nunggu/jalan/terlewat)*: 3/2/7", "*Pekerja/batas*: 8/16",
-		"*Status*: degraded", "*Dicek*: 2026-12-08 16:59:00 WIB",
+		"*AI (antre/aktif/terlewat)*: 3/2/7", "*Pekerja/batas*: 8/16",
+		"*Status*: Terganggu", "*Dicek*: 8 Desember 2026 · 16.59 WIB",
 		"belum kelihatan", "store",
 		"unknown", // hostile first tool name/status and first check are neutralized
 		"search_web · beres · 42ms", "web_fetch · belum berhasil · 120ms", "ringkasan dipotong", "8 dari 12",
@@ -263,8 +263,8 @@ func TestAIDiagUnobservedReadinessIsNotHealth(t *testing.T) {
 }
 
 // TestAIDiagTimestampsRenderWIB pins the owner card clock: both the "Diambil"
-// sample time and the cached "Sampel readiness" stamp render as WIB date+time
-// with seconds and an explicit label, including UTC instants that cross the
+// sample time and the cached "Dicek" stamp render as local date and minute
+// with an explicit WIB label, including UTC instants that cross the
 // date line into the next WIB day. The stored RFC3339 string is never echoed.
 func TestAIDiagTimestampsRenderWIB(t *testing.T) {
 	d := newDiagHarness(t)
@@ -285,14 +285,14 @@ func TestAIDiagTimestampsRenderWIB(t *testing.T) {
 	}
 	out := d.h.msgr.replies[0]
 	diagRequireAll(t, out,
-		"*Diambil*: 2026-12-15 03:39:29 WIB",
-		"*Dicek*: 2026-12-15 03:31:58 WIB",
+		"*Diambil*: 15 Desember 2026 · 03.39 WIB",
+		"*Dicek*: 15 Desember 2026 · 03.31 WIB",
 	)
 	diagRequireNone(t, out, "2026-12-14T", "20:39:29Z", "20:31:58Z")
 	d.snap.GeneratedAt = time.Date(2026, 12, 14, 10, 39, 29, 0, time.UTC)
 	d.snap.ReadinessAt = "2026-12-14T10:31:58Z"
 	diagRequireAll(t, renderAIDiag(d.snap, true, time.Time{}),
-		"*Diambil*: 2026-12-14 17:39:29 WIB", "*Dicek*: 2026-12-14 17:31:58 WIB")
+		"*Diambil*: 14 Desember 2026 · 17.39 WIB", "*Dicek*: 14 Desember 2026 · 17.31 WIB")
 }
 
 // TestAIDiagReadinessTimestampFallback keeps the cached stamp safe: an empty,

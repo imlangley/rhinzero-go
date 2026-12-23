@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
@@ -58,11 +59,11 @@ func RegisterAudioDataCommands(reg *dispatch.Registry, deps *Deps) error {
 func registerAudioData(reg *dispatch.Registry, a *audioDataRegistry) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "setdata", Category: "owner", OwnerOnly: true,
-			Description: "Tambah audio welcome/leave (owner)", Handler: a.setDataCmd()},
+			Description: "Simpan audio sambutan atau perpisahan", Handler: a.setDataCmd()},
 		{Name: "getdata", Category: "owner", OwnerOnly: true,
-			Description: "Lihat daftar audio welcome/leave (owner)", Handler: a.getDataCmd()},
+			Description: "Daftar audio sambutan dan perpisahan", Handler: a.getDataCmd()},
 		{Name: "deldata", Category: "owner", OwnerOnly: true,
-			Description: "Hapus audio dari daftar welcome/leave (owner)", Handler: a.delDataCmd()},
+			Description: "Hapus audio sambutan atau perpisahan", Handler: a.delDataCmd()},
 	}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
@@ -73,10 +74,11 @@ func registerAudioData(reg *dispatch.Registry, a *audioDataRegistry) error {
 }
 
 func audioDataUsage(prefix string) string {
-	return strings.TrimSpace("*set audio*\n\n" +
-		"1. reply audio + " + uiCommand(prefix+"setdata audio <welcome|leave>") + "\n" +
-		"2. " + uiCommand(prefix+"setdata audio <welcome|leave> <url>") + "\n\n" +
-		"_list-nya: welcome, leave_")
+	return uiJoin(
+		uiCard("Audio Sambutan dan Perpisahan",
+			uiFact("Dari audio", "balas audionya dengan "+uiCommand(prefix+"setdata audio welcome")),
+			uiFact("Dari tautan", uiCommand(prefix+"setdata audio welcome <tautan>"))),
+		uiNote("Pakai leave untuk audio perpisahan."))
 }
 
 func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
@@ -178,9 +180,7 @@ func (a *audioDataRegistry) setDataCmd() dispatch.HandlerFunc {
 		// The append is durable: a failed receipt below must not replay this
 		// frame into a duplicate entry.
 		cc.MarkEffect()
-		env := cc.Envelope
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-			fmt.Sprintf("udah gua simpen ke daftar *%s* ya\n\n%s", list, uiQuote(audioURL)))
+		return a.deps.resultURLs(ctx, cc, "Audio Tersimpan", "audionya udah gua simpan di daftar "+audioListLabel(list)+" ya.", "Buka Audio", audioURL)
 	}
 }
 
@@ -193,24 +193,27 @@ func audioListArgs(cc *dispatch.CommandContext, usage string) (string, error) {
 	}
 	list := strings.ToLower(args[1])
 	if !store.ValidAudioList(list) {
-		return "", &dispatch.UsageError{Message: usage + "\n\n_list-nya: welcome, leave_"}
+		return "", &dispatch.UsageError{Message: usage}
 	}
 	return list, nil
 }
 
 func audioListBullets(urls []string) string {
 	if len(urls) == 0 {
-		return uiItem("kosong nih")
+		return uiItem("Belum ada audio")
 	}
-	rows := make([]string, len(urls))
-	for i, u := range urls {
-		rows[i] = uiItem(u)
+	return uiFact("Jumlah audio", fmt.Sprint(len(urls)))
+}
+
+func audioListLabel(list string) string {
+	if list == store.WelcomeAudioList {
+		return "Sambutan"
 	}
-	return strings.Join(rows, "\n")
+	return "Perpisahan"
 }
 
 func audioListCard(list string, urls []string) string {
-	return uiCard("daftar audio "+list, audioListBullets(urls))
+	return uiCard("Daftar Audio "+audioListLabel(list), audioListBullets(urls))
 }
 
 func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
@@ -222,7 +225,7 @@ func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(prefix+"getdata audio welcome")))
+		list, err := audioListArgs(cc, commandUsage("Lihat audio sambutan atau perpisahan.", prefix+"getdata audio welcome", prefix+"getdata audio leave"))
 		if err != nil {
 			return err
 		}
@@ -230,9 +233,10 @@ func (a *audioDataRegistry) getDataCmd() dispatch.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("getdata audio: %w", err)
 		}
-		return replyText(ctx, cc, uiJoin(
-			audioListCard(list, urls),
-			uiQuote("buat hapus audio dari daftar:\n"+uiCommand(fmt.Sprintf("%sdeldata audio %s <url>", prefix, list)))))
+		if len(urls) == 0 {
+			return replyText(ctx, cc, audioListCard(list, urls))
+		}
+		return a.deps.resultURLs(ctx, cc, "Daftar Audio "+audioListLabel(list), uiFact("Hapus audio", uiCommand(prefix+"deldata audio "+list+" <nomor>")), "Buka Audio", urls...)
 	}
 }
 
@@ -245,7 +249,7 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: "tempat nyimpen audionya belum siap nih"}
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		list, err := audioListArgs(cc, "*daftar yang ada*\n\n"+uiItem("audio")+"\n\n"+uiQuote("contoh: "+uiCommand(prefix+"deldata audio welcome <url|all>")))
+		list, err := audioListArgs(cc, commandUsage("Hapus audio sambutan atau perpisahan.", prefix+"deldata audio welcome <nomor>", prefix+"deldata audio leave <nomor>"))
 		if err != nil {
 			return err
 		}
@@ -256,9 +260,10 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		args := cc.Envelope.Args
 		if len(args) < 3 {
 			return replyText(ctx, cc, uiJoin(
-				uiCard("hapus audio",
-					uiItem("satu audio: "+uiCommand(fmt.Sprintf("%sdeldata audio %s <url>", prefix, list))),
-					uiItem("semua audio di daftar "+list+": "+uiCommand(fmt.Sprintf("%sdeldata audio %s all", prefix, list)))),
+				uiCard("Hapus Audio "+audioListLabel(list),
+					uiFact("Satu audio", uiCommand(fmt.Sprintf("%sdeldata audio %s <nomor>", prefix, list))),
+					uiFact("Semua audio", uiCommand(fmt.Sprintf("%sdeldata audio %s all", prefix, list))),
+					uiFact("Lihat nomor", uiCommand(fmt.Sprintf("%sgetdata audio %s", prefix, list)))),
 				audioListCard(list, current)))
 		}
 		target := strings.TrimSpace(strings.Join(args[2:], " "))
@@ -269,8 +274,16 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		if strings.EqualFold(target, "all") {
 			removed, err = a.deps.DB.ClearAudioList(ctx, list)
 		} else {
+			// The list shows numbered buttons instead of URLs, so a number is
+			// the normal way to name one entry.
+			if n, convErr := strconv.Atoi(target); convErr == nil {
+				if n < 1 || n > len(current) {
+					return &dispatch.UsageError{Message: fmt.Sprintf("audio nomor %d ga ada nih. cek nomornya di %s ya.", n, uiCommand(prefix+"getdata audio "+list))}
+				}
+				target = current[n-1]
+			}
 			if !store.ValidAudioListURL(target) {
-				return &dispatch.UsageError{Message: "link audionya ga valid ya"}
+				return &dispatch.UsageError{Message: "audionya ga kebaca nih. pakai nomor dari " + uiCommand(prefix+"getdata audio "+list) + " ya."}
 			}
 			removed, err = a.deps.DB.DeleteAudioURLs(ctx, list, target)
 		}
@@ -279,9 +292,7 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 		}
 		if removed == 0 && !strings.EqualFold(target, "all") {
 			return replyText(ctx, cc, uiJoin(
-				uiCard("audio ga ada nih",
-					uiFact("audio", target),
-					uiFact("daftar", list)),
+				"audionya ga ada nih di daftar "+audioListLabel(list)+".",
 				audioListCard(list, current)))
 		}
 		remaining, err := a.deps.DB.ListAudioURLs(ctx, list)
@@ -289,15 +300,9 @@ func (a *audioDataRegistry) delDataCmd() dispatch.HandlerFunc {
 			return fmt.Errorf("deldata audio: %w", err)
 		}
 		if strings.EqualFold(target, "all") {
-			return replyText(ctx, cc, uiJoin(
-				uiCard("udah gua hapus semua ya", uiFact("daftar", list)),
-				uiCard("sisa daftar "+list, audioListBullets(remaining))))
+			return replyText(ctx, cc, "semua audio "+audioListLabel(list)+" udah gua hapus ya.")
 		}
-		return replyText(ctx, cc, uiJoin(
-			uiCard("udah gua hapus ya",
-				uiFact("audio", target),
-				uiFact("daftar", list)),
-			uiCard("sisa daftar "+list, audioListBullets(remaining))))
+		return replyText(ctx, cc, uiJoin("audionya udah gua hapus ya.", audioListCard(list, remaining)))
 	}
 }
 

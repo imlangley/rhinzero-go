@@ -99,7 +99,7 @@ func safebooruResultBody(rawTags string) string {
 	const maxRunes = 120
 	tags := strings.Fields(rawTags)
 	if len(tags) == 0 {
-		return "Rating: safe"
+		return captionRating("safe")
 	}
 	shown := make([]string, 0, maxTags)
 	used := 0
@@ -121,11 +121,11 @@ func safebooruResultBody(rawTags string) string {
 	if len(shown) == 0 {
 		shown = append(shown, compactText(tags[0], maxRunes))
 	}
-	line := "Tags: " + strings.Join(shown, ", ")
+	line := strings.Join(shown, ", ")
 	if len(shown) < len(tags) {
 		line += fmt.Sprintf(" (+%d lainnya)", len(tags)-len(shown))
 	}
-	return "Rating: safe\n" + line
+	return captionRating("safe") + "\n" + captionFact("Tag", line)
 }
 
 // safebooruSafeRating accepts the gateway's canonical SFW rating values:
@@ -286,11 +286,33 @@ func (c *Client) Danbooru(ctx context.Context, args Args, allowNSFW bool) ([]Res
 			URL:    imageURL,
 			Source: source,
 			Title:  title,
-			Body: fmt.Sprintf("Rating: %s\nScore: %d\nTags: %s",
-				ratingLabel(rating), rhinAPIFieldInt64(post.Fields, "score"), compactText(post.Title, 110)),
+			Body: strings.Join([]string{
+				captionRating(ratingLabel(rating)),
+				captionFact("Skor", strconv.FormatInt(rhinAPIFieldInt64(post.Fields, "score"), 10)),
+				captionFact("Tag", compactText(post.Title, 110)),
+			}, "\n"),
 		})
 	}
 	return trimResults(dedupeResults(out), args.Amount), nil
+}
+
+// captionFact writes one caption line in the shared "- *Label*: value" style.
+func captionFact(label, value string) string {
+	return "- *" + label + "*: " + value
+}
+
+// captionRating names a content rating for readers; the raw token keeps
+// driving the filters.
+func captionRating(rating string) string {
+	labels := map[string]string{
+		"safe": "Aman", "sensitive": "Sensitif", "questionable": "Cukup dewasa",
+		"explicit": "Dewasa", "nsfw": "Dewasa",
+	}
+	label, ok := labels[strings.ToLower(strings.TrimSpace(rating))]
+	if !ok {
+		label = "Tidak diketahui"
+	}
+	return captionFact("Konten", label)
 }
 
 // ratingLabel renders Danbooru's single-letter rating for readers. Modern
@@ -491,9 +513,9 @@ func (c *Client) WaifuIm(ctx context.Context, args Args, allowNSFW bool) ([]Resu
 		if source == "" {
 			source = imageURL
 		}
-		body := "Rating: " + rating
+		body := captionRating(rating)
 		if artist := compactText(rhinAPIRandomArtist(fields), 80); artist != "" {
-			body += "\nArtist: " + artist
+			body += "\n" + captionFact("Pembuat", artist)
 		}
 		out = append(out, Result{
 			URL:    imageURL,
@@ -531,9 +553,9 @@ func (c *Client) Neko(ctx context.Context, args Args) ([]Result, error) {
 		if source == "" {
 			source = imageURL
 		}
-		body := "Rating: " + rating
+		body := captionRating(rating)
 		if artist := compactText(rhinAPIRandomArtist(fields), 80); artist != "" {
-			body += "\nArtist: " + artist
+			body += "\n" + captionFact("Pembuat", artist)
 		}
 		out = append(out, Result{
 			URL:    imageURL,
@@ -637,13 +659,13 @@ func (c *Client) Openverse(ctx context.Context, args Args) ([]Result, error) {
 		}
 		body := ""
 		if license != "" {
-			body = "License: " + license
+			body = captionFact("Lisensi", license)
 		}
 		if mature, ok := rhinAPIFieldBool(fields, "mature"); ok && mature {
 			if body != "" {
 				body += "\n"
 			}
-			body += "Mature: yes"
+			body += captionFact("Konten dewasa", "Ya")
 		}
 		out = append(out, Result{
 			URL:    imageURL,

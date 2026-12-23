@@ -73,10 +73,10 @@ func RegisterVoiceCommands(reg *dispatch.Registry, deps *Deps, opts VoiceOptions
 	v := &voiceCommands{deps: deps, voices: voices}
 	specs := []dispatch.RouteSpec{
 		{Name: "voice", Aliases: append([]string{"tts", "vn"}, dynamicVoiceAliases(voices)...),
-			Category: ttsCategory, AllowReaction: true, Description: "teks jadi suara, banyak pilihan voice",
+			Category: ttsCategory, AllowReaction: true, Description: "Ubah teks jadi suara karakter",
 			Handler: v.voiceCmd()},
 		{Name: "elevenlabs",
-			Category: ttsCategory, Description: "teks jadi suara: `voice|teks`",
+			Category: ttsCategory, Description: "Ubah teks jadi suara dengan pilihan suara",
 			Handler: v.elevenLabsCmd()},
 	}
 	for _, s := range specs {
@@ -135,7 +135,7 @@ const voiceUnavailableHint = "fitur suara belum aktif nih, bilang owner ya buat 
 // (Data.voices.map(v => v.toLowerCase())). The title and count are Indonesian
 // and the example commands use the invoking prefix.
 func (v *voiceCommands) catalog(prefix string) string {
-	rows := []string{uiFact("voice", fmt.Sprintf("%d pilihan", len(v.voices)))}
+	rows := []string{uiFact("Suara", fmt.Sprintf("%d pilihan", len(v.voices)))}
 	for _, name := range v.voices {
 		rows = append(rows, uiItem(uiCommand(strings.ToLower(name))))
 	}
@@ -143,8 +143,11 @@ func (v *voiceCommands) catalog(prefix string) string {
 	if len(v.voices) > 0 {
 		example = strings.ToLower(v.voices[0])
 	}
-	hint := fmt.Sprintf("ketik %s halo, atau langsung %s halo ya", uiCommand(prefix+"voice [nama]"), uiCommand(prefix+example))
-	return uiJoin(uiCard("VOICE", rows...), uiNote(hint))
+	hint := uiFact("Contoh", uiCommand(prefix+"voice "+example+" halo"))
+	if len(v.voices) > 0 {
+		hint = uiJoin(hint, uiFact("Alternatif", uiCommand(prefix+example+" halo")))
+	}
+	return uiJoin(uiCard("Pilihan Suara", rows...), hint)
 }
 
 // synthesizeAndSend is the shared tail: clean the text, call the relay, then
@@ -231,7 +234,7 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 		switch cmd {
 		case "voice", "tts", "vn":
 			if args == "" || strings.EqualFold(args, "list") {
-				return &dispatch.UsageError{Message: v.catalog(prefix)}
+				return v.deps.exampleChoices(ctx, cc, "Pilihan Suara", "Suara", "voice", voiceLabels, v.voices, v.catalog(prefix))
 			}
 			fields := strings.Fields(args)
 			voice := tts.ResolveVoice(fields[0], v.voices)
@@ -242,7 +245,7 @@ func (v *voiceCommands) voiceCmd() dispatch.HandlerFunc {
 			if text == "" {
 				// v1 delegates `voice <name>` with no text to the elevenlabs
 				// handler, whose empty-text branch shows the catalog.
-				return &dispatch.UsageError{Message: v.catalog(prefix)}
+				return &dispatch.UsageError{Message: uiFact("Contoh", uiCommand(prefix+"voice "+fields[0]+" halo"))}
 			}
 			return v.synthesizeAndSend(ctx, cc, voice, text)
 		default:
@@ -268,7 +271,7 @@ func (v *voiceCommands) elevenLabsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		voice, text := tts.ParseVoiceText(cc.Envelope.RawArgs, v.voices)
 		if voice == "" || text == "" {
-			return &dispatch.UsageError{Message: v.catalog(menuPrefix(cc.Envelope.Prefix))}
+			return v.deps.exampleChoices(ctx, cc, "Pilihan Suara", "Suara", "voice", voiceLabels, v.voices, v.catalog(menuPrefix(cc.Envelope.Prefix)))
 		}
 		return v.synthesizeAndSend(ctx, cc, voice, text)
 	}

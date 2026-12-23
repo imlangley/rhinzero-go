@@ -30,7 +30,7 @@ func gapSettings(t *testing.T, h *giHarness) store.GroupSettings {
 func TestAntibotNoArgReportsStatusNoMutation(t *testing.T) {
 	h := newGIHarness(t)
 	before := gapSettings(t, h)
-	if out := h.reply("antibot", ""); !strings.Contains(out, "*Anti bot:* non-aktif") {
+	if out := h.reply("antibot", ""); !strings.Contains(out, "- *Status*: nonaktif") {
 		t.Fatalf("initial status = %q", out)
 	}
 	if after := gapSettings(t, h); after != before {
@@ -44,7 +44,7 @@ func TestAntibotNoArgReportsStatusNoMutation(t *testing.T) {
 	}
 	for _, args := range []string{"", "bogus"} {
 		out := h.reply("antibot", args)
-		if !strings.Contains(out, "*Anti bot:* aktif") {
+		if !strings.Contains(out, "- *Status*: aktif") {
 			t.Fatalf("status %q = %q, want aktif", args, out)
 		}
 		if after := gapSettings(t, h); after != onRow {
@@ -74,7 +74,7 @@ func TestAntibotNoArgReportsStatusNoMutation(t *testing.T) {
 func TestBanCmdListMultiAndSelfExclusion(t *testing.T) {
 	h := newGIHarness(t)
 	empty := gapSettings(t, h)
-	if out := h.reply("bancmd", "--LIST"); !strings.Contains(out, "LIST CMD DIBLOKIR") {
+	if out := h.reply("bancmd", "--LIST"); !strings.Contains(out, "Perintah yang Diblokir") {
 		t.Fatalf("--LIST reply = %q", out)
 	}
 	if after := gapSettings(t, h); after != empty {
@@ -129,7 +129,7 @@ func TestUnbanCmdReportsUnblockedAndNotFound(t *testing.T) {
 func TestUnbanCmdNoArgHint(t *testing.T) {
 	h := newGIHarness(t)
 	out := strings.TrimSpace(h.reply("unbancmd", ""))
-	if !strings.HasPrefix(out, "`.unbancmd <cmd...>`") {
+	if !strings.Contains(out, "`.unbancmd <perintah>`") || strings.Contains(out, "`.bancmd") {
 		t.Fatalf("unbancmd no-arg hint = %q", out)
 	}
 	if strings.Contains(out, "`.bancmd <cmd...>`") {
@@ -151,7 +151,7 @@ func TestSetWelcomeValidatesExactWhitelistAndKeepsTextPath(t *testing.T) {
 	for _, typ := range []string{"image", "order", "product"} {
 		args := typ + " halo"
 		out := h.reply("setwelcome", args)
-		if !strings.Contains(out, "Renderer tersedia") {
+		if !strings.Contains(out, "udah gua simpan") {
 			t.Fatalf("rich type %q reply = %q, want supported renderer notice", typ, out)
 		}
 		feats, err := h.db.GetGroupFeatures(context.Background(), groupJID)
@@ -162,11 +162,11 @@ func TestSetWelcomeValidatesExactWhitelistAndKeepsTextPath(t *testing.T) {
 			t.Fatalf("rich type %q not persisted: %+v", typ, feats)
 		}
 	}
-	if out := h.reply("setwelcome", "linkpreview halo"); !strings.Contains(out, "Renderer tersedia") {
+	if out := h.reply("setwelcome", "linkpreview halo"); !strings.Contains(out, "udah gua simpan") {
 		t.Fatalf("linkpreview reply = %q, want supported renderer notice", out)
 	}
 	// Type-only is valid in v1 (group.js:1382/1385) and must not be a usage error.
-	if out := h.reply("setwelcome", "text"); !strings.Contains(out, "- type: text") {
+	if out := h.reply("setwelcome", "text"); !strings.Contains(out, "teks biasa") {
 		t.Fatalf("type-only reply = %q", out)
 	}
 	if feats, err := h.db.GetGroupFeatures(context.Background(), groupJID); err != nil || feats.WelcomeType != "text" {

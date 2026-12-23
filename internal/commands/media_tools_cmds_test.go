@@ -574,7 +574,7 @@ func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	cc := h.cc("enhance", ingest.MediaNone, "list")
 	usage := requireUsage(t, h.m.enhanceCmd()(context.Background(), cc))
-	if !strings.Contains(usage.Message, "standar: `stdx2`, `stdx4`") || len(h.msgr.replies) != 0 {
+	if !strings.Contains(usage.Message, "*Standar*: `stdx2`, `stdx4`") || len(h.msgr.replies) != 0 {
 		t.Fatalf("enhance list usage = %q, handler replies=%v", usage.Message, h.msgr.replies)
 	}
 	if h.gets != 0 {
@@ -702,6 +702,20 @@ func TestVideoEnhanceResultFetchCap(t *testing.T) {
 	}
 }
 
+func assertMediaSizeRecovery(t *testing.T, text string, size uint64, want ...string) {
+	t.Helper()
+	for _, fragment := range want {
+		if !strings.Contains(text, fragment) {
+			t.Fatalf("recovery = %q, want %q", text, fragment)
+		}
+	}
+	for _, fragment := range []string{strconv.FormatUint(size, 10), "byte", "KiB", "MiB", " MB", " GB", "kredit"} {
+		if strings.Contains(text, fragment) {
+			t.Fatalf("recovery = %q, must not expose %q", text, fragment)
+		}
+	}
+}
+
 // TestVideoEnhanceNormalizedGroupVideo drives the real guard lane, not a
 // hand-built envelope: a group frame whose .vhd reply quotes a video (caption
 // .vhd) and the attached form. Exactly the WA inbound cap of metadata must
@@ -779,11 +793,7 @@ func TestVideoEnhanceNormalizedGroupVideo(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				h, err := run(t, normalize(t, tc.evt))
 				hint := requireUsage(t, err)
-				for _, want := range []string{"kebesaran", strconv.FormatUint(oversize, 10), "100 MB", "kompres", "potong", ".vhd"} {
-					if !strings.Contains(hint.Message, want) {
-						t.Fatalf("oversize hint = %q, want %q", hint.Message, want)
-					}
-				}
+				assertMediaSizeRecovery(t, hint.Message, oversize, "video aslinya", "kegedean", "kompres", "potong", "`.vhd`")
 				if strings.Contains(hint.Message, "reply videonya") {
 					t.Fatalf("oversize hint must not read as the no-video hint: %q", hint.Message)
 				}
@@ -801,7 +811,7 @@ func TestVideoEnhanceNormalizedGroupVideo(t *testing.T) {
 		}}})
 		h, err := run(t, env)
 		hint := requireUsage(t, err)
-		if !strings.Contains(hint.Message, "reply videonya pakai") || !strings.Contains(hint.Message, ".vhd") {
+		if !strings.Contains(hint.Message, "Lampirkan atau balas video") || !strings.Contains(hint.Message, "2. Ketik `.vhd`") {
 			t.Fatalf("no-video hint = %q", hint.Message)
 		}
 		if h.downloads != 0 || len(h.postBodies) != 0 {
@@ -878,12 +888,12 @@ func TestVideoEnhanceUsageUsesTypedAliasAndPrefix(t *testing.T) {
 	cc := h.cc("vidhd", ingest.MediaImage, "") // wrong kind for a video tool
 	cc.Envelope.Prefix = "!"
 	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
-	for _, want := range []string{"!vidhd", "reply videonya pakai", "tulis di caption"} {
+	for _, want := range []string{"`!vidhd`", "Lampirkan atau balas video", "2. Ketik"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("hint %q missing %q", hint.Message, want)
 		}
 	}
-	for _, banned := range []string{"Ultra HD", "32 MiB", "!vhd", "hasil olahan", "kebesaran", "potong dulu", "16 MiB", "100 MB"} {
+	for _, banned := range []string{"Ultra HD", "32 MiB", "!vhd", "hasil olahan", "kebesaran", "kegedean", "potong dulu", "16 MiB", "100 MB"} {
 		if strings.Contains(hint.Message, banned) {
 			t.Fatalf("hint must not promise/list %q: %q", banned, hint.Message)
 		}
@@ -897,12 +907,7 @@ func TestVideoEnhanceUsageUsesTypedAliasAndPrefix(t *testing.T) {
 	cc2.Envelope.Media.Size = uint64(MaxInboundVideoBytes + 1) // over the cap, no download
 	cc2.Envelope.Prefix = "/"
 	hint2 := requireUsage(t, h2.m.videoEnhanceCmd()(context.Background(), cc2))
-	wantSize := strconv.Itoa(MaxInboundVideoBytes + 1)
-	for _, want := range []string{"/jernihinvideo", "kebesaran", wantSize, "100 MB", "kompres", "potong dulu"} {
-		if !strings.Contains(hint2.Message, want) {
-			t.Fatalf("oversize alias hint %q missing %q", hint2.Message, want)
-		}
-	}
+	assertMediaSizeRecovery(t, hint2.Message, uint64(MaxInboundVideoBytes+1), "`/jernihinvideo`", "video aslinya", "kegedean", "kompres", "potong")
 	if strings.Contains(hint2.Message, "reply videonya") {
 		t.Fatalf("oversize hint must not read as the no-video hint: %q", hint2.Message)
 	}
@@ -913,7 +918,7 @@ func TestVideoEnhanceUsageUsesTypedAliasAndPrefix(t *testing.T) {
 
 // TestVideoEnhanceRejectsOversizeWAInputMetadata proves the pre-download
 // FileLength gate: an attached or quoted WA video over the inbound cap gets the
-// oversize hint (real byte count + the cap + trim advice), with zero download
+// input-specific oversize hint and trim advice, with zero download
 // and provider work.
 func TestVideoEnhanceRejectsOversizeWAInputMetadata(t *testing.T) {
 	oversize := uint64(MaxInboundVideoBytes + 1)
@@ -933,11 +938,7 @@ func TestVideoEnhanceRejectsOversizeWAInputMetadata(t *testing.T) {
 				cc.Envelope.Media.Size = oversize
 			}
 			hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
-			for _, want := range []string{"100 MB", "kebesaran", "vidhd", strconv.FormatUint(oversize, 10)} {
-				if !strings.Contains(hint.Message, want) {
-					t.Fatalf("metadata hint = %q, want %q", hint.Message, want)
-				}
-			}
+			assertMediaSizeRecovery(t, hint.Message, oversize, "video aslinya", "kegedean", "kompres", "potong", "`vidhd`")
 			if strings.Contains(hint.Message, "reply videonya") {
 				t.Fatalf("oversize hint must not read as the no-video hint: %q", hint.Message)
 			}
@@ -977,18 +978,13 @@ func TestVideoEnhanceChainedArtifactKeeps32MibCap(t *testing.T) {
 	if len(h.postBodies[0]) != len(actual) {
 		t.Fatalf("posted %d bytes, want the full %d-byte chained video", len(h.postBodies[0]), len(actual))
 	}
-	// One over the provider input bound: the chained hint with its real size and
-	// cap, no second POST. The single 100 MB slice is this case's real boundary
-	// fixture.
+	// One over the chained input bound: recovery and no second POST. The
+	// 100 MB slice is this case's real boundary fixture.
 	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
 		return make([]byte, MaxInboundVideoBytes+1), "video/mp4", nil
 	}
 	hint := requireUsage(t, h.m.videoEnhanceCmd()(ctx, cc))
-	for _, want := range []string{"kebesaran", strconv.Itoa(MaxInboundVideoBytes + 1), "100 MB", "100000000 byte", "video yang lebih pendek"} {
-		if !strings.Contains(hint.Message, want) {
-			t.Fatalf("oversize chained input = %q, want %q", hint.Message, want)
-		}
-	}
+	assertMediaSizeRecovery(t, hint.Message, uint64(MaxInboundVideoBytes+1), "video aslinya", "kegedean", "kompres", "potong", "`vhd`")
 	if len(h.postBodies) != 1 {
 		t.Fatalf("oversize chained input reached the provider: posts=%d", len(h.postBodies))
 	}
@@ -996,7 +992,7 @@ func TestVideoEnhanceChainedArtifactKeeps32MibCap(t *testing.T) {
 
 // TestVideoEnhanceFetchedBytesOverWACapIsUsage: WA FileLength missing or lying
 // but the seam hands back more than the inbound cap. That is bad input: the
-// oversize hint with the real fetched size, zero provider work.
+// input-specific oversize hint, zero provider work.
 func TestVideoEnhanceFetchedBytesOverWACapIsUsage(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	size := MaxInboundVideoBytes + 1 // the one real 100 MB+1 fixture; zeros fail no gate before the size check
@@ -1006,11 +1002,7 @@ func TestVideoEnhanceFetchedBytesOverWACapIsUsage(t *testing.T) {
 	}
 	cc := h.cc("vhd", ingest.MediaVideo, "") // no FileLength: only bytes can gate
 	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
-	for _, want := range []string{"kebesaran", strconv.Itoa(size), "100 MB", "kompres", "potong", "`vhd`"} {
-		if !strings.Contains(hint.Message, want) {
-			t.Fatalf("fetched-bytes hint = %q, want %q", hint.Message, want)
-		}
-	}
+	assertMediaSizeRecovery(t, hint.Message, uint64(size), "video aslinya", "kegedean", "kompres", "potong", "`vhd`")
 	if strings.Contains(hint.Message, "reply videonya") {
 		t.Fatalf("oversize hint must not read as the no-video hint: %q", hint.Message)
 	}
@@ -1037,11 +1029,7 @@ func TestVideoEnhanceAdapterOversizeNamesSizeAndKeepsFailure(t *testing.T) {
 	if !errors.As(err, &note) {
 		t.Fatalf("err = %v, want a dispatch.FailureNote", err)
 	}
-	for _, want := range []string{"kebesaran", strconv.FormatUint(size, 10), "100 MB", "kompres", "potong", "`vidhd`"} {
-		if !strings.Contains(note.Note, want) {
-			t.Fatalf("failure note = %q, want %q", note.Note, want)
-		}
-	}
+	assertMediaSizeRecovery(t, note.Note, size, "video aslinya", "kegedean", "kompres", "potong", "`vidhd`")
 	if strings.Contains(note.Note, "reply videonya") {
 		t.Fatalf("oversize note must not read as the no-video hint: %q", note.Note)
 	}
@@ -1058,20 +1046,16 @@ func TestVideoEnhanceAdapterOversizeNamesSizeAndKeepsFailure(t *testing.T) {
 	}
 }
 
-// TestVideoEnhanceAdapterOversizeMinimumKeepsFloor: a bounded read that only
-// stops at cap+1 knows a floor, not the total. The note must say "setidaknya" in
-// that case and must not pretend to know an exact size; an exact rejection keeps
-// the exact number. Both stay real failures with the same refund path.
+// TestVideoEnhanceAdapterOversizeMinimumKeepsFloor preserves exact/minimum
+// evidence internally; both notes give input recovery without exposing sizes.
 func TestVideoEnhanceAdapterOversizeMinimumKeepsFloor(t *testing.T) {
 	size := uint64(MaxInboundVideoBytes + 1)
 	for _, tc := range []struct {
 		name    string
 		minimum bool
-		want    []string
-		ban     string
 	}{
-		{"floor", true, []string{"setidaknya", strconv.FormatUint(size, 10), "100 MB"}, ""},
-		{"exact", false, []string{strconv.FormatUint(size, 10), "100 MB"}, "setidaknya"},
+		{"floor", true},
+		{"exact", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
@@ -1085,16 +1069,9 @@ func TestVideoEnhanceAdapterOversizeMinimumKeepsFloor(t *testing.T) {
 			if !errors.As(err, &note) {
 				t.Fatalf("err = %v, want a dispatch.FailureNote", err)
 			}
-			for _, want := range tc.want {
-				if !strings.Contains(note.Note, want) {
-					t.Fatalf("note = %q, want %q", note.Note, want)
-				}
-			}
-			if tc.ban != "" && strings.Contains(note.Note, tc.ban) {
-				t.Fatalf("note = %q, must not contain %q", note.Note, tc.ban)
-			}
+			assertMediaSizeRecovery(t, note.Note, size, "video aslinya", "kegedean", "kompres", "potong", "`vhd`")
 			var tooLarge *MediaTooLargeError
-			if !errors.As(err, &tooLarge) || tooLarge.Minimum != tc.minimum {
+			if !errors.As(err, &tooLarge) || tooLarge.Minimum != tc.minimum || tooLarge.Size != size || tooLarge.Cap != MaxInboundVideoBytes {
 				t.Fatalf("typed cause = %+v, want Minimum=%v preserved", tooLarge, tc.minimum)
 			}
 			if !cc.MediaFailed() {
@@ -1158,11 +1135,7 @@ func TestVideoEnhanceAdapterOversizeKeepsFailureRefund(t *testing.T) {
 		t.Fatalf("replies = %v, want one outcome message", h.msgr.replies)
 	}
 	reply := h.msgr.replies[0]
-	for _, want := range []string{strconv.FormatUint(size, 10), "100 MB", "kredit balik penuh"} {
-		if !strings.Contains(reply, want) {
-			t.Fatalf("reply = %q, want %q", reply, want)
-		}
-	}
+	assertMediaSizeRecovery(t, reply, size, "video aslinya", "kegedean", "kompres", "potong", "`.vidhd`")
 	if strings.Contains(reply, "command *vidhd* gagal diproses") {
 		t.Fatalf("reply kept the generic prefix: %q", reply)
 	}
@@ -1227,7 +1200,7 @@ func TestVideoEnhanceAliasNoWorkFullRefundThroughDispatcher(t *testing.T) {
 
 // TestVideoEnhanceRejectsTinyAndHugeInput mirrors v1's two guards, now as two
 // distinct hints: corrupt/truncated bytes say the video is unreadable, while an
-// over-cap WA video names its size and the trim action before any provider call.
+// over-cap WA video gives input recovery before any provider call.
 func TestVideoEnhanceRejectsTinyAndHugeInput(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
@@ -1240,7 +1213,7 @@ func TestVideoEnhanceRejectsTinyAndHugeInput(t *testing.T) {
 			t.Fatalf("tiny hint = %q, want %q", hint.Message, want)
 		}
 	}
-	if strings.Contains(hint.Message, "kebesaran") {
+	if strings.Contains(hint.Message, "kebesaran") || strings.Contains(hint.Message, "kegedean") {
 		t.Fatalf("unreadable bytes must not claim oversize: %q", hint.Message)
 	}
 	if h.gets != 0 || len(h.postBodies) != 0 {
@@ -1251,12 +1224,7 @@ func TestVideoEnhanceRejectsTinyAndHugeInput(t *testing.T) {
 	cc2 := h2.cc("vhd", ingest.MediaVideo, "")
 	cc2.Envelope.Media.Size = uint64(MaxInboundVideoBytes + 1) // the size guard runs pre-download
 	hint2 := requireUsage(t, h2.m.videoEnhanceCmd()(context.Background(), cc2))
-	wantSize := strconv.Itoa(MaxInboundVideoBytes + 1)
-	for _, want := range []string{"vhd", "kebesaran", wantSize, "100 MB", "potong"} {
-		if !strings.Contains(hint2.Message, want) {
-			t.Fatalf("huge hint = %q, want %q", hint2.Message, want)
-		}
-	}
+	assertMediaSizeRecovery(t, hint2.Message, uint64(MaxInboundVideoBytes+1), "`vhd`", "video aslinya", "kegedean", "kompres", "potong")
 	if strings.Contains(hint2.Message, "reply videonya") {
 		t.Fatalf("oversize hint must not read as the no-video hint: %q", hint2.Message)
 	}
@@ -1291,7 +1259,7 @@ func TestObjectDetectionCaptionMatchesV1(t *testing.T) {
 	}
 	// The caption uses the shared WhatsApp-native result card and omits the URL.
 	got := captioner.lastCaption
-	for _, want := range []string{"*hasil deteksi*", "- *Hasil*: ok", "*objek 1*", "- *Nama*: cat", "- *Cocok*: 91.00%", "- *Posisi*: x 1, y 2, lebar 3, tinggi 4"} {
+	for _, want := range []string{"*Hasil Deteksi*", "- *Jumlah objek*:", "*Objek 1*", "- *Nama*: cat", "- *Tingkat kecocokan*: 91%", "- *Posisi*: x 1, y 2, lebar 3, tinggi 4"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("caption missing %q:\n%s", want, got)
 		}
@@ -1565,8 +1533,24 @@ func TestMediaToolsCorruptInputRefusedBeforeProvider(t *testing.T) {
 	}
 }
 
-// TestMediaToolsOversizedInputRefused: an over-cap image still names its real
-// size and the shared local cap, points at no provider, and stays a usage miss.
+func TestMediaToolOversizeRecoveryNamesMedia(t *testing.T) {
+	for _, tc := range []struct {
+		kind ingest.MediaKind
+		want string
+	}{
+		{ingest.MediaImage, "gambar aslinya"},
+		{ingest.MediaAudio, "audio aslinya"},
+		{ingest.MediaVoiceNote, "audio aslinya"},
+		{ingest.MediaVideo, "video aslinya"},
+		{ingest.MediaGif, "video aslinya"},
+	} {
+		in := toolInput{maxBytes: 512, usage: mediaUsage("media", "!fitur")}
+		assertMediaSizeRecovery(t, in.oversizeMessage(tc.kind, 513), 513, tc.want, "kompres", "`!fitur`")
+	}
+}
+
+// TestMediaToolsOversizedInputRefused keeps the byte gate and gives image-input
+// recovery without provider work or changing the usage outcome.
 func TestMediaToolsOversizedInputRefused(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	size := media.MaxMediaToolBytes + 1
@@ -1576,13 +1560,9 @@ func TestMediaToolsOversizedInputRefused(t *testing.T) {
 	}
 	cc := h.cc("remini", ingest.MediaImage, "")
 	hint := requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
-	for _, want := range []string{"kebesaran", strconv.Itoa(size), "16 MiB", "`remini`"} {
-		if !strings.Contains(hint.Message, want) {
-			t.Fatalf("hint = %q, want %q", hint.Message, want)
-		}
-	}
-	if h.gets != 0 {
-		t.Fatal("oversized input must not reach the provider")
+	assertMediaSizeRecovery(t, hint.Message, uint64(size), "gambar aslinya", "kegedean", "kompres", "resolusi", "`remini`")
+	if h.gets != 0 || len(h.postBodies) != 0 || len(h.rhinRequests) != 0 || len(h.media.images) != 0 || cc.MediaFailed() {
+		t.Fatal("oversized input must remain a usage miss without provider work or send")
 	}
 }
 

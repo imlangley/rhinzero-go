@@ -1180,7 +1180,7 @@ func TestAnimeSearchNeedsMedia(t *testing.T) {
 	}
 	// No attached/quoted media → typed usage, trace.moe not called.
 	_, err := runSearch(t, reg, media, "animesearch", "")
-	wantUsage(t, media, err, "reply gambar")
+	wantUsage(t, media, err, "balas gambar")
 	if client.called("TraceMoe") {
 		t.Error("trace.moe called without media")
 	}
@@ -1275,7 +1275,7 @@ func TestCaptionOmitsSource(t *testing.T) {
 		t.Errorf("caption still carries the source: %q", got)
 	}
 	got = resultCaption("Fallback", search.Result{URL: "https://x"}, 3)
-	if !strings.Contains(got, "Fallback #3") {
+	if !strings.Contains(got, "*Gambar 3*") || strings.Contains(got, "Fallback") {
 		t.Errorf("caption = %q", got)
 	}
 }
@@ -1297,15 +1297,15 @@ func TestCaptionEmptyFallbackHasNoSyntheticHead(t *testing.T) {
 func TestBatchCaptionMergesDetailIntoFirstImage(t *testing.T) {
 	pick := search.Result{Title: "Pick"}
 	got := batchCaption("Fallback", "cats", pick, 1, 3, 3)
-	if got != "Pick\nhasil \"cats\" · gambar 1-3" {
+	if got != "*Pick*\nhasil \"cats\" · gambar 1-3" {
 		t.Errorf("caption = %q", got)
 	}
 	got = batchCaption("Fallback", "", pick, 1, 3, 3)
-	if got != "Pick\ngambar 1-3" {
+	if got != "*Pick*\ngambar 1-3" {
 		t.Errorf("caption without query = %q", got)
 	}
 	got = batchCaption("Fallback", "cats", pick, 1, 1, 1)
-	if got != "Pick" {
+	if got != "*Pick*" {
 		t.Errorf("single caption = %q, want title only", got)
 	}
 }

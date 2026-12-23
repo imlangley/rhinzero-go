@@ -377,7 +377,8 @@ func buildCapabilitiesBlock(capabilities string) string {
 		return ""
 	}
 	return `[BOT CAPABILITIES — REGISTERED FEATURES]
-Real registered features from the live router this turn; every line here exists. The offered tool list is narrower.
+Real registered features from the live router this turn; every line here exists.
+- Explain-only entries are real: teach, never run. Hide provider/tool names, IDs, raw errors.
 - How-to questions get one casual line with the registered command and trigger. "What can you do" gets a short natural overview with a few examples; never a catalog dump or command wall. Do NOT run a feature just because it was named.
 - A listed feature still exists when its input is not ready: say how to trigger it; never answer "belum ada" or "ga bisa" for a listed feature.
 - If a matching tool is offered this turn ([TOOLS YOU HAVE]/[AVAILABLE TOOL CAPABILITIES]), do or offer it directly — never tell the user to run the command by hand. If none is offered (direct path, missing media/URL/admin/consent), give the manual trigger instead; do not claim it ran.

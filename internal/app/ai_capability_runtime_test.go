@@ -103,7 +103,7 @@ func TestAIHowToQuestionAnswersFromCapabilitiesWithoutExecuting(t *testing.T) {
 		t.Fatalf("provider completions = %d, want 1", len(p.reqs))
 	}
 	sys := capabilitySystemPrompt(p.reqs[0])
-	for _, want := range []string{"[BOT CAPABILITIES", ".soundsticker", ".stikeraudio", "maks 10 detik",
+	for _, want := range []string{"[BOT CAPABILITIES", ".soundsticker", ".stikeraudio", "maksimal 10 detik",
 		"do or offer it directly", "If none is offered", "Only tools listed this turn are callable"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("provider prompt missing capability %q", want)
@@ -264,12 +264,12 @@ func TestCapabilityGuideLiveRouterTutorialsAndCoverage(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{"bikin audiosticker dari video", []string{".soundsticker", ".audiosticker", "maks 10 detik"}},
-		{"cara remind 1m minum obat", []string{".remind", "Reminder personal", ".remind 1m tes"}},
-		{"cuaca Yogyakarta", []string{".cuaca", "Prakiraan cuaca", ".cuaca <nama/lokasi>", "contoh: .cuaca Yogyakarta"}},
-		{"stalk tiktok", []string{".cektiktok", "cek profil publik TikTok", ".cektiktok <username>"}},
-		{"cekmlbb", []string{".cekmlbb", ".cekmlbb <id> <zone>"}},
-		{"help", []string{".menu", ".help", "daftar semua perintah"}},
+		{"bikin audiosticker dari video", []string{".soundsticker", ".audiosticker", "maksimal 10 detik"}},
+		{"cara remind 1m minum obat", []string{".remind", "Buat dan atur pengingat", ".remind 1m tes"}},
+		{"cuaca Yogyakarta", []string{".cuaca", "Prakiraan cuaca", ".cuaca <nama lokasi>", ".cuaca Yogyakarta"}},
+		{"stalk tiktok", []string{".cektiktok", "Cek profil publik TikTok", ".cektiktok <username>"}},
+		{"cekmlbb", []string{".cekmlbb", ".cekmlbb <id> <server>"}},
+		{"help", []string{".menu", ".help", "Buka menu utama"}},
 	}
 	for _, tc := range examples {
 		guide := buildCapabilityGuide(routes, ".", tc.query, plain)

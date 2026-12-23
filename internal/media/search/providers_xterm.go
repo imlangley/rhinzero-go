@@ -234,7 +234,6 @@ func GoogleImageResult(rawURL, query string) Result {
 	return Result{
 		URL:    rawURL,
 		Source: rawURL,
-		Title:  "Google Image Search",
-		Body:   "Query: " + compactText(query, 80),
+		Title:  compactText(query, 80),
 	}
 }

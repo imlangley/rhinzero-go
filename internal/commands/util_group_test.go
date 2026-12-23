@@ -486,7 +486,7 @@ func TestListGroupsNumbered(t *testing.T) {
 		t.Fatalf("listgc: %v", err)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(out, "1. Grup Satu") || !strings.Contains(out, "2. 1204@g.us") {
+	if !strings.Contains(out, "- Grup Satu") || !strings.Contains(out, "- Grup tanpa nama") || strings.Contains(out, "1204@g.us") {
 		t.Fatalf("listgc output = %q", out)
 	}
 }
@@ -528,7 +528,7 @@ func TestInfoGCRendersFields(t *testing.T) {
 		t.Fatalf("infogc: %v", err)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	for _, want := range []string{"*Nama*: Grup X", "*Jumlah Member*: 5", "628000", "*Bot admin*: ya"} {
+	for _, want := range []string{"*Nama*: Grup X", "*Jumlah anggota*: 5", "628000", "*Bot admin*: Ya"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("infogc missing %q:\n%s", want, out)
 		}
@@ -547,7 +547,7 @@ func TestInfoGCCreatedRendersWIB(t *testing.T) {
 		t.Fatalf("infogc: %v", err)
 	}
 	out := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(out, "2026-12-12 16:19:01 WIB") {
+	if !strings.Contains(out, "12 Desember 2026 · 16.19 WIB") {
 		t.Fatalf("created not in WIB: %q", out)
 	}
 }
@@ -559,7 +559,7 @@ func TestCloseTimeSchedulesAndConfirms(t *testing.T) {
 	if err := runHandler(t, deps, msgr, "closetime", "1s", true); err != nil {
 		t.Fatalf("closetime: %v", err)
 	}
-	if out := msgr.replies[len(msgr.replies)-1]; !strings.Contains(out, "Grup akan ditutup dalam 1s") {
+	if out := msgr.replies[len(msgr.replies)-1]; !strings.Contains(out, "ditutup dalam 1 detik") {
 		t.Fatalf("closetime confirm = %q", out)
 	}
 	// The persisted schedule is fired by the shared dispatcher, not a timer.
@@ -661,7 +661,7 @@ func gttsMP3Fixture() []byte {
 func TestSSWebRejectsMissingURL(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "ssweb"}, Reply: msgr}
-	if hint := requireUsage(t, u.ssCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
+	if hint := requireUsage(t, u.ssCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "*Cara Pakai*") || len(msgr.replies) != 0 {
 		t.Fatalf("ssweb usage missing: %v", msgr.replies)
 	}
 }
@@ -710,8 +710,12 @@ func TestUploadTmpFilesUsesRhinAPI(t *testing.T) {
 	if err := u.uploadCmd("tmpfiles")(context.Background(), cc); err != nil {
 		t.Fatalf("tmpfile: %v", err)
 	}
-	got := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(got, "https://93.184.216.34/dl/12345/x.png") || strings.Contains(strings.ToLower(got), "tmpfiles") || strings.Contains(strings.ToLower(got), "provider") {
+	if len(msgr.sent) != 1 || len(msgr.replies) != 0 {
+		t.Fatal("expected one native upload result")
+	}
+	assertResultCTA(t, msgr.sent[0], "Buka Media", "https://93.184.216.34/dl/12345/x.png")
+	got := nativeBody(t, msgr.sent[0])
+	if strings.Contains(strings.ToLower(got), "tmpfiles") || strings.Contains(strings.ToLower(got), "provider") {
 		t.Fatalf("tmpfile reply = %q, want URL without provider attribution", got)
 	}
 }
@@ -736,8 +740,12 @@ func TestUploadCatboxUsesRhinAPI(t *testing.T) {
 	if err := u.uploadCmd("catbox")(context.Background(), cc); err != nil {
 		t.Fatalf("catbox: %v", err)
 	}
-	got := msgr.replies[len(msgr.replies)-1]
-	if !strings.Contains(got, "https://93.184.216.34/abc.png") || strings.Contains(strings.ToLower(got), "catbox") || strings.Contains(strings.ToLower(got), "provider") {
+	if len(msgr.sent) != 1 || len(msgr.replies) != 0 {
+		t.Fatal("expected one native upload result")
+	}
+	assertResultCTA(t, msgr.sent[0], "Buka Media", "https://93.184.216.34/abc.png")
+	got := nativeBody(t, msgr.sent[0])
+	if strings.Contains(strings.ToLower(got), "catbox") || strings.Contains(strings.ToLower(got), "provider") {
 		t.Fatalf("catbox reply = %q, want URL without provider attribution", got)
 	}
 }
@@ -758,7 +766,7 @@ func TestUploadFailureMarksMediaFailed(t *testing.T) {
 func TestEmojiMixUsageOnBadArg(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "emojimix", RawArgs: "noplus"}, Reply: msgr}
-	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
+	if hint := requireUsage(t, u.emojiMixCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "*Cara Pakai*") || len(msgr.replies) != 0 {
 		t.Fatalf("emojimix usage missing: %v", msgr.replies)
 	}
 }
@@ -842,7 +850,7 @@ func TestGttsRejectsUnknownLanguageBeforeRequest(t *testing.T) {
 func TestTTSUsageOnMissingPipe(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "tts", RawArgs: "justtext"}, Reply: msgr}
-	if hint := requireUsage(t, u.ttsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "cara pake") || len(msgr.replies) != 0 {
+	if hint := requireUsage(t, u.ttsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "*Cara Pakai*") || len(msgr.replies) != 0 {
 		t.Fatalf("tts usage missing: %v", msgr.replies)
 	}
 }

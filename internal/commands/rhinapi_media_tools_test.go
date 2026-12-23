@@ -214,7 +214,7 @@ func TestRhinAPIMediaToolsObjectDetectionRouteAndBounds(t *testing.T) {
 		t.Fatalf("detect query = %v", q)
 	}
 	caption := captioner.lastCaption
-	for _, want := range []string{"*hasil deteksi*", "- *Hasil*: ok", "*objek 1*", "- *Nama*: cat", "- *Cocok*: 91.00%", "- *Posisi*: x 1, y 2", "*objek 2*", "- *Nama*: dog"} {
+	for _, want := range []string{"*Hasil Deteksi*", "- *Jumlah objek*:", "*Objek 1*", "- *Nama*: cat", "- *Tingkat kecocokan*: 91%", "- *Posisi*: x 1, y 2", "*Objek 2*", "- *Nama*: dog"} {
 		if !strings.Contains(caption, want) {
 			t.Fatalf("caption missing %q:\n%s", want, caption)
 		}
@@ -368,7 +368,7 @@ func TestRhinAPIMediaToolsAudioOversizeUsageBeforePost(t *testing.T) {
 			}
 			cc := h.cc(tc.cmd, ingest.MediaAudio, "")
 			hint := requireUsage(t, tc.run(h)(context.Background(), cc))
-			for _, want := range []string{"16 MiB", tc.cmd} {
+			for _, want := range []string{"kompres", tc.cmd} {
 				if !strings.Contains(hint.Message, want) {
 					t.Fatalf("hint = %q, want %q", hint.Message, want)
 				}
@@ -553,7 +553,7 @@ func TestRhinAPIMediaToolsVideoEnhanceServiceCapUsageBeforePost(t *testing.T) {
 	}
 	cc := h.cc("vhd", ingest.MediaVideo, "")
 	hint := requireUsage(t, h.m.videoEnhanceCmd()(context.Background(), cc))
-	for _, want := range []string{"64 MiB", "vhd"} {
+	for _, want := range []string{"kompres", "vhd"} {
 		if !strings.Contains(hint.Message, want) {
 			t.Fatalf("hint = %q, want %q", hint.Message, want)
 		}

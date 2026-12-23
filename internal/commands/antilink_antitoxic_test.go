@@ -98,8 +98,8 @@ func TestAntilinkManagementNoMutationSyntaxAndPersistence(t *testing.T) {
 	}
 	assertNoMutation(t, h, rawAdded, settingsAdded)
 
-	if out := h.reply("antilink", "list"); !strings.Contains(out, "t.me") || !strings.Contains(out, "https://x.com") {
-		t.Fatalf("list reply = %q", out)
+	if out := h.reply("antilink", "list"); strings.Contains(out, "https://x.com") || !strings.Contains(out, "tautan") {
+		t.Fatalf("list reply = %q, want named link summary without raw URL", out)
 	}
 	assertNoMutation(t, h, rawAdded, settingsAdded)
 

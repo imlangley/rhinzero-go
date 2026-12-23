@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -34,6 +36,7 @@ func (s *pickerTestSender) SendInteractive(ctx context.Context, chat string, msg
 
 type pickerTestMessenger struct {
 	replies []string
+	native  []*waE2E.Message
 }
 
 func (m *pickerTestMessenger) ReplyText(ctx context.Context, _, _, _, text string) error {
@@ -50,7 +53,46 @@ func (m *pickerTestMessenger) RevokeMessage(context.Context, string, string, str
 	return nil
 }
 
-func (m *pickerTestMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
+func (m *pickerTestMessenger) Send(ctx context.Context, _ string, msg *waE2E.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.native = append(m.native, msg)
+	return nil
+}
+
+// Test destinations on the actual wire separately from the visible copy.
+func (m *pickerTestMessenger) result(t *testing.T, wants []string) string {
+	t.Helper()
+	text := strings.Join(m.replies, "\n")
+	var links []string
+	for _, msg := range m.native {
+		text += nativeBody(t, msg)
+		for _, raw := range catalogCTALinks(msg) {
+			var c struct {
+				URL   string `json:"url"`
+				Label string `json:"display_text"`
+			}
+			if err := json.Unmarshal([]byte(raw), &c); err != nil || c.Label == "" || c.URL == "" {
+				t.Fatalf("invalid CTA: %s", raw)
+			}
+			links = append(links, c.URL)
+		}
+	}
+	if strings.Contains(text, "://") {
+		t.Fatalf("raw link leaked in body: %s", text)
+	}
+	for _, want := range wants {
+		if strings.HasPrefix(want, "https://") {
+			if !slices.Contains(links, want) {
+				t.Errorf("missing destination %q in %v", want, links)
+			}
+		} else if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %s", want, text)
+		}
+	}
+	return text
+}
 
 var (
 	errPickerSendDown = errors.New("picker send ambiguous")
@@ -136,23 +178,12 @@ func pickerExpireAll(p *RhinAPIPicker) {
 	}
 }
 
-func pickerTextIDs(text string) []string {
-	parts := strings.Split(text, "`")
-	var ids []string
-	for i := 1; i < len(parts); i += 2 {
-		part := strings.TrimSpace(parts[i])
-		if strings.HasPrefix(part, ".rhinapi_pick ") && len(strings.Fields(part)) == 2 {
-			ids = append(ids, part)
-		}
-	}
-	return ids
-}
-
 type pickerListRow struct {
-	SecTitle string
-	Badge    string
-	Title    string
-	ID       string
+	SecTitle    string
+	Badge       string
+	Title       string
+	Description string
+	ID          string
 }
 
 func pickerListRows(t *testing.T, msg *waE2E.Message) []pickerListRow {
@@ -167,8 +198,9 @@ func pickerListRows(t *testing.T, msg *waE2E.Message) []pickerListRow {
 				Title          string `json:"title"`
 				HighlightLabel string `json:"highlight_label"`
 				Rows           []struct {
-					Title string `json:"title"`
-					ID    string `json:"id"`
+					Title       string `json:"title"`
+					Description string `json:"description"`
+					ID          string `json:"id"`
 				} `json:"rows"`
 			} `json:"sections"`
 		}
@@ -176,9 +208,11 @@ func pickerListRows(t *testing.T, msg *waE2E.Message) []pickerListRow {
 			t.Fatalf("list params: %v", err)
 		}
 		for _, sec := range params.Sections {
-			for _, row := range sec.Rows {
-				out = append(out, pickerListRow{SecTitle: sec.Title, Badge: sec.HighlightLabel, Title: row.Title, ID: row.ID})
+			if len(sec.Rows) != 1 {
+				t.Fatalf("section %q contains %d rows; expected row-owned section", sec.Title, len(sec.Rows))
 			}
+			row := sec.Rows[0]
+			out = append(out, pickerListRow{SecTitle: sec.Title, Badge: sec.HighlightLabel, Title: row.Title, Description: row.Description, ID: row.ID})
 		}
 	}
 	return out
@@ -186,7 +220,7 @@ func pickerListRows(t *testing.T, msg *waE2E.Message) []pickerListRow {
 
 // TestRhinAPIPickerFullListNoNavigation covers the complete scrollable list:
 // >20 choices from folded pages arrive as ONE message, the complete body is
-// kept, duplicate labels are visibly disambiguated and nothing navigates.
+// kept without a repeated-choice legend; row labels stay disambiguated.
 func TestRhinAPIPickerFullListNoNavigation(t *testing.T) {
 	sender := &pickerTestSender{}
 	msgr := &pickerTestMessenger{}
@@ -221,8 +255,8 @@ func TestRhinAPIPickerFullListNoNavigation(t *testing.T) {
 		t.Fatalf("full list sends = %d, want 1", len(sender.sent))
 	}
 	msg := sender.sent[0].msg
-	if got := nativeBody(t, msg); !strings.HasPrefix(got, body1+"\n\nISI KEDUA LENGKAP") || !strings.Contains(got, "Pilihan Lengkap") {
-		t.Fatalf("body mismatch/legend missing: %q", got)
+	if got := nativeBody(t, msg); !strings.HasPrefix(got, body1+"\n\nISI KEDUA LENGKAP") || strings.Contains(got, "Pilihan Lengkap") {
+		t.Fatalf("body mismatch/duplicate legend: %q", got)
 	}
 	rows := pickerListRows(t, msg)
 	if len(rows) != 26 {
@@ -232,6 +266,9 @@ func TestRhinAPIPickerFullListNoNavigation(t *testing.T) {
 	for _, row := range rows {
 		if row.Badge != "" {
 			t.Fatalf("generic row %q carries badge %q", row.Title, row.Badge)
+		}
+		if row.SecTitle == "" || strings.Contains(row.SecTitle, row.Title) || strings.Contains(row.Description, row.SecTitle) {
+			t.Fatalf("row %q has no descriptive section title", row.Title)
 		}
 		if strings.Contains(row.Title, "Berikutnya") || strings.Contains(row.Title, "Sebelumnya") || row.Title == "Halaman" {
 			t.Fatalf("navigation row leaked: %q", row.Title)
@@ -507,23 +544,21 @@ func TestRhinAPIPickerAmbigSendNoFallbackDropsState(t *testing.T) {
 }
 
 // TestRhinAPIPickerMissingSenderFallbackComplete proves the pre-send fallback
-// carries the whole folded body and every choice in command syntax, and that
-// those ids still work (one-shot action). There is no navigation to carry.
+// carries the whole folded body and every choice. Without buttons the command
+// and link are the only way forward, so both are shown; picker tokens never are.
 func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
 	msgr := &pickerTestMessenger{}
 	p := NewRhinAPIPicker(&Deps{})
-	router := pickerRouter(t, p)
 	calls := 0
-	var gotInv dispatch.NestedInvocation
-	p.SetExecutor(func(_ context.Context, inv dispatch.NestedInvocation) error {
+	p.SetExecutor(func(context.Context, dispatch.NestedInvocation) error {
 		calls++
-		gotInv = inv
 		return nil
 	})
 	cc := pickerCC(userJID, userJID, msgr)
 	body1 := "BADAN PERTAMA LENGKAP " + strings.Repeat("z", 120)
 	pages := []RhinAPIPage{
-		{Body: body1, Choices: []RhinAPIChoice{{Title: "Aksi", Command: "testop", RawArgs: "x"}}},
+		{Body: body1, Choices: []RhinAPIChoice{{Title: "Aksi", Description: "Pilih aksi ini", Command: "testop", RawArgs: "x"}},
+			CTAs: []interactive.CTA{{Text: "Buka sumber", URL: "https://example.invalid/source"}}},
 		{Body: "BADAN KEDUA LENGKAP"},
 	}
 	if err := p.Show(context.Background(), cc, "JUDUL", pages); err != nil {
@@ -536,21 +571,16 @@ func TestRhinAPIPickerMissingSenderFallbackComplete(t *testing.T) {
 	if !strings.Contains(text, body1) || !strings.Contains(text, "BADAN KEDUA LENGKAP") {
 		t.Fatalf("fallback missing complete body: %q", text)
 	}
-	if !strings.Contains(text, "Aksi") {
-		t.Fatalf("fallback missing choice label: %q", text)
+	for _, want := range []string{"Aksi", "Pilih aksi ini", ".testop x", "Buka sumber", "https://example.invalid/source"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("fallback missing %q: %q", want, text)
+		}
 	}
-	ids := pickerTextIDs(text)
-	if len(ids) != 1 {
-		t.Fatalf("fallback ids = %v, want only the choice", ids)
+	if strings.Contains(text, ".rhinapi_pick") {
+		t.Fatalf("fallback exposed raw token: %q", text)
 	}
-	if _, err := pickerTap(t, router, msgr, pickerEnvelope(userJID, userJID), ids[0]); err != nil {
-		t.Fatalf("tap fallback action: %v", err)
-	}
-	if calls != 1 || gotInv.Command != "testop" || gotInv.RawArgs != "x" {
-		t.Fatalf("fallback action calls=%d inv=%+v, want 1 testop/x", calls, gotInv)
-	}
-	if len(msgr.replies) != 1 {
-		t.Fatalf("fallback action added replies: %v", msgr.replies)
+	if calls != 0 {
+		t.Fatalf("text fallback executed %d actions", calls)
 	}
 }
 

@@ -21,7 +21,7 @@ func TestFullScrollableListPreservesEveryRowAndBadge(t *testing.T) {
 			}},
 		}
 	}
-	msg, err := BuildListMessage("Menu", "*Menu*\nPilih kategori.", "Menu", "", sections, "Semua kategori")
+	msg, err := BuildListMessage("Menu", "*Info Bot*\nPilih kategori.", "Menu", "", sections, "Semua kategori")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestFullScrollableListPreservesEveryRowAndBadge(t *testing.T) {
 			t.Errorf("section %d = %#v, want %#v", i, got, want)
 		}
 	}
-	if im.GetBody().GetText() != "*Menu*\nPilih kategori." {
+	if im.GetBody().GetText() != "*Info Bot*\nPilih kategori." {
 		t.Fatalf("native WhatsApp formatting changed: %q", im.GetBody().GetText())
 	}
 }

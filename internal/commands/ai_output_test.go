@@ -135,12 +135,16 @@ func TestAIOutputListFullSetNoPagination(t *testing.T) {
 		t.Fatalf("full list sends = %d, want 1", len(*sent))
 	}
 	payload := decodeList(t, (*sent)[0])
-	if len(payload.Sections) != 1 || len(payload.Sections[0].Rows) != len(rows) {
-		t.Fatalf("sections/rows = %d/%d, want 1/%d", len(payload.Sections), len(payload.Sections[0].Rows), len(rows))
+	if len(payload.Sections) != len(rows) {
+		t.Fatalf("sections = %d, want one section per row (%d)", len(payload.Sections), len(rows))
 	}
 	titles := map[string]bool{}
 	var ids []string
-	for _, row := range payload.Sections[0].Rows {
+	for _, section := range payload.Sections {
+		if len(section.Rows) != 1 || section.Title == "" || section.Title == section.Rows[0].Title {
+			t.Fatalf("section must have a descriptive heading and one row: %+v", section)
+		}
+		row := section.Rows[0]
 		if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") || strings.EqualFold(row.Title, "Halaman") {
 			t.Fatalf("navigation row leaked: %q", row.Title)
 		}
@@ -174,8 +178,9 @@ func TestAIOutputDownloadPlatformListFullSet(t *testing.T) {
 			Title          string `json:"title"`
 			HighlightLabel string `json:"highlight_label"`
 			Rows           []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}
@@ -187,6 +192,9 @@ func TestAIOutputDownloadPlatformListFullSet(t *testing.T) {
 	for _, sec := range raw.Sections {
 		if sec.HighlightLabel != "" {
 			t.Fatalf("generic section %q carries a section-total badge %q", sec.Title, sec.HighlightLabel)
+		}
+		if len(sec.Rows) != 1 || sec.Title == "" {
+			t.Fatalf("platform section should describe one row: %+v", sec)
 		}
 		for _, row := range sec.Rows {
 			if strings.HasPrefix(row.Title, "Berikutnya") || strings.HasPrefix(row.Title, "Sebelumnya") {

@@ -49,7 +49,7 @@ func TestRhinAPITraceMoeMappingOrderAndMetadata(t *testing.T) {
 	if ep, ok := got[1].Episode.(int64); !ok || ep != 12 {
 		t.Fatalf("numeric episode = %#v, want int64(12)", got[1].Episode)
 	}
-	if caption := AnimeCaption(got[0]); !strings.Contains(caption, "Episode: OVA") || !strings.Contains(caption, "50.00%") {
+	if caption := AnimeCaption(got[0]); !strings.Contains(caption, "*Episode*: OVA") || !strings.Contains(caption, "50%") || strings.Contains(caption, "http") {
 		t.Fatalf("caption = %q", caption)
 	}
 }

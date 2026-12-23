@@ -140,8 +140,8 @@ func TestGroupStatusVideoGuardBoundary(t *testing.T) {
 		t.Fatal("90.5 s video accepted")
 	}
 	msg := statusUsageMessage(t, err)
-	if !strings.Contains(msg, "91 detik") || !strings.Contains(msg, "90 detik") {
-		t.Fatalf("hint = %q, want the actual (rounded up) length and the limit", msg)
+	if !strings.Contains(msg, "video aslinya terlalu panjang") || !strings.Contains(msg, "91 detik") || !strings.Contains(msg, "potong jadi maksimal 90 detik") {
+		t.Fatalf("hint = %q, want actionable video-duration recovery", msg)
 	}
 }
 
@@ -175,8 +175,8 @@ func TestGroupStatusVideoGuardRejectsUnprovableDuration(t *testing.T) {
 		t.Fatalf("declared 90 s rejected: %v", err)
 	}
 	msg = statusUsageMessage(t, groupStatusVideoGuard(unknown, 91))
-	if !strings.Contains(msg, "91") || !strings.Contains(msg, "90") {
-		t.Fatalf("declared 91 s hint = %q, want actual + limit", msg)
+	if !strings.Contains(msg, "potong jadi maksimal 90 detik") {
+		t.Fatalf("declared 91 s hint = %q, want trim recovery", msg)
 	}
 }
 
@@ -191,7 +191,7 @@ func TestGroupStatusMediaGuardStickerCaps(t *testing.T) {
 	if err == nil {
 		t.Fatal("static sticker over 100 KiB accepted")
 	}
-	statusUsageMessage(t, err)
+	assertMediaSizeRecovery(t, statusUsageMessage(t, err), uint64(sticker.MaxStaticBytes+1), "stiker aslinya", "kompres", "stiker lain")
 
 	animated := statusTestAnimatedWebP(t, 5000)
 	if len(animated) > sticker.MaxAnimatedBytes {
@@ -213,19 +213,17 @@ func TestGroupStatusStickerGuardLimits(t *testing.T) {
 		t.Fatalf("10 s animation refused (the bound is inclusive): %v", err)
 	}
 	msg := statusUsageMessage(t, GroupStatusStickerGuard(statusTestAnimatedWebP(t, 10001)))
-	if !strings.Contains(msg, "10001") || !strings.Contains(msg, "10000") {
-		t.Fatalf("duration hint = %q, want the actual length and the limit", msg)
+	if !strings.Contains(msg, "stiker animasinya terlalu panjang") || !strings.Contains(msg, "potong jadi maksimal 10 detik") {
+		t.Fatalf("duration hint = %q, want actionable sticker-duration recovery", msg)
 	}
 	msg = statusUsageMessage(t, GroupStatusStickerGuard(statusTestAnimatedWebP(t, 0)))
-	if !strings.Contains(msg, "10000") {
-		t.Fatalf("zero-duration hint = %q, want the limit", msg)
+	if !strings.Contains(msg, "ga kebaca") || !strings.Contains(msg, "maksimal 10 detik") {
+		t.Fatalf("zero-duration hint = %q, want a readable-duration request", msg)
 	}
 	// A padded but still structurally valid animation keeps the animated ceiling.
 	padded := webpTestAppendChunk(statusTestAnimatedWebP(t, 100), "XTRA", make([]byte, sticker.MaxAnimatedBytes))
 	msg = statusUsageMessage(t, GroupStatusStickerGuard(padded))
-	if !strings.Contains(msg, "512000") {
-		t.Fatalf("animated-over-cap hint = %q, want the real size and cap", msg)
-	}
+	assertMediaSizeRecovery(t, msg, uint64(len(padded)), "stiker aslinya", "kegedean", "kompres", "stiker lain")
 }
 
 // TestGroupStatusInlineLimits pins the per-kind ceiling mapping without

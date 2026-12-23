@@ -51,11 +51,11 @@ func RegisterDocumentCommands(reg *dispatch.Registry, deps *Deps) error {
 	d := &documentCommands{deps: deps}
 	specs := []dispatch.RouteSpec{
 		{Name: "docinfo", Aliases: []string{"fileinfo"}, Category: docCategory,
-			Description: "Metadata dokumen (reply dokumen)", Handler: d.docInfo()},
+			Description: "Lihat info dokumen", Handler: d.docInfo()},
 		{Name: "pdftext", Aliases: []string{"readpdf"}, Category: docCategory,
-			Description: "Ekstrak teks dari PDF (reply PDF)", Handler: d.pdfText()},
+			Description: "Ambil teks dari PDF", Handler: d.pdfText()},
 		{Name: "docask", Aliases: []string{"askpdf"}, Category: docCategory,
-			Description: "Tanya isi dokumen PDF (AI)", Handler: d.docAsk()},
+			Description: "Tanya isi PDF ke AI", Handler: d.docAsk()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -197,7 +197,7 @@ func (d *documentCommands) docInfo() dispatch.HandlerFunc {
 		env := cc.Envelope
 		if !documentPresent(env) {
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "gua bakal cek info dokumen dari reply lu ya\n\ncara pake:\n" + uiItem(uiCommand(prefix+"docinfo")+" (reply dokumen)") + "\n" + uiItem(uiCommand(prefix+"fileinfo")+" (reply dokumen)")}
+			return &dispatch.UsageError{Message: usageText("Balas dokumen untuk melihat informasinya.", []string{prefix + "docinfo"}, []string{prefix + "fileinfo"})}
 		}
 		name, mime, size := documentMeta(env)
 		// isPdf prefers the real bytes; when the download is unavailable the
@@ -226,7 +226,7 @@ func (d *documentCommands) pdfText() dispatch.HandlerFunc {
 		}
 		if !documentPresent(env) {
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "gua bakal ambil teks dari pdf reply lu ya\n\ncara pake:\n" + uiItem(uiCommand(prefix+"pdftext 23-30")+" (reply pdf)") + "\n" + uiItem(uiCommand(prefix+"readpdf hal 23-30")+" (reply pdf)")}
+			return &dispatch.UsageError{Message: usageText("Balas PDF dan pilih rentang halaman.", []string{prefix + "pdftext 23-30"}, []string{prefix + "readpdf hal 23-30"})}
 		}
 		data, derr := d.resolveDocBytes(ctx, env)
 		if derr != nil {
@@ -266,7 +266,7 @@ func (d *documentCommands) docAsk() dispatch.HandlerFunc {
 		}
 		if !documentPresent(env) {
 			prefix := menuPrefix(env.Prefix)
-			return &dispatch.UsageError{Message: "reply pdf-nya dulu terus tanya isinya ya\n\ncara pake:\n" + uiItem(uiCommand(prefix+"docask 23-30|ringkas isi dokumen ini")+" (reply pdf)") + "\n" + uiItem(uiCommand(prefix+"askpdf hal 23-30 apa poin pentingnya?")+" (reply pdf)")}
+			return &dispatch.UsageError{Message: usageText("Balas PDF dengan pertanyaan tentang isinya.", []string{prefix + "docask 23-30|ringkas isi dokumen ini"}, []string{prefix + "askpdf hal 23-30 apa poin pentingnya?"})}
 		}
 		if d.deps == nil || d.deps.AI == nil || d.deps.AI.Provider == nil || d.deps.AI.DB == nil || d.deps.AI.Tools == nil {
 			return &dispatch.UsageError{Message: "AI-nya lagi ga bisa dipakai nih, bentar ya"}

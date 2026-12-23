@@ -212,8 +212,12 @@ func TestDelOwnerRefusesEnvOwner(t *testing.T) {
 		ChatJID: "c", Command: "delowner", SenderJID: "628111111111@s.whatsapp.net",
 		MentionedJIDs: []string{"628222222222@s.whatsapp.net"},
 	})
-	if hint := requireUsage(t, err); !strings.Contains(hint.Message, "BOT_OWNER_NUMBERS") {
+	hint := requireUsage(t, err)
+	if !strings.Contains(hint.Message, "diatur di server") || !strings.Contains(hint.Message, "tidak bisa dihapus lewat chat") || strings.Contains(hint.Message, "BOT_OWNER_NUMBERS") {
 		t.Fatalf("env-owner hint = %q", hint.Message)
+	}
+	if owners := h.deps.Config.Snapshot().Owner; len(owners) != 1 || owners[0] != "628111111111@s.whatsapp.net" {
+		t.Fatalf("env-owner refusal changed owners: %v", owners)
 	}
 }
 
@@ -272,8 +276,14 @@ func TestAddOwnerMissingTargetUsage(t *testing.T) {
 	h := newExtraHarness(t)
 	h.seedOwnerConfig([]string{"628111111111@s.whatsapp.net"}, nil)
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "addowner", SenderJID: "628111111111@s.whatsapp.net"})
-	if hint := requireUsage(t, err); !strings.Contains(hint.Message, "cara pake") {
-		t.Fatalf("addowner usage = %q", hint.Message)
+	hint := requireUsage(t, err)
+	for _, want := range []string{"*Cara Pakai*", "`.addowner @pengguna`", "`.addowner 628xxxxxxxxxx`"} {
+		if !strings.Contains(hint.Message, want) {
+			t.Fatalf("addowner usage missing %q: %q", want, hint.Message)
+		}
+	}
+	if strings.Contains(hint.Message, "config.json") {
+		t.Fatalf("addowner usage leaked configuration path: %q", hint.Message)
 	}
 }
 
@@ -467,12 +477,17 @@ func TestApiKeyRedactedUsageReport(t *testing.T) {
 	if seenPath != "/v1/auth/key-status" || seenAuth != "Bearer typed-key" {
 		t.Fatalf("key-status request path=%q auth=%q", seenPath, seenAuth)
 	}
-	for _, want := range []string{"*Status key*: nyala", "*Total panggilan*: 12", "*Berhasil*: 11", "*Belum berhasil*: 1", "*Tingkat berhasil*: 91.7%", "*Per menit*: 120 panggilan", "*Profil per menit*: 10 panggilan", "*Barengan*: 64 panggilan", "*Auth key status*: 7 panggilan, 0 gagal", "*Search web*: 5 panggilan, 1 gagal"} {
+	for _, want := range []string{
+		"*Status*: Aktif", "*Mulai dicatat*: 18 Desember 2026 · 23.46 WIB", "*Terakhir dipakai*: 19 Desember 2026 · 08.00 WIB",
+		"*Total panggilan*: 12", "*Berhasil*: 11", "*Belum berhasil*: 1", "*Tingkat keberhasilan*: 91,7%",
+		"*Per menit*: 120 panggilan", "*Profil per menit*: 10 panggilan", "*Bersamaan*: 64 panggilan",
+		"*Auth key status*: 7 panggilan, 0 gagal", "*Search web*: 5 panggilan, 1 gagal",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report missing %q: %q", want, out)
 		}
 	}
-	for _, leak := range []string{"synthetic-rhinapi-key", "typed-key", "jere", "req-leak", "provider"} {
+	for _, leak := range []string{"synthetic-rhinapi-key", "typed-key", "primary", "jere", "req-leak", "provider"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("report leaked %q: %q", leak, out)
 		}
@@ -541,7 +556,7 @@ func ownerCC(h *extraHarness, command string) *dispatch.CommandContext {
 func TestGetCmdReturnsRegistryMetadata(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "getevents", RawArgs: "statistic"})
-	if !strings.Contains(out, "Command: statistic") || !strings.Contains(out, "metadata registry Go") {
+	if !strings.Contains(out, "*Perintah*: `.statistic`") || !strings.Contains(out, "*Pengguna*: Semua orang") || strings.Contains(out, "registry") {
 		t.Fatalf("getcmd output = %q", out)
 	}
 	if strings.Contains(out, "ev.on(") {
@@ -550,7 +565,7 @@ func TestGetCmdReturnsRegistryMetadata(t *testing.T) {
 	// A miss is a usage outcome, never a fake success.
 	h.msgr.replies = nil
 	_, err := h.call(ingest.Envelope{ChatJID: "c", Command: "getcmd", RawArgs: "nope-not-real"})
-	if hint := requireUsage(t, err); !strings.Contains(hint.Message, "ga ada di registry") {
+	if hint := requireUsage(t, err); !strings.Contains(hint.Message, "ga ada nih. cek daftarnya lewat menu") {
 		t.Fatalf("unknown getcmd hint = %q", hint.Message)
 	}
 	if len(h.msgr.replies) != 0 {
@@ -564,7 +579,7 @@ func TestStatsDeterministicMemoryNonEmpty(t *testing.T) {
 	h := newExtraHarness(t)
 	h.deps.StartedAt = time.Now().Add(-90 * time.Minute)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "stats"})
-	for _, want := range []string{"*STATISTIK BOT*", "*Go*:", "*Goroutine*:", "*Uptime*:", "*MEMORI PROSES*", "*Heap Alloc*:", "*Heap Sys*:", "*Stack Inuse*:", "*Sys*:", "*GC*:", "1h"} {
+	for _, want := range []string{"*Statistik Bot*", "*Prosesor*:", "*Tugas aktif*:", "*Lama aktif*:", "*Memori Proses*", "*Alokasi aktif*:", "*Ruang alokasi*:", "*Memori tumpukan*:", "*Total dari sistem*:", "*Pembersihan memori*:", "1 jam"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stats missing %q: %q", want, out)
 		}
@@ -582,10 +597,10 @@ func TestStatsDeterministicMemoryNonEmpty(t *testing.T) {
 
 func TestFormatStatBytes(t *testing.T) {
 	cases := map[uint64]string{
-		512:             "512 B",
-		2048:            "2.00 KB",
-		5 * 1024 * 1024: "5.00 MB",
-		3 << 30:         "3.00 GB",
+		512:             "< 0,01 MB",
+		2048:            "< 0,01 MB",
+		5 * 1024 * 1024: "5,24 MB",
+		3 << 30:         "3.221,23 MB",
 	}
 	for in, want := range cases {
 		if got := formatStatBytes(in); got != want {
@@ -921,7 +936,7 @@ func TestDelOwnerCountsEffectiveOwners(t *testing.T) {
 func TestOfflineOnlineSetsAndClearsConfig(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "offline", RawArgs: "istirahat sebentar"})
-	if !strings.Contains(out, "offline") || !strings.Contains(out, "istirahat sebentar") {
+	if !strings.Contains(out, "*Offline*") || !strings.Contains(out, "istirahat sebentar") {
 		t.Fatalf("offline reply = %q", out)
 	}
 	off := h.deps.Config.Snapshot().Cfg.Offline
@@ -954,7 +969,7 @@ func TestLinkGCAddDeleteList(t *testing.T) {
 	h := newExtraHarness(t)
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "addlinkgc",
 		URLs: []string{"https://chat.whatsapp.com/AAA111", "https://chat.whatsapp.com/AAA111"}})
-	if !strings.Contains(out, "AAA111") {
+	if !strings.Contains(out, "1 tautan grup") || strings.Contains(out, "AAA111") {
 		t.Fatalf("addlinkgc reply = %q", out)
 	}
 	got := h.deps.Config.Snapshot().Cfg.GCURLs
@@ -962,10 +977,10 @@ func TestLinkGCAddDeleteList(t *testing.T) {
 		t.Fatalf("gcurl = %v", got)
 	}
 	// list shows the link
-	lst := h.reply(ingest.Envelope{ChatJID: "c", Command: "listlinkgc"})
-	if !strings.Contains(lst, "AAA111") || !strings.Contains(lst, "LIST LINK GROUP") {
-		t.Fatalf("listlinkgc = %q", lst)
+	if _, err := h.call(ingest.Envelope{ChatJID: "c", Command: "listlinkgc"}); err != nil || len(h.msgr.sent) != 1 {
+		t.Fatalf("listlinkgc: %v", err)
 	}
+	assertResultCTA(t, h.msgr.sent[0], "Buka Undangan", got[0])
 	// delete removes it
 	del := h.reply(ingest.Envelope{ChatJID: "c", Command: "dellinkgc",
 		URLs: []string{"https://chat.whatsapp.com/AAA111"}})
@@ -1140,7 +1155,10 @@ func TestApiKeyShowsDisabledStatus(t *testing.T) {
 		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"id":"primary","valid":true,"enabled":false,"requests":{"total":0,"success":0,"failed":0},"rate_limit":{"client_per_minute":120,"profile_per_minute":10,"max_concurrent":64}}}`), nil
 	}))
 	out := h.reply(ingest.Envelope{ChatJID: "c", Command: "cekapikey"})
-	for _, want := range []string{"dimatiin", "primary", "120"} {
+	if strings.Contains(out, "primary") {
+		t.Fatalf("disabled report leaked key ID: %q", out)
+	}
+	for _, want := range []string{"*Status*: Nonaktif", "*Total panggilan*: 0", "*Per menit*: 120 panggilan"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %q", want, out)
 		}

@@ -139,17 +139,16 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 		{Category: "group", Commands: []dispatch.CommandInfo{{Name: "kick"}}},
 	}
 	summary := renderMenuSummary("TestBot", "Teman", "Pengguna", "!", categories)
-	if !strings.HasPrefix(summary, "*MENU*\n") {
+	if !strings.HasPrefix(summary, "*Menu*\n") {
 		t.Fatalf("summary lacks the framed header:\n%s", summary)
 	}
 	for _, want := range []string{
-		"*MENU*",
+		"*Menu*\n",
 		"TestBot · Pengguna",
-		"*KATEGORI*",
+		menuCategoryHeading,
 		"- Umum · 1 perintah",
 		"- Grup · 1 perintah",
-		"Pilih kategori di bawah.",
-		"*Semua perintah*: `!menu all`",
+		"Pilih kategori untuk melihat perintah yang tersedia.",
 		"daftar atau tombol ga muncul? ketik `!allmenu`",
 	} {
 		if !strings.Contains(summary, want) {
@@ -161,11 +160,11 @@ func TestMenuCardsShareTheTheme(t *testing.T) {
 	}
 	assertThemeCodepoints(t, "summary", summary)
 
-	list := renderMenuList("!", "all", categories)
-	if !strings.HasPrefix(list, "*MENU*\n*UMUM*\n- `!menu` · Daftar semua perintah\n*GRUP*\n") {
+	list := renderFullMenu("!", true, categories)
+	if !strings.HasPrefix(list, "*Semua Menu*\n- 2 perintah · 2 kategori\n\n*Umum*\n- `!menu` · Daftar semua perintah\n\n*Grup*\n") {
 		t.Fatalf("list card shape changed:\n%s", list)
 	}
-	if !strings.Contains(list, "ketik `!menu <kategori>` buat nyaring daftar ya.") {
+	if !strings.Contains(list, "`!menu <kategori>`") {
 		t.Fatalf("all-menu hint missing:\n%s", list)
 	}
 	assertFramedCard(t, "list", list)

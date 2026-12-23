@@ -4,6 +4,7 @@ package commands
 
 import (
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +71,10 @@ func infoFieldLine(label, value string) string {
 	value = infoClean(value)
 	if value == "" {
 		return ""
+	}
+	switch strings.ToLower(label) {
+	case "tanggal", "dibuat", "diterbitkan", "diperbarui", "berakhir", "kedaluwarsa", "terdaftar":
+		value = uiDate(value)
 	}
 	return uiFact(label, value)
 }
@@ -185,7 +190,7 @@ func infoFormatNumber(raw string, decimals int) string {
 	if err != nil || f != f {
 		return raw
 	}
-	return strconv.FormatFloat(f, 'f', decimals, 64)
+	return uiMetric(strconv.FormatFloat(f, 'f', decimals, 64))
 }
 
 func infoTitleCase(value string) string {
@@ -224,9 +229,6 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 	case "tv":
 		title = "Jadwal TV"
 		sections = infoTVSections(data)
-	case "berita":
-		title = "Berita"
-		sections = infoNewsSections(data)
 	case "shalat":
 		title = "Jadwal Shalat"
 		sections = infoPrayerSections(data)
@@ -255,9 +257,6 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 	case "primbon":
 		title = "Primbon"
 		sections = infoPrimbonSections(data)
-	case "radio":
-		title = "Radio"
-		sections = infoRadioSections(data)
 	case "whois":
 		title = "WHOIS"
 		sections = infoWhoisSections(data)
@@ -274,6 +273,9 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 func rhinapiInfoCommandPages(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []RhinAPIPage) {
 	if spec.name == "berita" {
 		return "Berita", infoNewsArticlePages(data)
+	}
+	if spec.name == "radio" {
+		return "Radio", resultPages("Radio", infoRadioChoices(data))
 	}
 	title, sections := rhinapiInfoSections(spec, data, flags)
 	if len(sections) == 0 {
@@ -296,10 +298,10 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 	}
 	first := data.Items[0]
 	loc := []string{}
-	desa := infoItemField(first, "desa")
-	kecamatan := infoItemField(first, "kecamatan")
-	kotkab := infoItemField(first, "kotkab", "kota", "kabupaten")
-	provinsi := infoItemField(first, "provinsi")
+	desa := fallback(infoItemField(first, "desa"), infoField(data.Fields, "desa"))
+	kecamatan := fallback(infoItemField(first, "kecamatan"), infoField(data.Fields, "kecamatan"))
+	kotkab := fallback(infoItemField(first, "kotkab", "kota", "kabupaten"), fallback(infoField(data.Fields, "kotkab", "kota", "kabupaten"), fallback(first.City, data.City)))
+	provinsi := fallback(infoItemField(first, "provinsi"), infoField(data.Fields, "provinsi"))
 	title := infoClean(first.Title)
 	if title == "" {
 		title = infoClean(first.Location)
@@ -321,16 +323,6 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 	}
 	if provinsi != "" {
 		loc = append(loc, uiFact("Provinsi", provinsi))
-	}
-	if v := infoItemField(first, "adm4"); v != "" {
-		loc = append(loc, uiFact("Kode wilayah", v))
-	}
-	lat, lon := infoItemField(first, "lat"), infoItemField(first, "lon")
-	if lat != "" && lon != "" {
-		loc = append(loc, uiFact("Koordinat", lat+", "+lon))
-	}
-	if v := infoItemField(first, "timezone"); v != "" {
-		loc = append(loc, uiFact("Zona waktu", v))
 	}
 	out := []string{}
 	if len(loc) > 0 {
@@ -361,18 +353,13 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 		if wind == "" {
 			wind = infoClean(string(it.Wind))
 		}
-		if dir := infoItemField(it, "wd", "wind_direction"); wind != "" && dir != "" {
-			wind += " " + dir
-		}
+		wind = infoWindText(wind, infoItemField(it, "wd", "wind_direction"))
 		when := infoItemField(it, "local_datetime", "time", "datetime", "waktu")
 		if when == "" {
 			when = infoClean(it.Time)
 		}
 		when = infoWeatherClock(when)
 		parts := []string{}
-		if when != "" {
-			parts = append(parts, when)
-		}
 		if condition != "" {
 			parts = append(parts, condition)
 		}
@@ -388,7 +375,7 @@ func infoWeatherSections(data rhinapiInfoData) []string {
 		if len(parts) == 0 {
 			continue
 		}
-		forecast = append(forecast, "- "+strings.Join(parts, " · "))
+		forecast = append(forecast, uiFact(fallback(when, "Sekarang"), strings.Join(parts, ", ")))
 	}
 	if len(forecast) > 0 {
 		out = append(out, strings.Join(forecast, "\n"))
@@ -406,12 +393,39 @@ func infoIsNumeric(raw string) bool {
 	return err == nil
 }
 
+var infoWindDirections = map[string]string{
+	"N": "utara", "NE": "timur laut", "E": "timur", "SE": "tenggara",
+	"S": "selatan", "SW": "barat daya", "W": "barat", "NW": "barat laut", "VARIABLE": "berubah-ubah",
+}
+
+// infoWindText reads "4.6", "4.6 N" or a ready text. Compass codes become
+// Indonesian and a bare number gets the unit the weather source uses.
+func infoWindText(raw, direction string) string {
+	speed, inline, _ := strings.Cut(strings.TrimSpace(raw), " ")
+	if !infoIsNumeric(speed) {
+		return strings.TrimSpace(raw)
+	}
+	if direction == "" {
+		direction = inline
+	}
+	text := uiMetric(speed) + " km/jam"
+	if name, ok := infoWindDirections[strings.ToUpper(strings.TrimSpace(direction))]; ok {
+		return text + " dari " + name
+	}
+	return text
+}
+
+var (
+	infoClockRe   = regexp.MustCompile(`\b(\d{2}):(\d{2})(?::\d{2})?\b`)
+	infoDecimalRe = regexp.MustCompile(`(\d)\.(\d)`)
+)
+
 func infoNumberUnit(raw, unit string) string {
 	raw = strings.TrimSpace(infoClean(raw))
 	if raw == "" || !infoIsNumeric(raw) {
 		return raw
 	}
-	return raw + unit
+	return uiMetric(raw) + unit
 }
 
 func infoWeatherClock(raw string) string {
@@ -419,11 +433,14 @@ func infoWeatherClock(raw string) string {
 	if raw == "" {
 		return ""
 	}
+	if date := uiDate(raw); date != raw {
+		return date
+	}
 	raw = strings.TrimSuffix(strings.Replace(raw, "T", " ", 1), "Z")
 	if len(raw) >= 19 && strings.HasSuffix(raw, ":00") {
 		raw = raw[:len(raw)-3]
 	}
-	return raw
+	return uiDate(raw)
 }
 
 func infoEarthquakeSections(data rhinapiInfoData) []string {
@@ -449,7 +466,7 @@ func infoEarthquakeSections(data rhinapiInfoData) []string {
 			lines = append(lines, "*"+title+"*")
 		}
 		if magnitude != "" {
-			lines = append(lines, uiFact("Magnitudo", magnitude))
+			lines = append(lines, uiFact("Magnitudo", uiMetric(magnitude)))
 		}
 		if depth != "" {
 			lines = append(lines, uiFact("Kedalaman", depth))
@@ -459,14 +476,14 @@ func infoEarthquakeSections(data rhinapiInfoData) []string {
 			if tanggal == "" {
 				tanggal = infoClean(it.Date)
 			}
-			lines = append(lines, uiFact("Waktu", strings.TrimSpace(tanggal+" "+infoItemField(it, "jam"))))
+			lines = append(lines, uiFact("Waktu", infoClockRe.ReplaceAllString(strings.TrimSpace(uiDate(tanggal)+" "+infoItemField(it, "jam")), "$1.$2")))
 		} else if date := infoClean(it.Date); date != "" {
 			lines = append(lines, uiFact("Waktu", date))
 		}
 		lintang := infoItemField(it, "lintang")
 		bujur := infoItemField(it, "bujur")
 		if lintang != "" || bujur != "" {
-			lines = append(lines, uiFact("Koordinat", strings.TrimSpace(lintang+" "+bujur)))
+			lines = append(lines, uiFact("Koordinat", infoDecimalRe.ReplaceAllString(strings.TrimSpace(lintang+" "+bujur), "$1,$2")))
 		} else if v := infoItemField(it, "coordinates"); v != "" {
 			lines = append(lines, uiFact("Koordinat", v))
 		} else if v := infoClean(string(it.Coordinates)); v != "" {
@@ -503,7 +520,7 @@ func infoHolidaySections(data rhinapiInfoData) []string {
 		tipe := infoItemField(it, "tipe", "type")
 		row := "- "
 		if tanggal != "" {
-			row += tanggal + " · "
+			row += uiDate(tanggal) + " · "
 		}
 		row += judul
 		if tipe != "" && !strings.EqualFold(tipe, judul) {
@@ -569,7 +586,10 @@ func infoGenericItemSections(data rhinapiInfoData, labels map[string]string) []s
 			if label == "ID" || label == "Judul" || label == "Nama" {
 				continue
 			}
-			lines = append(lines, "  "+uiFact(label, v))
+			if strings.Contains(v, "://") || catalogSecretKey(lk) || lk == "request_id" {
+				continue
+			}
+			lines = append(lines, "  "+uiFact(label, uiMetadata(lk, v)))
 		}
 		if len(lines) > 0 {
 			out = append(out, strings.Join(lines, "\n"))
@@ -582,6 +602,9 @@ func infoGenericItemSections(data rhinapiInfoData, labels map[string]string) []s
 // proper category names.
 func infoNewsType(kind string) string {
 	kind = infoClean(kind)
+	if strings.EqualFold(kind, "news") {
+		return "Berita"
+	}
 	if strings.EqualFold(kind, "article") {
 		return "Artikel"
 	}
@@ -672,65 +695,6 @@ func infoTVSections(data rhinapiInfoData) []string {
 	return out
 }
 
-func infoNewsSections(data rhinapiInfoData) []string {
-	var out []string
-	hasDate, hasSummary := false, false
-	for _, it := range data.Items {
-		title := infoClean(it.Title)
-		if title == "" {
-			continue
-		}
-		lines := []string{"- " + title}
-		date := infoClean(it.Date)
-		if date == "" {
-			date = infoClean(it.PublishedAt)
-		}
-		if date == "" {
-			date = infoItemField(it, "published_at", "date", "tanggal")
-		}
-		if date != "" {
-			hasDate = true
-		}
-		kind := infoNewsType(it.Type)
-		if kind == "" {
-			kind = infoNewsType(infoItemField(it, "type", "kind", "category"))
-		}
-		meta := []string{}
-		if date != "" {
-			meta = append(meta, date)
-		}
-		if kind != "" {
-			meta = append(meta, kind)
-		}
-		if len(meta) > 0 {
-			lines = append(lines, "  "+strings.Join(meta, " · "))
-		}
-		summary := infoItemField(it, "summary", "description")
-		if summary == "" {
-			summary = infoClean(it.Description)
-		}
-		if summary != "" {
-			hasSummary = true
-			lines = append(lines, "  "+summary)
-		}
-		if link := infoNewsURL(it.URL); link != "" {
-			lines = append(lines, "  "+link)
-		}
-		out = append(out, strings.Join(lines, "\n"))
-	}
-	if len(out) > 0 {
-		var notes []string
-		if !hasDate {
-			notes = append(notes, "_tanggalnya belum disertakan buat kanal ini._")
-		}
-		if !hasSummary {
-			notes = append(notes, "_ringkasannya belum disertakan buat kanal ini._")
-		}
-		out = append(notes, out...)
-	}
-	return out
-}
-
 func infoPrayerSections(data rhinapiInfoData) []string {
 	if len(data.Items) == 0 {
 		return nil
@@ -751,7 +715,7 @@ func infoPrayerSections(data rhinapiInfoData) []string {
 			head = append(head, uiFact("Kota", city))
 		}
 		if date != "" {
-			head = append(head, uiFact("Tanggal", date))
+			head = append(head, uiFact("Tanggal", uiDate(date)))
 		}
 		if len(head) > 0 {
 			out = append(out, strings.Join(head, "\n"))
@@ -1025,7 +989,7 @@ func infoFootballSections(data rhinapiInfoData) []string {
 			line3 = append(line3, league)
 		}
 		if date != "" {
-			line3 = append(line3, date)
+			line3 = append(line3, uiDate(date))
 		}
 		if timeValue != "" {
 			line3 = append(line3, timeValue)
@@ -1071,11 +1035,11 @@ func infoCryptoSections(data rhinapiInfoData) []string {
 		}
 		change := infoItemField(it, "change_24h_percent", "change_24h")
 		if change != "" {
-			label := infoFormatNumber(change, 2) + "%"
+			label := uiMetric(strings.TrimSuffix(change, "%") + "%")
 			if f, err := strconv.ParseFloat(strings.TrimSpace(change), 64); err == nil && f > 0 {
 				label = "+" + label
 			}
-			lines = append(lines, "  24 jam: "+label)
+			lines = append(lines, uiFact("Perubahan 24 jam", label))
 		}
 		high := infoItemField(it, "high_24h_usd")
 		low := infoItemField(it, "low_24h_usd")
@@ -1128,60 +1092,6 @@ func infoPrimbonSections(data rhinapiInfoData) []string {
 	return out
 }
 
-func infoRadioSections(data rhinapiInfoData) []string {
-	var out []string
-	for _, it := range data.Stations {
-		name := infoClean(it.Name)
-		if name == "" {
-			name = infoClean(it.Title)
-		}
-		if name == "" {
-			continue
-		}
-		lines := []string{"- " + name}
-		stream := rhinapiInfoSafeURL(it.StreamURL)
-		if stream == "" {
-			stream = rhinapiInfoSafeURL(infoItemField(it, "stream_url", "stream"))
-		}
-		if stream != "" {
-			lines = append(lines, "  "+uiFact("Stream", stream))
-		}
-		home := rhinapiInfoSafeURL(it.Homepage)
-		if home == "" {
-			home = rhinapiInfoSafeURL(infoItemField(it, "homepage", "situs"))
-		}
-		if home != "" {
-			lines = append(lines, "  "+uiFact("Situs", home))
-		}
-		codec := infoClean(it.Codec)
-		if codec == "" {
-			codec = infoItemField(it, "codec")
-		}
-		bitrate := infoClean(it.Bitrate)
-		if bitrate == "" || strings.EqualFold(bitrate, "unknown") {
-			bitrate = infoItemField(it, "bitrate")
-		}
-		meta := []string{}
-		if codec != "" {
-			meta = append(meta, "Codec "+codec)
-		}
-		if bitrate != "" && !strings.EqualFold(bitrate, "unknown") {
-			meta = append(meta, bitrate+" kbps")
-		}
-		if popularity := infoItemField(it, "popularity"); popularity != "" {
-			meta = append(meta, "Popularitas "+popularity)
-		}
-		if len(meta) > 0 {
-			lines = append(lines, "  "+strings.Join(meta, " · "))
-		}
-		if tags := infoItemField(it, "tags"); tags != "" {
-			lines = append(lines, "  "+uiFact("Tag", tags))
-		}
-		out = append(out, strings.Join(lines, "\n"))
-	}
-	return out
-}
-
 func infoWhoisSections(data rhinapiInfoData) []string {
 	lines := []string{}
 	if v := infoClean(data.Domain); v != "" {
@@ -1191,10 +1101,10 @@ func infoWhoisSections(data rhinapiInfoData) []string {
 		lines = append(lines, uiFact("Registrar", v))
 	}
 	if v := infoClean(data.CreatedAt); v != "" {
-		lines = append(lines, uiFact("Dibuat", v))
+		lines = append(lines, uiFact("Dibuat", uiDate(v)))
 	}
 	if v := infoClean(data.ExpiresAt); v != "" {
-		lines = append(lines, uiFact("Kedaluwarsa", v))
+		lines = append(lines, uiFact("Kedaluwarsa", uiDate(v)))
 	}
 	for _, s := range data.Status {
 		for _, part := range infoSplitWhoisWords(s, "client ", "server ") {
@@ -1308,9 +1218,6 @@ func infoRandomCaption(data rhinapiInfoData, item rhinapiInfoItem) string {
 	if tr := infoClean(item.Translation); tr != "" {
 		lines = append(lines, tr)
 	}
-	if link := rhinapiInfoSafeURL(item.URL); link != "" {
-		lines = append(lines, uiFact("Tautan", link))
-	}
 	keys := make([]string, 0, len(item.Fields))
 	for k := range item.Fields {
 		keys = append(keys, k)
@@ -1325,13 +1232,10 @@ func infoRandomCaption(data rhinapiInfoData, item rhinapiInfoItem) string {
 		if v == "" {
 			continue
 		}
-		if lk == "stryoutube" {
-			v = rhinapiInfoSafeURL(v)
-		}
-		if v == "" {
+		if lk == "stryoutube" || catalogSecretKey(lk) || strings.Contains(v, "://") {
 			continue
 		}
-		lines = append(lines, uiFact(infoFieldLabel(k), v))
+		lines = append(lines, uiFact(infoFieldLabel(k), uiMetadata(lk, v)))
 	}
 	return strings.Join(lines, "\n")
 }

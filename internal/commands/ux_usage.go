@@ -1,29 +1,44 @@
-// ux_usage.go — one natural Indonesian usage renderer for builtin UX commands
-// (v1 toolkit/ui/messageText.js#showUsage parity: description, "cara pake:"
-// examples, optional alternatives; one message per input error).
 package commands
 
 import (
-	"fmt"
 	"strings"
 )
 
-// usageText renders one standalone usage message. desc is a short casual
-// Indonesian phrase; examples are copy-pasteable command shapes (prefix
-// included); alts names equivalent commands without the prefix.
+// Inputs here are author-written labels and literal, prefixed examples.
 func usageText(desc string, examples, alts []string) string {
-	var b strings.Builder
-	b.WriteString(desc)
-	b.WriteString("\n\ncara pake:\n")
-	for _, u := range examples {
-		fmt.Fprintf(&b, "- %s\n", uiCommand(u))
-	}
+	out := uiJoin(resultCardLabel(desc), usageSteps(examples...))
 	if len(alts) > 0 {
 		rendered := make([]string, len(alts))
 		for i, alt := range alts {
-			rendered[i] = uiCommand(alt)
+			rendered[i] = usageExample(alt)
 		}
-		fmt.Fprintf(&b, "\nalternatif: %s", strings.Join(rendered, ", "))
+		out = uiJoin(out, "*Alternatif*: "+strings.Join(rendered, ", "))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return out
+}
+
+// commandUsage is the one help card: what the command does, then how to type it.
+func commandUsage(desc string, examples ...string) string {
+	return usageText(desc, examples, nil)
+}
+
+func usageSteps(examples ...string) string {
+	lines := make([]string, 0, len(examples)+1)
+	lines = append(lines, uiBold("Cara Pakai"))
+	for _, example := range examples {
+		lines = append(lines, "- "+usageExample(example))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// usageExample keeps a trailing "(note)" outside the copyable command.
+func usageExample(example string) string {
+	if i := strings.LastIndex(example, " ("); i > 0 && strings.HasSuffix(example, ")") {
+		return uiCommand(example[:i]) + example[i:]
+	}
+	return uiCommand(example)
+}
+
+func mediaUsage(kind, command string) string {
+	return uiJoin(uiBold("Cara Pakai"), uiSteps("Lampirkan atau balas "+kind+".", "Ketik "+uiCommand(command)+"."))
 }

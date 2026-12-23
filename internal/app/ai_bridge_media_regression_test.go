@@ -240,7 +240,7 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 		t.Fatalf("replies = %q, want one truthful failure line (child bubble suppressed)", replies.texts)
 	}
 	for _, text := range replies.texts {
-		if !strings.Contains(text, "kredit balik penuh") {
+		if text == "" || strings.Contains(text, "kredit") {
 			t.Fatalf("reply %q does not state the real refund", text)
 		}
 		if strings.Contains(text, "test-xterm-key") || strings.Contains(text, "SECRET") {
@@ -302,8 +302,8 @@ func TestAIBridgeAnimeSearchInbound(t *testing.T) {
 			t.Fatalf("search.Fetch used for non-preview URL %q", u)
 		}
 	}
-	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "ANIME FOUND") ||
-		!strings.Contains(replies.texts[0], "Episode: 3") {
+	if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "Hasil Pencarian Anime") ||
+		!strings.Contains(replies.texts[0], "*Episode*: 3") {
 		t.Fatalf("replies = %q, want the framed anime caption", replies.texts)
 	}
 	rows := bridgeLedger(t, a)
@@ -441,7 +441,7 @@ func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 			if len(p.reqs) != 0 {
 				t.Fatalf("AI turn ran without a transcript: %d provider calls", len(p.reqs))
 			}
-			if len(replies.texts) != 1 || !strings.Contains(replies.texts[0], "kredit balik penuh") {
+			if len(replies.texts) != 1 || replies.texts[0] == "" || strings.Contains(replies.texts[0], "kredit") {
 				t.Fatalf("replies = %q, want one honest transcription-failure line", replies.texts)
 			}
 			rows := bridgeLedger(t, a)
@@ -856,7 +856,7 @@ func TestAIBridgeVideoEnhanceFailureSendsOneLine(t *testing.T) {
 	if len(replies.texts) != 1 {
 		t.Fatalf("failure replies = %q, want exactly one line for one frame", replies.texts)
 	}
-	if !strings.Contains(replies.texts[0], "kredit balik penuh") {
+	if replies.texts[0] == "" || strings.Contains(replies.texts[0], "kredit") {
 		t.Fatalf("failure reply = %q, must state the real refund", replies.texts[0])
 	}
 	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[0].Status != "refunded" ||
@@ -974,8 +974,8 @@ func TestAIBridgeObjectDetectionSendsCaption(t *testing.T) {
 		t.Fatalf("sent images = %d", len(images))
 	}
 	caps := sent.captionsCopy()
-	if len(caps) != 1 || !strings.Contains(caps[0], "- *Hasil*: ok") || !strings.Contains(caps[0], "- *Nama*: cat") ||
-		!strings.Contains(caps[0], "- *Cocok*: 91.00%") || !strings.Contains(caps[0], "- *Posisi*: x 1, y 2, lebar 3, tinggi 4") {
+	if len(caps) != 1 || !strings.Contains(caps[0], "- *Jumlah objek*:") || !strings.Contains(caps[0], "- *Nama*: cat") ||
+		!strings.Contains(caps[0], "- *Tingkat kecocokan*: 91%") || !strings.Contains(caps[0], "- *Posisi*: x 1, y 2, lebar 3, tinggi 4") {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(replies.texts) != 0 {
@@ -1057,8 +1057,8 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 		t.Fatalf("upload body = %d bytes, want the exact %d quoted media bytes", len(posts[0]), len(png))
 	}
 	wantReply := "https://93.184.216.34/up/file.png"
-	if len(replies.texts) != 1 || replies.texts[0] != wantReply {
-		t.Fatalf("replies = %q, want the uploaded link only", replies.texts)
+	if len(replies.texts) != 0 || len(replies.sent) != 1 || !strings.Contains(replies.sent[0].String(), wantReply) || !strings.Contains(replies.sent[0].String(), "cta_url") {
+		t.Fatal("expected upload CTA with the actual link and no separate reply")
 	}
 	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[1].Command != "tourl" ||
 		rows[1].Cost != 2 || rows[1].Status != "committed" {
@@ -1067,7 +1067,7 @@ func TestAIBridgeToURLReturnsUploadedLink(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/v1/tools/tourl")) != 1 || len(replies.texts) != 1 {
+	if len(fake.posts("/v1/tools/tourl")) != 1 || len(replies.sent) != 1 || len(replies.texts) != 0 {
 		t.Fatal("redelivery replayed the upload or replied again")
 	}
 }

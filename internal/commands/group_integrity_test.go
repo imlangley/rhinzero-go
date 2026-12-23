@@ -213,7 +213,7 @@ func TestOnOffIdempotentNotice(t *testing.T) {
 		t.Fatalf("double-on reply = %q", out)
 	}
 	h.reply("off", "mute")
-	if out := h.reply("off", "mute"); !strings.Contains(out, "udah non-aktif") {
+	if out := h.reply("off", "mute"); !strings.Contains(out, "udah nonaktif") {
 		t.Fatalf("double-off reply = %q", out)
 	}
 }
@@ -336,7 +336,7 @@ func TestScheduleAddListDeletePersists(t *testing.T) {
 	if out := h.reply("schedule", "list"); !strings.Contains(out, "22:00") {
 		t.Fatalf("list reply = %q", out)
 	}
-	if out := h.reply("schedule", "delete 22:00"); !strings.Contains(out, "jadwal dihapus") {
+	if out := h.reply("schedule", "delete 22:00"); !strings.Contains(out, "udah gua hapus") {
 		t.Fatalf("delete reply = %q", out)
 	}
 	if rows, _ := h.db.ListGroupSchedules(context.Background(), groupJID); len(rows) != 0 {
@@ -484,7 +484,7 @@ func TestAFKSetNativeMentionNameAndWIB(t *testing.T) {
 	if !strings.Contains(out, "Budi Santoso (@628999000111)") {
 		t.Fatalf("readable name/handle missing: %q", out)
 	}
-	if !strings.Contains(out, "- waktu: ") || !strings.Contains(out, " WIB") {
+	if !strings.Contains(out, "- *Waktu*: ") || !strings.Contains(out, " WIB") {
 		t.Fatalf("WIB label missing: %q", out)
 	}
 	assertJakartaStamp(t, out)
@@ -552,19 +552,16 @@ func TestAFKSetPlainFallbackHasNoFakeHandle(t *testing.T) {
 // of the current Jakarta wall clock.
 func assertJakartaStamp(t *testing.T, out string) {
 	t.Helper()
-	const marker = "- waktu: "
+	const marker = "- *Waktu*: "
 	i := strings.Index(out, marker)
-	if i < 0 || len(out) < i+len(marker)+19 {
+	if i < 0 {
 		t.Fatalf("no timestamp in %q", out)
 	}
-	stamp := out[i+len(marker) : i+len(marker)+19]
-	loc := groups.LocationForTimeZone(store.DefaultGroupTimeZone)
-	got, err := time.ParseInLocation("2006-01-02 15:04:05", stamp, loc)
-	if err != nil {
-		t.Fatalf("parse %q: %v", stamp, err)
-	}
-	if diff := time.Since(got); diff < -2*time.Minute || diff > 2*time.Minute {
-		t.Fatalf("Waktu %q is %.0fs off the Jakarta clock", stamp, diff.Seconds())
+	stamp, _, _ := strings.Cut(out[i+len(marker):], "\n")
+	// The minute may tick between saving and checking; never the timezone.
+	now := time.Now()
+	if stamp != jakartaDateTime(now) && stamp != jakartaDateTime(now.Add(-time.Minute)) {
+		t.Fatalf("Waktu %q is not the current Jakarta time %q", stamp, jakartaDateTime(now))
 	}
 }
 

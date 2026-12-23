@@ -39,7 +39,7 @@ func TestSearchAlbumReplacesSequentialFanout(t *testing.T) {
 			t.Fatalf("source %d = %+v, want normalized JPEG", i, spec)
 		}
 	}
-	if media.specs[0].Caption != "Album image\nhasil \"cats\" · gambar 1-3" {
+	if media.specs[0].Caption != "*Album image*\nhasil \"cats\" · gambar 1-3" {
 		t.Fatalf("first caption = %q, want title + detail", media.specs[0].Caption)
 	}
 	if strings.Contains(media.specs[0].Caption, "src") {

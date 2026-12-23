@@ -80,12 +80,12 @@ func TestReminderOccurrenceDeliveryBuildsStructuredNotification(t *testing.T) {
 		t.Fatal("series delivery did not send")
 	}
 
-	if title := got.GetInteractiveMessage().GetHeader().GetTitle(); title != "REMINDER" {
-		t.Fatalf("header = %q, want REMINDER", title)
+	if title := got.GetInteractiveMessage().GetHeader().GetTitle(); title != "Pengingat" {
+		t.Fatalf("header = %q, want Pengingat", title)
 	}
 	body := got.GetInteractiveMessage().GetBody().GetText()
-	if !strings.Contains(body, occ.Text) || !strings.Contains(body, occ.SeriesID) || !strings.Contains(body, "ke-1") {
-		t.Fatalf("body = %q, want reminder text + series id + occurrence index", body)
+	if !strings.Contains(body, occ.Text) || strings.Contains(body, occ.SeriesID) || !strings.Contains(body, "ke-1") {
+		t.Fatalf("body = %q, want reminder text + occurrence index without IDs", body)
 	}
 
 	wantIDs := []string{

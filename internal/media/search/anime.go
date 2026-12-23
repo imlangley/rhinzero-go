@@ -169,7 +169,7 @@ func animeEpisodeValue(v any) any {
 // (bold heading + "- Label: value" bullets) without importing the commands
 // theme (which would create an import cycle).
 func AnimeCaption(match AnimeMatch) string {
-	episode := "Unknown"
+	episode := "Tidak diketahui"
 	if match.Episode != nil {
 		if s := strings.TrimSpace(fmt.Sprint(match.Episode)); s != "" && s != "<nil>" {
 			episode = s
@@ -177,16 +177,16 @@ func AnimeCaption(match AnimeMatch) string {
 	}
 	filename := match.Filename
 	if filename == "" {
-		filename = "Unknown"
+		filename = "Tidak diketahui"
 	}
-	return fmt.Sprintf("*ANIME FOUND*\n- Episode: %s\n- Similarity: %.2f%%\n- File: %s\n- Preview Video: `%s`\n- Anilist Link: `%s`",
-		episode, match.Similarity*100, filename, match.Video, anilistLink(match.Anilist))
+	percent := strings.TrimSuffix(fmt.Sprintf("%.1f", match.Similarity*100), ".0")
+	return fmt.Sprintf("*Hasil Pencarian Anime*\n- *Episode*: %s\n- *Kemiripan gambar*: %s%%\n- *Berkas*: %s", episode, strings.Replace(percent, ".", ",", 1), filename)
 }
 
-// anilistLink builds the v1 AniList URL (search.js:768).
-func anilistLink(id int64) string {
+// AnimeLink returns a specific title, never the directory homepage.
+func AnimeLink(id int64) string {
 	if id <= 0 {
-		return "https://anilist.co/"
+		return ""
 	}
 	return fmt.Sprintf("https://anilist.co/anime/%d", id)
 }

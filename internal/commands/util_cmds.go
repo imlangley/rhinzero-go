@@ -83,21 +83,21 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 	u := &utilRegistry{deps: deps, ud: newUtilDeps(deps)}
 	specs := []dispatch.RouteSpec{
 		{Name: "ssweb", Category: "download", AllowReaction: true,
-			Description: "Screenshot halaman web", Handler: u.ssCmd()},
+			Description: "Tangkapan layar halaman web", Handler: u.ssCmd()},
 		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility", AllowReaction: true,
-			Description: "Upload media jadi link", Handler: u.uploadCmd("termaicdn")},
+			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("termaicdn")},
 		{Name: "catbox", Category: "utility",
-			Description: "Upload media jadi link", Handler: u.uploadCmd("catbox")},
+			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("catbox")},
 		{Name: "tmpfile", Aliases: []string{"tmpfiles"}, Category: "utility",
-			Description: "Upload media jadi link", Handler: u.uploadCmd("tmpfiles")},
+			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("tmpfiles")},
 		{Name: "emojimix", Hidden: true, Category: "media",
-			Description: "Gabungin dua emoji jadi sticker", Handler: u.emojiMixCmd()},
+			Description: "Gabungkan dua emoji jadi stiker", Handler: u.emojiMixCmd()},
 		{Name: "gtts", Category: "utility",
-			Description: "teks jadi suara", Handler: u.ttsCmd()},
+			Description: "Ubah teks jadi suara", Handler: u.ttsCmd()},
 		{Name: "lyrics", Aliases: []string{"lirik", "liriksearch"}, Category: "utility",
 			Description: "Cari lirik lagu", Handler: u.lyricsCmd()},
 		{Name: "getviewonce", Aliases: []string{"rvo", "rvome"}, Category: "utility", AdminOnly: true,
-			Description: "Buka foto/video sekali lihat", Handler: u.viewOnceCmd()},
+			Description: "Buka media sekali lihat", Handler: u.viewOnceCmd()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -128,7 +128,7 @@ func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
 func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		usage := usageText("gua bakal screenshot link yang lu kirim ya",
+		usage := usageText("Ambil tangkapan layar situs.",
 			[]string{menuPrefix(env.Prefix) + "ssweb https://contoh.com"}, nil)
 		target := ""
 		if len(env.Args) > 0 {
@@ -182,12 +182,12 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
 		usages := map[string]string{
-			"termaicdn": usageText("gua bakal ubah media lu jadi link ya",
-				[]string{prefix + "tourl (reply media)"}, []string{prefix + "termaicdn (reply media)", prefix + "upload (reply media)", prefix + "cdn (reply media)"}),
-			"catbox": usageText("gua bakal ubah media lu jadi link ya",
-				[]string{prefix + "catbox (reply media)"}, nil),
-			"tmpfiles": usageText("gua bakal ubah media lu jadi link ya",
-				[]string{prefix + "tmpfiles (reply media)"}, []string{prefix + "tmpfile (reply media)"}),
+			"termaicdn": usageText("Lampirkan atau balas media untuk membuat tautan.",
+				[]string{prefix + "tourl (balas media)"}, []string{prefix + "termaicdn (balas media)", prefix + "upload (balas media)", prefix + "cdn (balas media)"}),
+			"catbox": usageText("Lampirkan atau balas media untuk membuat tautan.",
+				[]string{prefix + "catbox (balas media)"}, nil),
+			"tmpfiles": usageText("Lampirkan atau balas media untuk membuat tautan.",
+				[]string{prefix + "tmpfiles (balas media)"}, []string{prefix + "tmpfile (balas media)"}),
 		}
 		hasMedia := env.Media.Kind != ingest.MediaNone || (env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone)
 		if !hasMedia || u.deps == nil || u.deps.DownloadMedia == nil {
@@ -214,7 +214,8 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s upload: %w", provider, err)
 		}
-		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, res.URL)
+		cc.MarkNoRetry()
+		return u.deps.resultURLs(ctx, cc, "Unggahan", "medianya udah gua unggah. gunakan tombol ini untuk membukanya.", "Buka Media", res.URL)
 	}
 }
 
@@ -290,7 +291,7 @@ func isHTTPSPublicURL(raw string) bool {
 func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		usage := usageText("gabungin dua emoji jadi sticker", []string{menuPrefix(env.Prefix) + "emojimix emoji+emoji"}, nil)
+		usage := usageText("Gabungkan dua emoji menjadi stiker.", []string{menuPrefix(env.Prefix) + "emojimix emoji+emoji"}, nil)
 		parts := strings.SplitN(strings.TrimSpace(env.RawArgs), "+", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
 			return &dispatch.UsageError{Message: usage}
@@ -465,7 +466,7 @@ func (u *utilRegistry) ttsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := usageText("gua ubah teks jadi suara ya", []string{prefix + "gtts id|halo", prefix + "gtts en|hello"}, nil)
+		usage := usageText("Ubah teks menjadi suara.", []string{prefix + "gtts id|halo", prefix + "gtts en|hello"}, nil)
 		lang, text, _ := strings.Cut(strings.TrimSpace(env.RawArgs), "|")
 		lang, text = strings.TrimSpace(lang), strings.TrimSpace(text)
 		if lang == "" || text == "" {
@@ -709,15 +710,12 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 			rows = append(rows, uiFact("Album", v))
 		}
 		if v := strings.TrimSpace(t.FirstReleaseDate); v != "" {
-			rows = append(rows, uiFact("Rilis", v))
+			rows = append(rows, uiFact("Rilis", uiDate(v)))
 		}
 		if t.TrackLength > 0 {
 			rows = append(rows, uiFact("Durasi", fmt.Sprintf("%d:%02d", t.TrackLength/60, t.TrackLength%60)))
 		}
-		if v := strings.TrimSpace(t.TrackShareURL); v != "" && isHTTPSPublicURL(v) {
-			rows = append(rows, uiFact("URL", v))
-		}
-		card := uiCard("LIRIK", rows...)
+		card := uiCard("Lirik Lagu", rows...)
 		lyrics := truncate(decodeProviderText(t.Lyrics), 6000)
 		b := uiJoin(card, lyrics)
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, b)

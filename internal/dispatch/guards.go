@@ -612,7 +612,7 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	if displayName == "" {
 		displayName = specName
 	}
-	prefix := "prosesnya belum beres nih."
+	prefix := "prosesnya belum beres nih. coba lagi bentar ya."
 	var note *FailureNote
 	var size *media.SizeError
 	hasSize := errors.As(handlerErr, &size)
@@ -626,25 +626,17 @@ func (d *Dispatcher) refundFeedback(ctx context.Context, logger *slog.Logger, cc
 	}
 	if cc.effectDone.Load() {
 		prefix = fmt.Sprintf("aksi atau kiriman `%s` mungkin udah diterima, jadi jangan ulang dulu ya.", displayName)
-		if hasSize {
-			prefix += " " + size.Hint()
-		}
 	}
 	msg := prefix
 	if !noop { // owners / cost-0 commands have no amount to report
-		msg += "\n\n*status kredit*\n"
 		switch {
 		case refundErr != nil || amount <= 0:
 			// Nothing proved a retry is queued or that the refund will succeed,
 			// so promise neither: state the actual amount received.
-			msg += fmt.Sprintf("- refund belum berhasil, jadi belum bisa gua pastiin kreditnya balik (diterima %d dari %d). kabarin owner ya.", amount, cost)
+			msg += fmt.Sprintf(" gua belum bisa pastiin pengembaliannya (diterima %d dari %d kredit). kabarin pemilik bot ya.", amount, cost)
 		case amount < int64(cost):
-			msg += fmt.Sprintf("- baru %d dari %d kredit yang balik; kabarin owner kalau ada kendala ya.", amount, cost)
-		default:
-			msg += fmt.Sprintf("- kredit balik penuh: %d dari %d.", amount, cost)
+			msg += fmt.Sprintf(" baru %d dari %d kredit yang balik. kabarin pemilik bot kalau perlu bantuan ya.", amount, cost)
 		}
-	} else if note != nil && note.ExplainNoop {
-		msg += "\n\n*status kredit*\n- kredit lu ga kepotong, jadi ga perlu refund."
 	}
 	// Detach from a possibly-canceled request ctx with a short bounded budget:
 	// this is the final financial feedback for an already-admitted command, so

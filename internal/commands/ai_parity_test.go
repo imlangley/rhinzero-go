@@ -221,7 +221,7 @@ func TestAIParityRhinControlToggle(t *testing.T) {
 	if err := callRhin(t, h, uxEnvelope("rhin"), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "RHINZERO AI") {
+	if len(h.msgr.replies) != 1 || !strings.Contains(h.msgr.replies[0], "*Rhinzero AI*") {
 		t.Fatalf("noarg info card not sent: %v", h.msgr.replies)
 	}
 	if provider.called != 0 {

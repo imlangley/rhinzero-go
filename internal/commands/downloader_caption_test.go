@@ -9,7 +9,7 @@ import (
 
 func TestDownloadCaptionUsesHumanIndonesianMetadata(t *testing.T) {
 	caption := buildDownloadCaption(download.MediaMetadata{Title: "Video", Format: "137+140", Duration: 12, ViewCount: 1400}, download.PlatformYouTube, 1024, "hasil.mp4")
-	for _, want := range []string{"*YOUTUBE*", "*Judul*: Video", "*Media*: Video · MP4", "*Ditonton*: 1.4K", "*Durasi*: 0:12", "*Ukuran*: 1.0 KiB", "_nih videonya._"} {
+	for _, want := range []string{"*YouTube*", "*Judul*: Video", "*Media*: Video · MP4", "*Ditonton*: 1.400", "*Durasi*: 0:12", "_nih videonya._"} {
 		if !strings.Contains(caption, want) {
 			t.Errorf("caption missing %q: %s", want, caption)
 		}
@@ -27,22 +27,12 @@ func TestDownloadCaptionUsesHumanIndonesianMetadata(t *testing.T) {
 	}
 }
 
-func TestCaptionBytesUsesBinaryUnits(t *testing.T) {
-	cases := []struct {
-		bytes int64
-		want  string
-	}{
-		{0, "0 B"},
-		{1024, "1.0 KiB"},
-		{1536, "1.5 KiB"},
-		{2048, "2.0 KiB"},
-		{1 << 20, "1.0 MiB"},
-		{100_000_000, "95.4 MiB"},
-		{1 << 30, "1.0 GiB"},
-	}
-	for _, tc := range cases {
-		if got := captionBytes(tc.bytes); got != tc.want {
-			t.Errorf("captionBytes(%d) = %q, want %q", tc.bytes, got, tc.want)
+func TestCaptionDoesNotExposeTechnicalSize(t *testing.T) {
+	want := buildDownloadCaption(download.MediaMetadata{}, download.PlatformYouTube, 0, "hasil.mp4")
+	for _, size := range []int64{0, 1024, 1536, 2048, 1 << 20, 100_000_000, 1 << 30} {
+		got := buildDownloadCaption(download.MediaMetadata{FileSize: size}, download.PlatformYouTube, size, "hasil.mp4")
+		if got != want || strings.Contains(got, "Ukuran") || !strings.Contains(got, "hasil.mp4") {
+			t.Errorf("caption for %d bytes = %q", size, got)
 		}
 	}
 }

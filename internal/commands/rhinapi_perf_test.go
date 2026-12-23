@@ -642,7 +642,7 @@ func benchPerfPhases(b *testing.B) {
 		}
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			msg, err := rhinapiListMessage("rhinapi", "Perf", view, "")
+			msg, err := rhinapiListMessage("rhinapi", "Perf", view)
 			if err != nil || msg == nil {
 				b.Fatalf("picker render: msg=%v err=%v", msg, err)
 			}

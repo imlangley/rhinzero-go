@@ -89,7 +89,7 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 		data, want string
 	}{
 		{"cuaca", "/v1/info/weather", map[string]string{"adm4": "31.71.01.1001"}, `{"location":"Jakarta","items":[{"condition":"Cerah","temperature_c":30}]}`, "Cerah"},
-		{"gempa", "/v1/info/earthquake", nil, `{"items":[{"magnitude":"5.2","location":"Jawa"}]}`, "5.2"},
+		{"gempa", "/v1/info/earthquake", nil, `{"items":[{"magnitude":"5.2","location":"Jawa"}]}`, "5,2"},
 		{"libur", "/v1/info/holiday", map[string]string{"date": "2026"}, `{"items":[{"title":"Libur"}]}`, "Libur"},
 		{"krl", "/v1/info/krl", map[string]string{"from": "A", "to": "B"}, `{"items":[{"name":"Jadwal","time":"07:00"}]}`, "Jadwal"},
 		{"tv", "/v1/info/tv", map[string]string{"channel": "antv"}, `{"items":[{"title":"Program","channel":"antv"}]}`, "Program"},
@@ -131,10 +131,7 @@ func TestRhinAPIInfoWireRoutesAndProviderMetadata(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Fatalf("calls=%d", calls.Load())
 			}
-			replyText := strings.Join(reply.replies, "\n")
-			if !strings.Contains(replyText, tc.want) {
-				t.Errorf("reply missing %q: %v", tc.want, reply.replies)
-			}
+			replyText := reply.result(t, []string{tc.want})
 			assertNoProviderAttribution(t, replyText)
 		})
 	}

@@ -13,15 +13,16 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-func aiFullListPayload(t *testing.T, msg *waE2E.Message) (titles, ids []string, badges []string) {
+func aiFullListPayload(t *testing.T, msg *waE2E.Message) (titles, ids, badges, descriptions, sectionTitles []string) {
 	t.Helper()
 	var raw struct {
 		Sections []struct {
 			Title          string `json:"title"`
 			HighlightLabel string `json:"highlight_label"`
 			Rows           []struct {
-				Title string `json:"title"`
-				ID    string `json:"id"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
 			} `json:"rows"`
 		} `json:"sections"`
 	}
@@ -29,6 +30,7 @@ func aiFullListPayload(t *testing.T, msg *waE2E.Message) (titles, ids []string, 
 		t.Fatal(err)
 	}
 	for _, sec := range raw.Sections {
+		sectionTitles = append(sectionTitles, sec.Title)
 		if sec.HighlightLabel != "" {
 			if len(sec.Rows) != 1 {
 				t.Fatalf("badge %q on multi-row section %q", sec.HighlightLabel, sec.Title)
@@ -37,15 +39,15 @@ func aiFullListPayload(t *testing.T, msg *waE2E.Message) (titles, ids []string, 
 		}
 		for _, row := range sec.Rows {
 			titles = append(titles, row.Title)
+			descriptions = append(descriptions, row.Description)
 			ids = append(ids, row.ID)
 		}
 	}
-	return titles, ids, badges
+	return titles, ids, badges, descriptions, sectionTitles
 }
 
-// TestAIOutputFullListOver20AndDuplicateTitles proves >20 choices stay in one
-// full list with no navigation rows, duplicate labels are visible and
-// disambiguated, and the last row still resumes its own semantic label.
+// TestAIOutputFullListOver20AndDuplicateTitles proves all choices remain in one
+// scrollable list with unique visible labels and original tap semantics.
 func TestAIOutputFullListOver20AndDuplicateTitles(t *testing.T) {
 	h, o, sent, calls := outputHarness(t)
 	first := make([]aiOutputRow, 0, 13)
@@ -67,15 +69,23 @@ func TestAIOutputFullListOver20AndDuplicateTitles(t *testing.T) {
 	if len(*sent) != 1 {
 		t.Fatalf("full list sends = %d, want 1", len(*sent))
 	}
-	titles, ids, badges := aiFullListPayload(t, (*sent)[0])
-	if len(titles) != 25 || len(ids) != 25 {
-		t.Fatalf("rows = %d ids = %d, want 25", len(titles), len(ids))
+	titles, ids, badges, descriptions, sectionTitles := aiFullListPayload(t, (*sent)[0])
+	if len(titles) != 25 || len(ids) != 25 || len(sectionTitles) != 25 {
+		t.Fatalf("rows = %d ids = %d sections=%d, want 25 each", len(titles), len(ids), len(sectionTitles))
 	}
 	if len(badges) != 0 {
 		t.Fatalf("generic rows carried badges: %v", badges)
 	}
+	for i, description := range descriptions {
+		if i < 2 && description != "Pilih" {
+			t.Fatalf("duplicate choice description %d = %q", i, description)
+		}
+		if description != "" && description == titles[i] {
+			t.Fatalf("description %d duplicates row title %q", i, description)
+		}
+	}
 	seen := map[string]bool{}
-	for _, title := range titles {
+	for i, title := range titles {
 		if strings.Contains(title, "Berikutnya") || strings.Contains(title, "Sebelumnya") || title == "Halaman" {
 			t.Fatalf("navigation row leaked: %q", title)
 		}
@@ -83,6 +93,9 @@ func TestAIOutputFullListOver20AndDuplicateTitles(t *testing.T) {
 			t.Fatalf("duplicate visible title: %q", title)
 		}
 		seen[title] = true
+		if sectionTitles[i] == "" {
+			t.Fatalf("row %q has no descriptive section", title)
+		}
 	}
 	if err := clickChoice(t, h, ids[24]); err != nil {
 		t.Fatal(err)
@@ -92,10 +105,8 @@ func TestAIOutputFullListOver20AndDuplicateTitles(t *testing.T) {
 	}
 }
 
-// TestAIOutputFullListLongTitlesStayNativeComplete proves long shared-prefix
-// labels never disable the native list: every row gets a concise ordinal title
-// within the row bound, the full original labels stay in the grouped body
-// legend, and the last row still executes its own semantic choice.
+// TestAIOutputFullListLongTitlesStayNativeComplete proves long labels stay in
+// native rows with complete descriptions and the last row keeps its own action.
 func TestAIOutputFullListLongTitlesStayNativeComplete(t *testing.T) {
 	h, o, sent, calls := outputHarness(t)
 	rows := make([]aiOutputRow, 0, 24)
@@ -112,20 +123,26 @@ func TestAIOutputFullListLongTitlesStayNativeComplete(t *testing.T) {
 	if len(*sent) != 1 || len(h.msgr.replies) != 0 {
 		t.Fatalf("sends=%d text=%d, want one native list", len(*sent), len(h.msgr.replies))
 	}
-	titles, ids, badges := aiFullListPayload(t, (*sent)[0])
-	if len(titles) != 24 || len(ids) != 24 || len(badges) != 0 {
-		t.Fatalf("rows=%d ids=%d badges=%v", len(titles), len(ids), badges)
+	titles, ids, badges, descriptions, sectionTitles := aiFullListPayload(t, (*sent)[0])
+	if len(titles) != 24 || len(ids) != 24 || len(sectionTitles) != 24 || len(badges) != 0 {
+		t.Fatalf("rows=%d ids=%d sections=%d badges=%v", len(titles), len(ids), len(sectionTitles), badges)
 	}
 	seen := map[string]bool{}
-	for _, title := range titles {
+	for i, title := range titles {
 		if len([]rune(title)) > aiOutputRowTitleRune || seen[title] {
 			t.Fatalf("row title %q invalid/duplicate (max %d)", title, aiOutputRowTitleRune)
 		}
 		seen[title] = true
+		if !strings.Contains(sectionTitles[i], "Aksi") {
+			t.Fatalf("row heading %q lost source section", sectionTitles[i])
+		}
 	}
 	body := menuInteractive((*sent)[0]).GetBody().GetText()
-	if !strings.Contains(body, "Judul Pilihan Sangat Panjang Sekali 24") || !strings.Contains(body, "Pilihan Lengkap") {
-		t.Fatalf("full label legend missing: %q", body)
+	if strings.Contains(body, "Pilihan Lengkap") {
+		t.Fatalf("duplicate label legend leaked into body: %q", body)
+	}
+	if descriptions[23] != "Judul Pilihan Sangat Panjang Sekali 24" {
+		t.Fatalf("last row description = %q, want full label", descriptions[23])
 	}
 	if err := clickChoice(t, h, ids[23]); err != nil {
 		t.Fatal(err)
@@ -169,7 +186,7 @@ func TestAIOutputFullListScopedOneShotAndNoReplay(t *testing.T) {
 	if _, err := o.Execute(context.Background(), h.msgr, uxEnvelope("rhin"), AIOutputRequest{Command: "send_list", Msg: "pilih", Cfg: cfg}); err != nil {
 		t.Fatal(err)
 	}
-	_, ids, _ := aiFullListPayload(t, (*sent)[0])
+	_, ids, _, _, _ := aiFullListPayload(t, (*sent)[0])
 	if len(ids) != 2 {
 		t.Fatalf("ids = %v", ids)
 	}

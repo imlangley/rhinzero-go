@@ -60,12 +60,12 @@ func infoGenericCarouselCards(specName, title string, sections []string) ([]rhin
 		}
 		chunks := []string{""}
 		if strings.TrimSpace(body) != "" {
-			chunks = resultCardChunks(body)
+			chunks = resultCardChunksMax(body, rhinapiCardMaxLines)
 		}
 		for i, chunk := range chunks {
 			cardTitle := heading
-			if len(chunks) > 1 {
-				cardTitle = fmt.Sprintf("%s %d/%d", heading, i+1, len(chunks))
+			if i > 0 {
+				cardTitle = heading + " Lanjutan"
 			}
 			cards = append(cards, rhinapiCard{Title: cardTitle, Body: chunk})
 			if len(cards) > rhinapiCardMaxCards {
@@ -109,6 +109,7 @@ func infoNewsArticleBody(it rhinapiInfoItem) string {
 	if date == "" {
 		date = infoItemField(it, "published_at", "date", "tanggal")
 	}
+	date = uiDate(date)
 	kind := infoNewsType(it.Type)
 	if kind == "" {
 		kind = infoNewsType(infoItemField(it, "type", "kind", "category"))
@@ -126,7 +127,7 @@ func infoNewsArticleBody(it rhinapiInfoItem) string {
 	if summary == "" {
 		summary = infoClean(it.Description)
 	}
-	if summary != "" {
+	if summary != "" && !strings.EqualFold(summary, title) {
 		lines = append(lines, summary)
 	}
 	return strings.Join(lines, "\n")
@@ -134,13 +135,14 @@ func infoNewsArticleBody(it rhinapiInfoItem) string {
 
 func infoNewsArticleChoices(data rhinapiInfoData) []RhinAPIChoice {
 	choices := make([]RhinAPIChoice, 0, len(data.Items))
-	for _, it := range data.Items {
+	for i, it := range data.Items {
 		title := infoClean(it.Title)
 		if title == "" {
-			continue
+			title = fmt.Sprintf("Artikel %d", i+1)
+			it.Title = title
 		}
 		detail := &RhinAPIDetail{Body: infoNewsArticleBody(it)}
-		if link := infoNewsURL(it.URL); link != "" {
+		if link := infoNewsURL(fallback(it.URL, it.Link)); link != "" {
 			detail.CTAs = []interactive.CTA{{Text: "Baca Berita", URL: link}}
 		}
 		choices = append(choices, RhinAPIChoice{Title: title, Detail: detail})
@@ -158,15 +160,15 @@ func infoNewsArticlePages(data rhinapiInfoData) []RhinAPIPage {
 	}
 	return []RhinAPIPage{{
 		Title:   "Berita",
-		Body:    uiCard("Berita", uiFact("Artikel", fmt.Sprintf("%d artikel tersedia. Pilih judul untuk melihat ringkasan dan tautan.", len(choices)))),
+		Body:    fmt.Sprintf("%d artikel tersedia. Pilih judul untuk membaca selengkapnya.", len(choices)),
 		Choices: choices,
+		Kind:    "Berita",
 	}}
 }
 
-// infoNewsCarouselCards returns 2..10 article cards only; single/overflow
-// results use infoNewsArticlePages so every article remains selectable.
+// A single article with a real photo uses the single-result transport.
 func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
-	if len(data.Items) < 2 || len(data.Items) > rhinapiCardMaxCards {
+	if len(data.Items) == 0 || len(data.Items) > rhinapiCardMaxCards {
 		return "", "", nil, false
 	}
 	var cards []rhinapiCard
@@ -175,8 +177,11 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 		if title == "" {
 			return "", "", nil, false
 		}
-		link := infoNewsURL(it.URL)
+		link := infoNewsURL(fallback(it.URL, it.Link))
 		image := rhinapiInfoSafeURL(it.ImageURL)
+		if image == "" {
+			image = rhinapiInfoSafeURL(it.Poster)
+		}
 		if image == "" {
 			image = rhinapiInfoSafeURL(infoItemField(it, "image_url", "image", "thumbnail"))
 		}
@@ -189,46 +194,36 @@ func infoNewsCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard,
 			card.MediaURLs = []string{image}
 		}
 		cards = append(cards, card)
-		if len(cards) > rhinapiCardMaxCards {
-			return "", "", nil, false
-		}
 	}
-	if len(cards) < 2 {
+	if len(cards) == 1 && (len(cards[0].MediaURLs) == 0 || cards[0].CTAURL == "") {
 		return "", "", nil, false
 	}
 	return "Berita", "", cards, true
 }
 
-func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
-	var cards []rhinapiCard
-	for _, it := range data.Stations {
+func infoRadioChoices(data rhinapiInfoData) []RhinAPIChoice {
+	var choices []RhinAPIChoice
+	for idx, it := range data.Stations {
 		name := infoClean(it.Name)
 		if name == "" {
 			name = infoClean(it.Title)
 		}
 		if name == "" {
-			continue
+			name = fmt.Sprintf("Stasiun %d", idx+1)
 		}
 		var meta []string
-		codec := infoClean(it.Codec)
-		if codec == "" {
-			codec = infoItemField(it, "codec")
-		}
-		if codec != "" {
-			meta = append(meta, uiFact("Codec", codec))
-		}
 		bitrate := infoClean(it.Bitrate)
 		if bitrate == "" || strings.EqualFold(bitrate, "unknown") {
 			bitrate = infoItemField(it, "bitrate")
 		}
 		if bitrate != "" && !strings.EqualFold(bitrate, "unknown") {
-			meta = append(meta, uiFact("Bitrate", bitrate+" kbps"))
+			meta = append(meta, uiFact("Kualitas suara", bitrate+" kbps"))
 		}
 		if popularity := infoItemField(it, "popularity"); popularity != "" {
-			meta = append(meta, uiFact("Popularitas", popularity))
+			meta = append(meta, uiFact("Popularitas", uiMetric(popularity)))
 		}
 		if tags := infoItemField(it, "tags"); tags != "" {
-			meta = append(meta, uiFact("Tag", tags))
+			meta = append(meta, uiFact("Genre", tags))
 		}
 		stream := rhinapiInfoSafeURL(it.StreamURL)
 		if stream == "" {
@@ -238,29 +233,26 @@ func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard
 		if home == "" {
 			home = rhinapiInfoSafeURL(infoItemField(it, "homepage", "situs"))
 		}
-		chunks := resultCardChunks(strings.Join(meta, "\n"))
-		for i, chunk := range chunks {
-			cardTitle := name
-			if len(chunks) > 1 {
-				cardTitle = fmt.Sprintf("%s %d/%d", name, i+1, len(chunks))
-			}
-			card := rhinapiCard{Title: cardTitle, Body: chunk}
-			if i == 0 {
-				switch {
-				case stream != "":
-					card.CTAURL, card.CTALabel = stream, "Putar Radio"
-				case home != "":
-					card.CTAURL, card.CTALabel = home, "Buka Situs"
-				}
-			}
-			cards = append(cards, card)
-			if len(cards) > rhinapiCardMaxCards {
-				return "", "", nil, false
-			}
+		links := catalogCTAs(stream, "Putar Radio")
+		if home != stream {
+			links = append(links, catalogCTAs(home, "Buka Situs")...)
 		}
+		choices = append(choices, RhinAPIChoice{Title: name, Detail: &RhinAPIDetail{Body: uiCard(name, meta...), CTAs: links}})
 	}
-	if len(cards) < 2 {
+	return choices
+}
+
+func infoRadioCarouselCards(data rhinapiInfoData) (string, string, []rhinapiCard, bool) {
+	if len(data.Stations) < 2 || len(data.Stations) > rhinapiCardMaxCards {
 		return "", "", nil, false
+	}
+	var cards []rhinapiCard
+	for _, choice := range infoRadioChoices(data) {
+		card := rhinapiCard{Title: choice.Title, Body: choice.Detail.Body, suppressBodyTitle: true}
+		if links := choice.Detail.CTAs; len(links) > 0 {
+			card.CTAURL, card.CTALabel, card.MoreCTAs = links[0].URL, links[0].Text, links[1:]
+		}
+		cards = append(cards, card)
 	}
 	return "Radio", "", cards, true
 }

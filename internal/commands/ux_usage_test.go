@@ -14,11 +14,11 @@ func TestUsageTextWrapsExamplesInInlineCommand(t *testing.T) {
 		[]string{"on", "off"})
 
 	for _, want := range []string{
-		"atur mode akses bot",
-		"\n\ncara pake:\n",
+		"Atur mode akses bot",
+		"\n\n*Cara Pakai*\n",
 		"- `!set public on`\n",
 		"- `!set public off`\n",
-		"\nalternatif: `on`, `off`",
+		"\n*Alternatif*: `on`, `off`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("usageText missing %q in:\n%s", want, got)

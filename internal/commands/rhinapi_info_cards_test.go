@@ -83,11 +83,11 @@ func TestRhinAPIInfoNewsAndRadioCardsUseCTAs(t *testing.T) {
 	if radioCards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("radio card missing generated header image")
 	}
-	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || !strings.Contains(body, "*Codec*: AAC") {
+	if body := radioCards[0].GetBody().GetText(); strings.Contains(body, "https://") || strings.Contains(body, "Codec") {
 		t.Errorf("radio card body = %q", body)
 	}
 	streamButtons := infoCarouselCardButtons(t, radioCards[0])
-	if len(streamButtons) != 1 || !strings.Contains(streamButtons[0].GetButtonParamsJSON(), `https://radio.example/one`) ||
+	if len(streamButtons) != 2 || !strings.Contains(streamButtons[1].GetButtonParamsJSON(), `"display_text":"Buka Situs"`) || !strings.Contains(streamButtons[0].GetButtonParamsJSON(), `https://radio.example/one`) ||
 		!strings.Contains(streamButtons[0].GetButtonParamsJSON(), `"display_text":"Putar Radio"`) {
 		t.Errorf("radio stream CTA = %v", streamButtons)
 	}
@@ -145,6 +145,23 @@ func TestRhinAPIInfoNewsCachedPickerPreservesAllArticlesAndCTA(t *testing.T) {
 	}
 }
 
+func TestRhinAPIInfoSingleNewsPhotoAndCTA(t *testing.T) {
+	const body = `{"data":{"items":[{"title":"Judul Utuh","link":"https://example.com/a","poster":"https://cdn.example/cover.png"}]}}`
+	deps, sender, reply := profileMediaDeps(t, body, &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}, nil)
+	if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{"kompas"}, reply, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 1 || len(reply.replies) != 0 {
+		t.Fatal("expected one photo result")
+	}
+	msg := sender.sent[0].msg
+	view := catalogInteractive(t, msg)
+	if view.GetHeader().GetImageMessage() == nil || view.GetCarouselMessage() != nil || strings.Count(view.GetHeader().GetTitle()+view.GetBody().GetText(), "Judul Utuh") != 1 {
+		t.Fatal("missing media, title echo or fake carousel")
+	}
+	assertResultCTA(t, msg, "Baca Berita", "https://example.com/a")
+}
+
 func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 	sender := &pickerTestSender{}
 	media := &profileCarouselMedia{profileFakeMedia: &profileFakeMedia{}}
@@ -174,7 +191,7 @@ func TestRhinAPIInfoGenericSectionsBuildCards(t *testing.T) {
 	if cards[0].GetHeader().GetImageMessage() == nil {
 		t.Error("gempa card missing generated header image")
 	}
-	if !strings.Contains(cards[0].GetBody().GetText(), "*Magnitudo*: 5.1") {
+	if !strings.Contains(cards[0].GetBody().GetText(), "*Magnitudo*: 5,1") {
 		t.Errorf("gempa card body = %q", cards[0].GetBody().GetText())
 	}
 	if err := infoTestCall(t, context.Background(), router, "cuaca", []string{"--adm4", "31.71"}, reply, false); err != nil {

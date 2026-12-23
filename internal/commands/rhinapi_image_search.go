@@ -31,7 +31,7 @@ import (
 
 const (
 	carigambarRoute     = "carigambar"
-	carigambarUsageText = "cari gambar SFW, pilih salah satu: bing, wallpaper, yande, konachan, google, pinterest, atau auto"
+	carigambarUsageText = "Cari gambar dari berbagai sumber"
 	carigambarMaxQ      = 100 // search.image q max_len in the contract spec
 	carigambarMaxJSON   = 4 << 20
 )
@@ -79,9 +79,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		if !carigambarSourceSet[source] {
-			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
-				prefix+"carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]",
-				prefix+"carigambar bing pemandangan --geser 3 --page 2")}
+			return &dispatch.UsageError{Message: carigambarUsage(prefix, "bing")}
 		}
 		if sc.deps.RhinAPI == nil {
 			return unavailable()
@@ -91,14 +89,12 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		// library default of five (approved new-source contract).
 		q := search.ParseArgs(stripBatchFlags(rest), 1)
 		if q.Text == "" {
-			return &dispatch.UsageError{Message: searchUsage(carigambarUsageText,
-				prefix+"carigambar "+source+" [kata kunci]",
-				prefix+"carigambar "+source+" pemandangan --geser 3")}
+			return &dispatch.UsageError{Message: carigambarUsage(prefix, source)}
 		}
 		// This route is SFW-only. Reject the flags explicitly instead of
 		// silently dropping a user's NSFW request, and reuse no consent guard.
 		if q.NSFW || q.Confirm {
-			return &dispatch.UsageError{Message: "carigambar cuma nampilin hasil aman (SFW) ya; --nsfw/--confirm ga dipakai di sini."}
+			return &dispatch.UsageError{Message: "carigambar cuma nampilin gambar yang aman ya. coba lagi tanpa opsi tambahan itu."}
 		}
 
 		if utf8.RuneCountInString(q.Text) > carigambarMaxQ {
@@ -144,7 +140,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		}
 		results := carigambarResults(source, items, q.Amount)
 		if len(results) == 0 {
-			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
+			return &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil. coba ubah kata kunci atau ulangi nanti ya."}
 		}
 
 		// The service reports an actual end; a full-looking page must not offer
@@ -163,7 +159,7 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 		pager := searchPager{text: source + " " + q.Text, amount: q.Amount, page: q.Page}
 		// One gateway call has happened; a later failure must not be replayed.
 		cc.MarkNoRetry()
-		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Cari Gambar "+source, q.Text,
+		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "", "Gambar dari "+labelFor(imageSourceLabels, source).title, q.Text,
 			results, 0, pager, hasNext, 0); err != nil {
 			return providerFailureNote(fmt.Errorf("carigambar: %w", err))
 		}
@@ -177,27 +173,37 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 // the catalog families' showMenu).
 func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.CommandContext) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	usage := searchUsage(carigambarUsageText,
-		prefix+"carigambar <bing|wallpaper|yande|konachan|google|pinterest|auto> [kata kunci]")
 	if sc.deps == nil || sc.deps.RhinAPIPicker == nil {
-		return &dispatch.UsageError{Message: usage}
+		return &dispatch.UsageError{Message: carigambarUsage(prefix, "bing")}
 	}
 	choices := make([]RhinAPIChoice, 0, len(carigambarSources))
-	// RawArgs is the source ALONE: the nested dispatcher already prefixes
-	// Command (carigambar), so "carigambar <source>" would become a duplicate
-	// command and an unknown source. A source-only
-	// tap answers the guidance usage without any fetch (free).
+	// Show a source-specific example locally: no query means no paid fetch.
 	for _, source := range carigambarSources {
+		label := labelFor(imageSourceLabels, source)
 		choices = append(choices, RhinAPIChoice{
-			Title:   source,
-			Command: carigambarRoute,
-			RawArgs: source,
+			Title:       label.title,
+			Description: label.purpose,
+			Detail:      &RhinAPIDetail{Body: uiJoin(uiFact("Contoh", uiCommand(prefix+"carigambar "+source+" pemandangan")), "Ganti pemandangan dengan kata kunci yang ingin dicari.")},
 		})
 	}
-	if err := sc.deps.RhinAPIPicker.Offer(ctx, cc, "Cari Gambar", usage, choices); err != nil {
+	if err := sc.deps.RhinAPIPicker.Offer(ctx, cc, "Cari Gambar", "Pilih sumber untuk melihat contoh pencarian.", choices); err != nil {
 		return err
 	}
 	return &dispatch.UsageError{Message: ""}
+}
+
+// carigambarUsage names every source and how to ask for more than one image.
+func carigambarUsage(prefix, source string) string {
+	names := make([]string, 0, len(carigambarSources))
+	for _, name := range carigambarSources {
+		names = append(names, uiCommand(name))
+	}
+	return uiJoin(
+		commandUsage(carigambarUsageText+".",
+			prefix+"carigambar "+source+" <kata kunci>",
+			prefix+"carigambar "+source+" pemandangan --geser 3 (tampilkan 3 gambar)"),
+		uiFact("Sumber", strings.Join(names, ", ")),
+	)
 }
 
 // splitCarigambarSource takes the leading source word out of the raw args.
@@ -232,7 +238,7 @@ var carigambarMoebooruSources = map[string]bool{"yande": true, "konachan": true}
 // can enforce it, while the local rating policy below still fails closed.
 //
 // Rating policy (fail closed):
-//   - yande/konachan: only "s" (the Moebooru safe marker); a missing or other
+//   - yande/konachan: "s" (Moebooru safe) or an explicit safe/general rating; a missing or other
 //     rating is dropped rather than guessed safe.
 //   - bing/wallpaper/google/pinterest/auto: g/general/safe or a missing rating;
 //     "s" is NOT safe here and is dropped, as are q/questionable, sensitive
@@ -280,9 +286,9 @@ func carigambarResults(source string, items []carigambarItem, limit int) []searc
 		}
 		title := strings.TrimSpace(item.Title)
 		if title == "" {
-			title = fmt.Sprintf("%s #%d", source, len(out)+1)
+			title = fmt.Sprintf("Gambar %d", len(out)+1)
 		}
-		out = append(out, search.Result{URL: imageURL, Source: pageURL, Title: title, Body: carigambarBody(rating, f)})
+		out = append(out, search.Result{URL: imageURL, Source: pageURL, Title: title, Body: carigambarBody(f)})
 		if len(out) >= limit {
 			break
 		}
@@ -293,7 +299,7 @@ func carigambarResults(source string, items []carigambarItem, limit int) []searc
 func carigambarSafeRating(source, rating string) bool {
 	lr := strings.ToLower(strings.TrimSpace(rating))
 	if carigambarMoebooruSources[source] {
-		return lr == "s"
+		return lr == "s" || lr == "safe" || lr == "general" || lr == "g"
 	}
 	switch lr {
 	case "", "g", "general", "safe":
@@ -305,13 +311,10 @@ func carigambarSafeRating(source, rating string) bool {
 
 // carigambarBody renders reported attribution (rating/score/creator/license)
 // without dropping required credit. Empty fields are omitted.
-func carigambarBody(rating string, fields map[string]any) string {
+func carigambarBody(fields map[string]any) string {
 	parts := make([]string, 0, 4)
-	if r := strings.TrimSpace(rating); r != "" {
-		parts = append(parts, "Rating: "+r)
-	}
 	if score := carigambarFieldString(fields, "score"); score != "" {
-		parts = append(parts, "Skor: "+score)
+		parts = append(parts, uiFact("Skor", uiMetric(score)))
 	}
 	if creator := carigambarFieldText(fields, "creator"); creator != "" {
 		parts = append(parts, "Oleh: "+creator)

@@ -143,8 +143,10 @@ func TestSetPlanMentionWritesPlanOnly(t *testing.T) {
 	env := ownerEnv("setplan", "@6281234567890", "pro")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "Pro") || !strings.Contains(out, "1800") {
-		t.Fatalf("setplan reply = %q", out)
+	for _, want := range []string{"*Pengguna*: 6281234567890", "*Paket*: Pro", "*Kredit per 12 jam*: 1.800", "*Harga*: Rp35.000/bulan"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("setplan reply missing %q: %q", want, out)
+		}
 	}
 	p, err := h.db.GetProfile(context.Background(), ownerTargetJID)
 	if err != nil {
@@ -179,7 +181,7 @@ func TestSetPlanRejectsOwnerPlanAndInvalidPlan(t *testing.T) {
 func TestSetPlanMissingTargetShowsTutorial(t *testing.T) {
 	h := newOwnerHarness(t)
 	out := h.reply(ownerEnv("setplan", "pro"))
-	if !strings.Contains(out, "tag/reply/isi nomor") || !strings.Contains(out, ".setplan 08xxxxxxxxxx pro") {
+	if !strings.Contains(out, "atau isi nomornya dulu ya") || !strings.Contains(out, ".setplan 08xxxxxxxxxx pro") {
 		t.Fatalf("missing target reply = %q", out)
 	}
 	// Never mutates the sender as a fallback (v1 tutorial behaviour).
@@ -235,7 +237,7 @@ func TestAddCreditRejectsMissingOrInvalidAmount(t *testing.T) {
 			env := ownerEnv("addcredit", tc.args...)
 			env.MentionedJIDs = []string{ownerTargetJID}
 			out := h.reply(env)
-			if !strings.Contains(out, "tag/reply/isi nomor") {
+			if !strings.Contains(out, "atau isi nomornya dulu ya") {
 				t.Fatalf("reply = %q, want the usage tutorial", out)
 			}
 			if _, err := h.db.GetProfile(context.Background(), ownerTargetJID); !errors.Is(err, store.ErrNotFound) {
@@ -262,7 +264,7 @@ func TestAddCreditRejectsOverMaxBound(t *testing.T) {
 func TestAddCreditNeverTreatsAmountAsTarget(t *testing.T) {
 	h := newOwnerHarness(t)
 	out := h.reply(ownerEnv("addcredit", "100"))
-	if !strings.Contains(out, "tag/reply/isi nomor") {
+	if !strings.Contains(out, "atau isi nomornya dulu ya") {
 		t.Fatalf("bare amount reply = %q", out)
 	}
 	total, err := h.db.CountProfiles(context.Background())
@@ -281,7 +283,7 @@ func TestSetAffinityNonOwnerCannotGetSoulbound(t *testing.T) {
 	env := ownerEnv("setaffinity", "@628777777777", "soulbound")
 	env.MentionedJIDs = []string{otherTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "soulbound khusus owner") {
+	if !strings.Contains(out, "soulbound cuma buat owner") {
 		t.Fatalf("non-owner soulbound reply = %q", out)
 	}
 	if _, err := h.db.GetProfile(context.Background(), otherTargetJID); !errors.Is(err, store.ErrNotFound) {
@@ -324,7 +326,7 @@ func TestSetAffinityNilVerifierFailsClosed(t *testing.T) {
 	if err := route.Spec.Handler(context.Background(), cc); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "soulbound khusus owner") {
+	if out := h.msgr.replies[len(h.msgr.replies)-1]; !strings.Contains(out, "soulbound cuma buat owner") {
 		t.Fatalf("nil verifier reply = %q", out)
 	}
 }
@@ -334,7 +336,7 @@ func TestSetAffinityInvalidTierListsChoices(t *testing.T) {
 	env := ownerEnv("setaffinity", "@6281234567890", "bestie")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "tier ga valid") || !strings.Contains(out, "inseparable") {
+	if !strings.Contains(out, "tingkat itu ga ada") || !strings.Contains(out, "inseparable") {
 		t.Fatalf("invalid tier reply = %q", out)
 	}
 }
@@ -382,7 +384,7 @@ func TestResetCreditRestoresAllowanceKeepsBalance(t *testing.T) {
 	env := ownerEnv("resetcredit", "@6281234567890")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "ga disentuh") {
+	if !strings.Contains(out, "saldo isi ulangnya ga berubah") {
 		t.Fatalf("resetcredit reply = %q", out)
 	}
 	p, err := h.db.GetProfile(ctx, ownerTargetJID)
@@ -409,7 +411,7 @@ func TestResetCreditMissingProfile(t *testing.T) {
 	h := newOwnerHarness(t)
 	env := ownerEnv("resetlimit", "@6281234567890")
 	env.MentionedJIDs = []string{ownerTargetJID}
-	if out := h.reply(env); !strings.Contains(out, "belum punya profil") {
+	if out := h.reply(env); !strings.Contains(out, "belum tercatat") {
 		t.Fatalf("missing profile reply = %q", out)
 	}
 }
@@ -430,32 +432,22 @@ func TestListUserPagesAreBounded(t *testing.T) {
 	if strings.Count(complete, "@s.whatsapp.net") != 0 {
 		t.Fatalf("listuser leaked raw JIDs: %q", complete)
 	}
-	if n := strings.Count(complete, "Plan:"); n != listPageSize+3 {
+	if n := strings.Count(complete, "*Paket*:"); n != listPageSize+3 {
 		t.Fatalf("complete rows = %d, want %d", n, listPageSize+3)
 	}
 	if strings.Contains(complete, ".listuser 2") {
 		t.Fatalf("complete list advertised another page: %q", complete)
 	}
-	if !strings.HasPrefix(complete, "*Daftar User*") {
+	if !strings.HasPrefix(complete, "*Daftar Pengguna*") {
 		t.Fatalf("complete list missing bold heading: %q", complete)
 	}
 	if strings.Contains(complete, "- 1.") || !strings.Contains(complete, "\n1. ") {
 		t.Fatalf("numbering is double-bulleted or missing: %q", complete)
 	}
-	// Explicit page compatibility stays bounded.
-	first := h.reply(ownerEnv("listuser", "1"))
-	if n := strings.Count(first, "Plan:"); n != listPageSize {
-		t.Fatalf("page 1 rows = %d, want %d", n, listPageSize)
-	}
-	if !strings.Contains(first, ".listuser 2") {
-		t.Fatalf("page 1 missing next-page hint: %q", first)
-	}
-	second := h.reply(ownerEnv("listuser", "2"))
-	if n := strings.Count(second, "Plan:"); n != 3 {
-		t.Fatalf("page 2 rows = %d, want 3", n)
-	}
-	if strings.Contains(second, ".listuser 3") {
-		t.Fatalf("last page advertised another page: %q", second)
+	for _, legacy := range []string{"1", "2"} {
+		if h.reply(ownerEnv("listuser", legacy)) != complete {
+			t.Fatal("legacy invocation cropped or reordered the roster")
+		}
 	}
 }
 
@@ -490,11 +482,11 @@ func TestListUserTraceableIdentity(t *testing.T) {
 func TestListUserRejectsBadPage(t *testing.T) {
 	h := newOwnerHarness(t)
 	for _, arg := range []string{"0", "-2", "abc"} {
-		if out := h.reply(ownerEnv("listuser", arg)); !strings.Contains(out, "nomor halaman") {
+		if out := h.reply(ownerEnv("listuser", arg)); !strings.Contains(out, "listuser banned") || strings.Contains(out, "halaman") {
 			t.Fatalf("page %q reply = %q", arg, out)
 		}
 	}
-	if out := h.reply(ownerEnv("listuser", "9999")); !strings.Contains(out, "halaman kegedean") {
+	if out := h.reply(ownerEnv("listuser", "9999")); !strings.Contains(out, "listuser afk") || strings.Contains(out, "*Paket*:") {
 		t.Fatalf("huge page reply = %q", out)
 	}
 }
@@ -513,7 +505,7 @@ func TestBannedSetsDeadlineAndPreservesExtraJSON(t *testing.T) {
 	env := ownerEnv("banned", "@6281234567890", "2h")
 	env.MentionedJIDs = []string{ownerTargetJID}
 	out := h.reply(env)
-	if !strings.Contains(out, "dibanned") || !strings.Contains(out, "2h") {
+	if !strings.Contains(out, "diblokir") || !strings.Contains(out, "2 jam") {
 		t.Fatalf("banned reply = %q", out)
 	}
 	p, err := h.db.GetProfile(ctx, ownerTargetJID)
@@ -531,7 +523,7 @@ func TestBannedSetsDeadlineAndPreservesExtraJSON(t *testing.T) {
 	}
 
 	h.msgr.replies = nil
-	if out := h.reply(ownerEnv("unbanned", "@6281234567890")); !strings.Contains(out, "dicabut") {
+	if out := h.reply(ownerEnv("unbanned", "@6281234567890")); !strings.Contains(out, "udah gua cabut") {
 		t.Fatalf("unbanned reply = %q", out)
 	}
 	p, err = h.db.GetProfile(ctx, ownerTargetJID)
@@ -551,7 +543,7 @@ func TestBannedRequiresValidDuration(t *testing.T) {
 	for _, arg := range []string{"lama", "0d", "5x"} {
 		env := ownerEnv("banned", "@6281234567890", arg)
 		env.MentionedJIDs = []string{ownerTargetJID}
-		if out := h.reply(env); !strings.Contains(out, "tag/reply/isi nomor") {
+		if out := h.reply(env); !strings.Contains(out, "atau isi nomornya dulu ya") {
 			t.Fatalf("duration %q reply = %q", arg, out)
 		}
 	}
@@ -561,7 +553,7 @@ func TestUnbannedMissingProfile(t *testing.T) {
 	h := newOwnerHarness(t)
 	env := ownerEnv("unbanned", "@6281234567890")
 	env.MentionedJIDs = []string{ownerTargetJID}
-	if out := h.reply(env); !strings.Contains(out, "belum punya profil") {
+	if out := h.reply(env); !strings.Contains(out, "belum tercatat") {
 		t.Fatalf("unbanned missing reply = %q", out)
 	}
 }

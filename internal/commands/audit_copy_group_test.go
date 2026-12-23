@@ -76,7 +76,7 @@ func TestAuditCopyGameWithoutRendererIsRefunded(t *testing.T) {
 	if n := h.msgr.replies.Load(); n != 1 {
 		t.Fatalf("replies = %d (%q), want exactly one hint", n, h.msgr.texts)
 	}
-	if !strings.Contains(h.msgr.texts[0], "*GAME*") {
+	if !strings.Contains(h.msgr.texts[0], "*Pilihan Game*") {
 		t.Fatalf("hint = %q, want the game help", h.msgr.texts[0])
 	}
 	if n := h.commandCount(t); n != 0 {

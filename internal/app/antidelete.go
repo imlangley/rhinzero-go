@@ -319,12 +319,15 @@ func antideleteBody(senderJID, pushName string, leaf *waE2E.Message) string {
 	if strings.TrimSpace(pushName) == "" {
 		name = user
 	}
-	return "*anti delete*\n\nuser: " + user + " / " + name + "\ntipe: " + antideleteTypeLabel(leaf)
+	if name != user {
+		user += " · " + name
+	}
+	return "*Pesan Dihapus*\n- *Pengirim*: " + user + "\n- *Jenis*: " + antideleteTypeLabel(leaf)
 }
 
 // antideleteNoteText is v1's locale antiDeleteNote (id.js:513), with the live
 // command prefix so no-prefix mode renders `off antidelete`.
 func antideleteNoteText(prefix string) string {
 	prefix = strings.TrimSpace(prefix)
-	return "matiin: " + prefix + "off antidelete (admin doang)"
+	return "Admin dapat menonaktifkan fitur ini dengan `" + prefix + "off antidelete`."
 }

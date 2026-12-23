@@ -411,27 +411,27 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 	}
 	specs := []dispatch.RouteSpec{
 		{Name: "menu", Aliases: []string{"m", "commands", "help", "guide", "panduan", "cara"}, Category: "umum", AllowReaction: true,
-			Description: "daftar semua perintah", Handler: deps.menu()},
+			Description: "Buka menu utama", Handler: deps.menu()},
 		{Name: "allmenu", Category: "umum", AllowReaction: true,
-			Description: "daftar semua perintah (teks)", Handler: deps.menuAll()},
+			Description: "Daftar lengkap semua perintah tanpa tombol", Handler: deps.menuAll()},
 		{Name: "menuall", Category: "umum", AllowReaction: true,
-			Description: "daftar semua perintah (teks)", Handler: deps.menuAll()},
+			Description: "Daftar lengkap tanpa tombol, sama dengan allmenu", Handler: deps.menuAll()},
 		{Name: "setthumb", Aliases: []string{"setvideo"}, Category: "owner", OwnerOnly: true,
-			Description: "atur media menu (owner)", Handler: deps.setMenuMedia()},
+			Description: "Atur gambar menu", Handler: deps.setMenuMedia()},
 		{Name: "owner", Aliases: []string{"ownercontact", "kontakowner", "contactowner", "ownercontacts"}, Category: "umum",
-			Description: "kontak owner bot", Handler: deps.ownerContacts()},
+			Description: "Kontak pemilik bot", Handler: deps.ownerContacts()},
 		{Name: "about", Aliases: []string{"info", "ping", "runtime"}, Category: "umum",
-			Description: "info bot, versi & latensi", Handler: deps.about()},
+			Description: "Info dan kecepatan bot", Handler: deps.about()},
 		{Name: "profile", Aliases: []string{"limit", "credit", "credits", "me", "status", "myplan", "balance", "cek", "whoami", "prof", "saldo"}, Category: "umum",
-			Description: "status credit & affinity lu", Handler: deps.profile()},
+			Description: "Lihat kredit dan affinity", Handler: deps.profile()},
 		{Name: "pricing", Aliases: []string{"plan", "plans", "topup", "buycredit"}, Category: "umum",
-			Description: "daftar harga plan & topup", Handler: deps.pricing()},
+			Description: "Harga paket dan isi ulang", Handler: deps.pricing()},
 		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp", "aff", "cekaffinity"}, Category: "umum",
-			Description: "ladder affinity & XP", Handler: deps.affinity()},
+			Description: "Tingkatan affinity dan XP", Handler: deps.affinity()},
 		{Name: "set", Category: "owner", OwnerOnly: true,
-			Description: "pengaturan runtime bot (owner)", Handler: deps.set()},
+			Description: "Atur bot", Handler: deps.set()},
 		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum", AllowReaction: true,
-			Description: "hapus pesan bot yang di-reply", Handler: deps.del()},
+			Description: "Hapus pesan bot yang dibalas", Handler: deps.del()},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -599,22 +599,20 @@ func (dp *Deps) ownerContacts() dispatch.HandlerFunc {
 
 func (dp *Deps) about() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		version, commit, goVer := buildinfo.Summary()
+		version, _, _ := buildinfo.Summary()
 		uptime := "baru aja nyala"
 		if !dp.StartedAt.IsZero() {
 			uptime = formatDuration(time.Since(dp.StartedAt))
 		}
 		latency := "-"
 		if snap := cc.Timer.Snapshot(); snap != nil {
-			latency = fmt.Sprintf("%.1f ms", float64(snap["total"])/1000)
+			latency = uiMetric(fmt.Sprintf("%.1f", float64(snap["total"])/1000)) + " ms"
 		}
 		botName := dp.botDisplayName()
 		text := uiCard(botName,
 			uiFact("Versi", version),
-			uiFact("Commit", commit),
-			uiFact("Go", goVer),
-			uiFact("Uptime", uptime),
-			uiFact("Latensi dispatch", latency),
+			uiFact("Lama aktif", uptime),
+			uiFact("Waktu respons", latency),
 		)
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 	}
@@ -665,7 +663,7 @@ func (dp *Deps) profile() dispatch.HandlerFunc {
 }
 
 func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayName string, isGroup bool, ownerName string) string {
-	phone := "Unknown"
+	phone := "Belum diketahui"
 	if st.JID != "" {
 		phone = maskJIDUser(st.JID)
 	}
@@ -675,40 +673,42 @@ func renderProfile(st credits.UserCreditStatus, isOwner bool, xp int64, displayN
 	rows := []string{
 		uiFact("Nama", displayName),
 		uiFact("Nomor", phone),
-		uiFact("Status", map[bool]string{true: "Owner", false: "User"}[isOwner]),
+		uiFact("Status", map[bool]string{true: "Pemilik bot", false: "Pengguna"}[isOwner]),
 	}
 	if st.Plan != "" || st.Unlimited {
-		rows = append(rows, uiFact("Plan", st.PlanName))
+		rows = append(rows, uiFact("Paket", st.PlanName))
 		if st.Unlimited {
-			rows = append(rows, uiFact("Credit", "unlimited"))
+			rows = append(rows, uiFact("Kredit", "Tanpa batas"))
 		} else {
 			rows = append(rows,
-				uiFact("Credit", creditLine(st)),
-				uiFact("Topup", fmt.Sprintf("%d", st.TopupBalance)),
-				uiFact("Total sisa", fmt.Sprintf("%d", st.TotalRemaining)),
+				uiFact("Kredit", creditLine(st)),
+				uiFact("Isi ulang", uiMetric(fmt.Sprint(st.TopupBalance))),
+				uiFact("Total sisa", uiMetric(fmt.Sprint(st.TotalRemaining))),
 			)
 		}
 	}
 	rows = append(rows,
-		uiFact("Affinity", affinityLabel(st)),
-		uiFact("XP", fmt.Sprintf("%d", xp)),
-		uiFact("Total Chat", fmt.Sprintf("%d", st.AIUsageCount)),
+		uiFact("Kedekatan", affinityLabel(st)),
+		uiFact("XP", uiMetric(fmt.Sprint(xp))),
+		uiFact("Total chat", uiMetric(fmt.Sprint(st.AIUsageCount))),
 	)
 	if isGroup {
-		rows = append(rows, uiFact("Chat Type", "Group"))
+		rows = append(rows, uiFact("Jenis chat", "Grup"))
 	} else {
-		rows = append(rows, uiFact("Chat Type", "Private"))
+		rows = append(rows, uiFact("Jenis chat", "Pribadi"))
 	}
 	if isOwner {
-		rows = append(rows, fmt.Sprintf("owner terverifikasi (%s)", ownerName))
+		rows = append(rows, uiFact("Pemilik terverifikasi", ownerName))
 	}
 	if st.Affinity.NextTier != "" {
-		rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))
+		rows = append(rows, uiFact("Tingkat berikutnya", fmt.Sprintf("%s (%s XP lagi)", st.Affinity.NextTier, uiMetric(fmt.Sprint(st.Affinity.XPToNext)))))
 	} else {
-		rows = append(rows, uiFact("Next", "udah mentok"))
+		rows = append(rows, uiFact("Tingkat", "Tertinggi"))
 	}
-	rows = append(rows, uiFact("Reset", st.Window.NextResetLabel))
-	return uiCard("STATUS", rows...)
+	if !isGroup && st.Window.NextResetLabel != "" {
+		rows = append(rows, uiFact("Pembaruan kredit", st.Window.NextResetLabel))
+	}
+	return uiCard("Profil Pengguna", rows...)
 }
 
 // creditLine is v1 creditLineFor: used/limit with the affinity bonus spelled
@@ -741,7 +741,7 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 	sort.Slice(plans, func(i, j int) bool { return plans[i].Price < plans[j].Price })
 	planRows := make([]string, 0, len(plans))
 	for _, p := range plans {
-		planRows = append(planRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)))
+		planRows = append(planRows, uiFact(p.Name, fmt.Sprintf("Rp%s · %s kredit harian", uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.CreditLimit)))))
 	}
 	pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
 	for _, p := range credits.TopupPackages {
@@ -750,12 +750,12 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
 	topupRows := make([]string, 0, len(pkgs))
 	for _, p := range pkgs {
-		topupRows = append(topupRows, uiItem(fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)))
+		topupRows = append(topupRows, uiFact(p.Name, fmt.Sprintf("Rp%s · %s kredit permanen", uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.Credit)))))
 	}
 	text := uiJoin(
-		uiCard("PAKET", planRows...),
-		uiCard("TOPUP", topupRows...),
-		uiNote("Topup credit ga ikut reset."),
+		uiCard("Paket", planRows...),
+		uiCard("Isi Ulang", topupRows...),
+		uiNote("Kredit isi ulang tidak kedaluwarsa saat kuota diperbarui."),
 	)
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
@@ -770,18 +770,18 @@ func (dp *Deps) affinity() dispatch.HandlerFunc {
 		}
 		rows := []string{
 			uiFact("level", affinityLabel(st)),
-			uiFact("XP", fmt.Sprintf("%d", st.XP)),
+			uiFact("XP", uiMetric(fmt.Sprint(st.XP))),
 		}
 		if st.Affinity.NextTier != "" {
-			rows = append(rows, uiFact("Next", fmt.Sprintf("%s (%d XP lagi)", st.Affinity.NextTier, st.Affinity.XPToNext)))
+			rows = append(rows, uiFact("Berikutnya", fmt.Sprintf("%s (%s XP lagi)", tierLabel(string(st.Affinity.NextTier)), uiMetric(fmt.Sprint(st.Affinity.XPToNext)))))
 		}
 		ladder := make([]string, 0)
 		for _, t := range ladderRows(dp.Tiers) {
-			ladder = append(ladder, uiItem(fmt.Sprintf("%s - %d XP", t.label, t.threshold)))
+			ladder = append(ladder, uiFact(t.label, uiMetric(fmt.Sprint(t.threshold))+" XP"))
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, uiJoin(
-			uiCard("AFFINITY", rows...),
-			uiCard("TANGGA", ladder...),
+			uiCard("Kedekatan", rows...),
+			uiCard("Tingkatan", ladder...),
 			uiNote("Soulbound khusus owner, ga bisa dicapai pake XP."),
 		))
 	}
@@ -890,17 +890,26 @@ func sameUserJID(a, b string) bool {
 }
 
 func formatDuration(d time.Duration) string {
-	d = d.Truncate(time.Minute)
-	days := int64(d / (24 * time.Hour))
-	d -= time.Duration(days) * 24 * time.Hour
-	hours := int64(d / time.Hour)
-	minutes := int64((d % time.Hour) / time.Minute)
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd %dh %dm", days, hours, minutes)
-	case hours > 0:
-		return fmt.Sprintf("%dh %dm", hours, minutes)
-	default:
-		return fmt.Sprintf("%dm", minutes)
+	if d < time.Minute {
+		return "kurang dari 1 menit"
 	}
+	return durationWords(d.Truncate(time.Minute))
+}
+
+// durationWords spells a duration in Indonesian and skips the zero parts.
+func durationWords(d time.Duration) string {
+	parts := make([]string, 0, 4)
+	for _, unit := range []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "hari"}, {time.Hour, "jam"}, {time.Minute, "menit"}, {time.Second, "detik"}} {
+		if n := d / unit.size; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, unit.name))
+			d -= n * unit.size
+		}
+	}
+	if len(parts) == 0 {
+		return "beberapa detik"
+	}
+	return strings.Join(parts, " ")
 }

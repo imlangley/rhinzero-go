@@ -88,6 +88,7 @@ type rhinapiInfoItem struct {
 	URL         string            `json:"url"`
 	Link        string            `json:"link"`
 	ImageURL    string            `json:"image_url"`
+	Poster      string            `json:"poster"`
 	StreamURL   string            `json:"stream_url"`
 	Homepage    string            `json:"homepage"`
 	Date        string            `json:"date"`
@@ -176,46 +177,8 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 		return errors.New("commands: shared RhinAPI picker is required")
 	}
 	i := &rhinapiInfo{deps: deps, picker: deps.RhinAPIPicker}
-	specs := []rhinapiInfoSpec{
-		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca.", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: func(map[string]string) []string { return []string{"q"} }, menu: []string{"{c}cuaca <nama/lokasi>", "contoh: {c}cuaca Yogyakarta", "bisa juga: {c}cuaca --q Yogyakarta"}},
-		{name: "gempa", capability: "info.earthquake", route: "/v1/info/earthquake", category: "info", descr: "Gempa terkini.", noMenu: true},
-		{name: "libur", capability: "info.holiday", route: "/v1/info/holiday", category: "info", descr: "Kalender hari libur.", flags: []rhinapiInfoFlag{{name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}}, positional: fixedInfoPositional("date"), menu: []string{"{c}libur 2026", "{c}libur 2026-12", "{c}libur 2026-12-16"}},
-		{name: "krl", capability: "info.krl", route: "/v1/info/krl", category: "info", descr: "Jadwal KRL.", flags: []rhinapiInfoFlag{{name: "from", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "to", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "station", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("from", "to", "station"), menu: []string{"{c}krl --from <stasiun> --to <stasiun>", "{c}krl --station <stasiun>"}},
-		{name: "tv", capability: "info.tv", route: "/v1/info/tv", category: "info", descr: "Jadwal TV.", flags: []rhinapiInfoFlag{{name: "channel", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("channel"), menu: []string{"{c}tv --channel <nama>", "{c}tv <nama channel>"}},
-		{name: "berita", capability: "info.news", route: "/v1/info/news", category: "info", descr: "Berita terkini.", flags: []rhinapiInfoFlag{{name: "source", maxLen: 32, required: true, enum: []string{"kompas", "cnn", "antara", "liputan6", "cnbc", "merdeka", "tribunnews", "suara", "sindonews", "jkt48", "anime"}}, {name: "q", maxLen: 100}}, positional: fixedInfoPositional("source", "q"), menu: []string{"{c}berita <kanal> [query]", "pilihan: kompas, cnn, antara, liputan6, cnbc, merdeka, tribunnews, suara, sindonews, jkt48, anime"}},
-		{name: "shalat", capability: "info.prayer", route: "/v1/info/prayer", category: "religi", descr: "Waktu shalat dan daftar kota.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"schedule", "cities"}}, {name: "city", maxLen: 64}, {name: "date", maxLen: 10, pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`}}, positional: fixedInfoPositional("mode", "city", "date"), menu: []string{"{c}shalat cities", "{c}shalat schedule <city> [date]"}},
-		{name: "quran", capability: "info.quran", route: "/v1/info/quran", category: "religi", descr: "Al-Qur'an.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"surah-list", "surah", "tafsir", "search", "daily"}}, {name: "number", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "q", maxLen: 100}}, positional: func(f map[string]string) []string {
-			switch f["mode"] {
-			case "search":
-				return []string{"mode", "q"}
-			case "daily", "surah-list":
-				return []string{"mode"}
-			default:
-				return []string{"mode", "number"}
-			}
-		}, menu: []string{"{c}quran surah-list", "{c}quran surah <number>", "{c}quran tafsir <number>", "{c}quran search <query>", "{c}quran daily"}},
-		{name: "hadis", capability: "info.hadith", route: "/v1/info/hadith", category: "religi", descr: "Hadis.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"books", "hadith", "search"}}, {name: "book", maxLen: 64, pattern: `^[A-Za-z0-9._-]{1,64}$`}, {name: "number", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "q", maxLen: 100}}, positional: func(f map[string]string) []string {
-			switch f["mode"] {
-			case "books":
-				return []string{"mode"}
-			case "search":
-				return []string{"mode", "q"}
-			default:
-				return []string{"mode", "book", "number"}
-			}
-		}, menu: []string{"{c}hadis books", "{c}hadis hadith <book> <number>", "{c}hadis search <query>"}},
-		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Teks islami.", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{"{c}islami <doa|wirid|khutbah|maulid|tahlil> [kategori]", "contoh: `{c}islami doa ilmu`, `{c}islami doa` buat pilih kategori.", "alias: {c}islamic"}},
-		{name: "kitab", capability: "info.scripture", route: "/v1/info/scripture", category: "religi", descr: "Cari ayat kitab.", flags: []rhinapiInfoFlag{{name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("q"), menu: []string{"{c}kitab <query>", "alias: {c}alkitab"}},
-		{name: "lokasi", capability: "info.place", route: "/v1/info/place", category: "info", descr: "Cari tempat/wilayah.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, required: true, enum: []string{"country", "city", "postal"}}, {name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("mode", "q"), menu: []string{"{c}lokasi <country|city|postal> <query>"}},
-		{name: "bola", capability: "info.football", route: "/v1/info/football", category: "info", descr: "Skor dan jadwal bola.", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"tv", "live"}}}, positional: fixedInfoPositional("mode"), menu: []string{"{c}bola tv", "{c}bola live"}},
-		{name: "kripto", capability: "info.crypto", route: "/v1/info/crypto", category: "info", descr: "Harga kripto; bukan nasihat investasi.", flags: []rhinapiInfoFlag{{name: "q", maxLen: 32, required: true}}, positional: fixedInfoPositional("q"), menu: []string{"{c}kripto <query>", "data harga, bukan rekomendasi."}},
-		{name: "primbon", capability: "info.primbon", route: "/v1/info/primbon", category: "hiburan", descr: "Primbon (hiburan).", flags: []rhinapiInfoFlag{{name: "type", maxLen: 32, required: true, enum: []string{"zodiak", "artinama", "tafsirmimpi", "nomorhoki", "ramalanjodoh", "ramalanjodohbali", "rejeki-hoki-weton", "sifat-usaha-bisnis", "kecocokan-nama-pasangan"}}, {name: "q", maxLen: 100}, {name: "name", maxLen: 100}, {name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}, {name: "partner", maxLen: 100}}, menu: []string{"{c}primbon --type zodiak --date YYYY-MM-DD", "{c}primbon --type artinama --name <name>", "{c}primbon --type kecocokan-nama-pasangan --name <name> --partner <name>"}},
-		{name: "radio", capability: "radio.stations", route: "/v1/radio/stations", category: "info", descr: "Daftar stasiun radio.", flags: []rhinapiInfoFlag{{name: "tag", maxLen: 32}, {name: "q", maxLen: 100}}, positional: fixedInfoPositional("tag", "q"), menu: []string{"daftar stasiun baru diambil setelah kasih --tag atau --q.", "{c}radio --tag <tag> atau {c}radio --q <nama>"}},
-		{name: "random", capability: "random.item", route: "/v1/random/item", category: "info", descr: "Kutipan anime, kucing, atau makanan.", flags: []rhinapiInfoFlag{{name: "source", maxLen: 32, required: true, enum: []string{"anime-quote", "cat", "meal"}}, {name: "count", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "tags", maxLen: 100}, {name: "nsfw", maxLen: 5, enum: []string{"true", "false"}}}, positional: fixedInfoPositional("source", "count", "tags", "nsfw"), menu: []string{"{c}random <anime-quote|cat|meal> [--nsfw true|false]", "waifu/neko tetap pakai command yang sudah ada."}},
-		{name: "whois", capability: "tools.whois", route: "/v1/tools/whois", category: "utility", descr: "Cek data domain (WHOIS).", flags: []rhinapiInfoFlag{{name: "domain", maxLen: 253, required: true, pattern: `^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`}}, positional: fixedInfoPositional("domain"), menu: []string{"{c}whois <domain>"}},
-		{name: "aksara", capability: "tools.aksara", route: "/v1/tools/aksara", category: "utility", descr: "Huruf Latin ke Jawa atau sebaliknya.", flags: []rhinapiInfoFlag{{name: "text", maxLen: 1000, required: true}, {name: "direction", maxLen: 16, enum: []string{"latin-jawa", "jawa-latin", "l2j", "j2l"}}}, positional: fixedInfoPositional("direction", "text"), menu: []string{"{c}aksara <l2j|j2l|latin-jawa|jawa-latin> <teks>"}},
-		{name: "qr", capability: "tools.qr", route: "/v1/tools/qr", category: "utility", descr: "Bikin QR.", flags: []rhinapiInfoFlag{{name: "text", maxLen: 500, required: true}}, positional: fixedInfoPositional("text"), binary: true, menu: []string{"{c}qr <text>"}},
-	}
+	specs := rhinapiInfoSpecs()
+
 	for _, spec := range specs {
 		aliases := []string(nil)
 		if spec.name == "kitab" {
@@ -232,7 +195,7 @@ func RegisterRhinAPIInfoCommands(reg *dispatch.Registry, deps *Deps) error {
 		}
 		route := dispatch.RouteSpec{Name: spec.name, Aliases: aliases, Category: spec.category, Description: spec.descr, Handler: i.command(spec)}
 		for _, line := range spec.menu {
-			if strings.Contains(line, "{c}") {
+			if strings.HasPrefix(line, "{c}") {
 				route.Usage = append(route.Usage, line)
 			}
 		}
@@ -259,9 +222,6 @@ func (i *rhinapiInfo) command(spec rhinapiInfoSpec) dispatch.HandlerFunc {
 			return i.fetchAndRender(ctx, cc, spec, map[string]string{})
 		}
 		if len(cc.Envelope.Args) == 0 {
-			if spec.name == "islami" {
-				return i.showIslamiMenu(ctx, cc)
-			}
 			return i.showMenu(ctx, cc, spec)
 		}
 		if spec.binary {
@@ -327,7 +287,7 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 		return &dispatch.UsageError{Message: "ga ada hasil buat permintaan ini nih, coba yang lain ya."}
 	}
 	if spec.name == "cuaca" && flags["q"] != "" && rhinapiInfoWeatherMismatch(flags["q"], data) {
-		return &dispatch.UsageError{Message: "prakiraan yang ditemukan untuk lokasi lain. Perjelas nama kota/kabupaten beserta provinsinya; contoh " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"cuaca Yogyakarta") + "."}
+		return &dispatch.UsageError{Message: "prakiraan yang ketemu buat lokasi lain, jadi ga gua pakai. coba tulis lebih lengkap, misalnya " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"cuaca Kuta, Badung") + " ya."}
 	}
 	if spec.name == "random" {
 		return i.renderRandom(ctx, cc, spec, data, meta)
@@ -342,36 +302,18 @@ func rhinapiInfoFetchError(spec rhinapiInfoSpec, err error) error {
 	var apiErr *rhinapi.Error
 	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "not_found") {
 		if spec.name == "berita" {
-			return &dispatch.UsageError{Message: "kanal beritanya ga ada atau ga ketemu nih, coba kanal lain ya."}
+			return &dispatch.UsageError{Message: "beritanya belum bisa gua ambil. coba kanal lain atau ulangi nanti ya."}
 		}
-		return &dispatch.UsageError{Message: "datanya ga ketemu nih, coba yang lain ya."}
+		return &dispatch.UsageError{Message: personaNotFoundNote}
 	}
 	return providerFailureNote(fmt.Errorf("%s: %w", spec.capability, err))
 }
 
+// showMenu offers the fetches that need no typing and always shows how to type
+// the rest. Opening it never fetches.
 func (i *rhinapiInfo) showMenu(ctx context.Context, cc *dispatch.CommandContext, spec rhinapiInfoSpec) error {
-	prefix := menuPrefix(cc.Envelope.Prefix)
-	rows := append([]string(nil), spec.menu...)
-	for idx := range rows {
-		rows[idx] = strings.ReplaceAll(rows[idx], "{c}", prefix)
-	}
-	return i.picker.Show(ctx, cc, "Menu "+spec.name, rhinapiInfoMenuPages(rows))
-}
-
-func (i *rhinapiInfo) showIslamiMenu(ctx context.Context, cc *dispatch.CommandContext) error {
-	types := []struct{ title, raw string }{
-		{"Doa", "doa"},
-		{"Wirid", "wirid"},
-		{"Khutbah", "khutbah"},
-		{"Maulid", "maulid"},
-		{"Tahlil", "tahlil"},
-	}
-	choices := make([]RhinAPIChoice, 0, len(types))
-	for _, t := range types {
-		choices = append(choices, RhinAPIChoice{Title: t.title, Command: "islami", RawArgs: t.raw})
-	}
-	body := uiCard("TEKS ISLAMI", uiFact("pilihan", "pilih jenis teks islami di bawah ya."))
-	return i.picker.Show(ctx, cc, "Teks Islami", []RhinAPIPage{{Body: body, Choices: choices}})
+	body := uiJoin(spec.descr, infoHelp(menuPrefix(cc.Envelope.Prefix), spec))
+	return i.picker.Offer(ctx, cc, resultCardLabel(spec.name), body, infoOptions[spec.name])
 }
 
 type rhinapiIslamiCategory struct{ title, id string }
@@ -428,16 +370,13 @@ func (i *rhinapiInfo) renderIslami(ctx context.Context, cc *dispatch.CommandCont
 				choices := make([]RhinAPIChoice, 0, end-start)
 				for _, cat := range categories[start:end] {
 					choices = append(choices, RhinAPIChoice{
-						Title:   rhinapiInfoCell(cat.title, 24),
+						Title:   resultCardLabel(rhinapiInfoCell(cat.title, 24)),
 						Command: "islami",
 						RawArgs: kind + " " + cat.id,
 					})
 				}
-				body := uiCard("DAFTAR "+strings.ToUpper(kind),
-					uiFact("judul", infoClean(data.Title)),
-					uiFact("kategori", fmt.Sprintf("%d pilihan", len(categories))),
-					"pilih kategori buat lihat detailnya ya.")
-				pages = append(pages, RhinAPIPage{Body: body, Choices: choices})
+				body := uiJoin(uiBold("Daftar "+resultCardLabel(kind)), fmt.Sprintf("%d kategori tersedia. Pilih satu untuk membaca isinya.", len(categories)))
+				pages = append(pages, RhinAPIPage{Body: body, Choices: choices, Kind: "Kategori"})
 			}
 			return i.picker.Show(ctx, cc, "Teks Islami", pages)
 		}
@@ -496,18 +435,17 @@ func (i *rhinapiInfo) renderRandom(ctx context.Context, cc *dispatch.CommandCont
 	item, single := rhinapiInfoRandomPayloadItem(data)
 	if single {
 		caption := infoRandomCaption(data, item)
+		links := catalogCTAs(rhinapiInfoSafeURL(item.URL), "Buka Hasil")
+		if video := rhinapiInfoSafeURL(infoItemField(item, "strYoutube", "stryoutube")); video != "" && video != item.URL {
+			links = append(links, catalogCTAs(video, "Tonton Video")...)
+		}
 		if imageURL := rhinapiInfoSafeURL(item.ImageURL); imageURL != "" {
-			body, err := httpGetBoundedVia(ctx, nil, nil, imageURL, int64(maxSendImageBytes), nil)
+			body, err := httpGetBoundedVia(ctx, i.deps.ProviderHTTPClient, i.deps.ProviderLookup, imageURL, int64(maxSendImageBytes), nil)
 			if err == nil && validateImageBytes(body) == nil {
-				if i.deps == nil || i.deps.Media == nil {
+				if i.deps.Media == nil {
 					return &dispatch.UsageError{Message: "pengiriman medianya belum nyala nih, coba lagi bentar ya."}
 				}
-				cc.MarkNoRetry()
-				if err := i.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, body); err != nil {
-					return fmt.Errorf("random: %w", err)
-				}
-				cc.MarkEffect()
-				return nil
+				return i.deps.replyPreview(ctx, cc, "Hasil Acak", caption, body, links)
 			}
 			if caption == "" {
 				caption = "gambarnya ga bisa diambil nih."
@@ -515,10 +453,13 @@ func (i *rhinapiInfo) renderRandom(ctx context.Context, cc *dispatch.CommandCont
 				caption = uiJoin(caption, "gambarnya ga bisa diambil, jadi ini teksnya aja ya.")
 			}
 		}
+		if len(links) > 0 {
+			return i.deps.replyResultLinks(ctx, cc, "Hasil Acak", fallback(caption, "Buka hasil untuk melihat selengkapnya."), links)
+		}
 		if strings.TrimSpace(caption) == "" {
 			return &dispatch.UsageError{Message: "ga ada hasil buat permintaan ini nih, coba yang lain ya."}
 		}
-		if err := i.picker.Show(ctx, cc, "Hasil random", infoPaginateSections("Hasil random", []string{caption})); err != nil {
+		if err := i.picker.Show(ctx, cc, "Hasil Acak", infoPaginateSections("Hasil Acak", []string{caption})); err != nil {
 			return err
 		}
 		return nil
@@ -566,12 +507,12 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 		if strings.HasPrefix(token, "--") {
 			name, value, hasEq := strings.Cut(strings.TrimPrefix(token, "--"), "=")
 			if name == "" || !known[name] {
-				return nil, &dispatch.UsageError{Message: "flag --" + name + " ga dikenal nih."}
+				return nil, infoArgError(prefix, spec, "ada bagian yang ga gua kenal nih.")
 			}
 			if !hasEq {
 				idx++
 				if idx >= len(args) {
-					return nil, &dispatch.UsageError{Message: "flag --" + name + " butuh nilai nih."}
+					return nil, infoArgError(prefix, spec, infoFlagLabel(name)+"-nya belum diisi nih.")
 				}
 				if rhinapiInfoJoinFlag(name) {
 					vals := []string{rhinapiInfoUnquote(strings.TrimSpace(args[idx]))}
@@ -585,7 +526,7 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 				}
 			}
 			if _, exists := flags[name]; exists {
-				return nil, &dispatch.UsageError{Message: "flag --" + name + " ditulis dua kali nih."}
+				return nil, infoArgError(prefix, spec, infoFlagLabel(name)+"-nya ketulis dua kali nih.")
 			}
 			flags[name] = value
 		} else {
@@ -612,6 +553,7 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 			rest = nil
 		}
 	}
+	rest = infoNaturalArgs(spec.name, rest, flags)
 	if spec.positional != nil {
 		preview := make(map[string]string, len(flags)+1)
 		for k, v := range flags {
@@ -635,45 +577,48 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 			}
 		}
 		if len(rest) > len(positional) {
-			return nil, &dispatch.UsageError{Message: "argumennya kebanyakan buat " + prefix + spec.name + "."}
+			return nil, infoArgError(prefix, spec, "isinya kebanyakan nih.")
 		}
 	}
 	if len(args) == 0 {
 		for _, f := range spec.flags {
 			if f.required {
-				return nil, &dispatch.UsageError{Message: "flag --" + f.name + " wajib diisi ya."}
+				return nil, infoArgError(prefix, spec, infoFlagLabel(f.name)+"-nya belum diisi nih.")
 			}
 		}
 	}
 	for idx, token := range rest {
 		if _, set := flags[positional[idx]]; set {
-			return nil, &dispatch.UsageError{Message: "nilai " + positional[idx] + " ditulis dua kali nih."}
+			return nil, infoArgError(prefix, spec, infoFlagLabel(positional[idx])+"-nya ketulis dua kali nih.")
 		}
 		flags[positional[idx]] = token
 	}
 	if spec.name == "random" && (flags["source"] == "waifu" || flags["source"] == "neko") {
-		return nil, &dispatch.UsageError{Message: "waifu/neko pakai command yang sudah ada aja: " + uiCommand(prefix+flags["source"])}
+		return nil, &dispatch.UsageError{Message: "kalau itu pakai " + uiCommand(prefix+flags["source"]) + " aja ya."}
 	}
 	if strings.EqualFold(flags["nsfw"], "true") && isGroup {
-		return nil, &dispatch.UsageError{Message: "opsi nsfw=true cuma bisa di chat private ya."}
+		return nil, &dispatch.UsageError{Message: "yang itu cuma bisa di chat pribadi ya."}
 	}
 	for _, f := range spec.flags {
 		value, set := flags[f.name]
 		if !set || value == "" {
 			if f.required {
-				return nil, &dispatch.UsageError{Message: "flag --" + f.name + " wajib diisi ya."}
+				return nil, infoArgError(prefix, spec, infoFlagLabel(f.name)+"-nya belum diisi nih.")
 			}
 			continue
 		}
 		value = rhinapiInfoCanonicalFlag(f.name, value)
+		if f.name == "date" {
+			value = infoISODate(value)
+		}
 		if f.maxLen > 0 && len([]rune(value)) > f.maxLen {
-			return nil, &dispatch.UsageError{Message: "nilai --" + f.name + " kepanjangan."}
+			return nil, &dispatch.UsageError{Message: fmt.Sprintf("%s-nya kepanjangan, maksimal %d karakter ya.", infoFlagLabel(f.name), f.maxLen)}
 		}
 		if len(f.enum) > 0 && !rhinapiInfoHasEnum(f.enum, value) {
-			return nil, &dispatch.UsageError{Message: "pilihan --" + f.name + ": " + strings.Join(f.enum, ", ") + "."}
+			return nil, infoArgError(prefix, spec, infoFlagLabel(f.name)+" itu ga ada nih.")
 		}
 		if f.pattern != "" && !regexp.MustCompile(f.pattern).MatchString(value) {
-			return nil, &dispatch.UsageError{Message: rhinapiInfoFormatHint(prefix, spec, f.name)}
+			return nil, infoArgError(prefix, spec, infoFlagLabel(f.name)+"-nya belum pas nih.")
 		}
 		if f.name == "date" && (len(value) == 7 || len(value) == 10) {
 			layout := "2006-01"
@@ -681,18 +626,18 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 				layout = "2006-01-02"
 			}
 			if _, err := time.Parse(layout, value); err != nil {
-				return nil, &dispatch.UsageError{Message: "tanggalnya ga valid nih."}
+				return nil, infoArgError(prefix, spec, "tanggal itu ga ada di kalender nih.")
 			}
 		}
 		if f.name == "count" {
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 || n > 10 {
-				return nil, &dispatch.UsageError{Message: "--count-nya harus 1..10 ya."}
+				return nil, &dispatch.UsageError{Message: "jumlahnya 1 sampai 10 ya."}
 			}
 		}
 		flags[f.name] = value
 	}
-	if err := rhinapiInfoValidateCombo(prefix, spec.name, flags); err != nil {
+	if err := rhinapiInfoValidateCombo(prefix, spec, flags); err != nil {
 		return nil, err
 	}
 	return flags, nil
@@ -704,22 +649,23 @@ func rhinapiInfoWeatherMismatch(query string, data rhinapiInfoData) bool {
 	if len(requested) == 0 {
 		return false
 	}
-	root := []string{data.Location, data.City}
+	root := []string{data.Location, data.City, infoField(data.Fields, "desa"), infoField(data.Fields, "kecamatan"), infoField(data.Fields, "kotkab", "kota", "kabupaten"), infoField(data.Fields, "provinsi")}
 	locations := []string{strings.Join(root, " ")}
+	// A village name alone is not evidence that the requested city is wrong.
+	known := strings.TrimSpace(data.City) != "" || root[4] != "" || root[5] != ""
 	for _, item := range data.Items {
 		// Titles can be generic forecast headings; only typed location fields count.
 		fields := append(append([]string(nil), root...), item.Location, item.City, item.Region,
 			infoItemField(item, "desa"), infoItemField(item, "kecamatan"),
 			infoItemField(item, "kotkab", "kota", "kabupaten"), infoItemField(item, "provinsi"))
 		locations = append(locations, strings.Join(fields, " "))
+		known = known || item.City != "" || item.Region != "" || infoItemField(item, "kotkab", "kota", "kabupaten", "provinsi") != ""
 	}
-	known := false
 	for _, location := range locations {
 		parts := rhinapiInfoLocationParts(location)
 		if len(parts) == 0 {
 			continue
 		}
-		known = true
 		if rhinapiInfoLocationMatches(requested, parts) {
 			return false
 		}
@@ -731,10 +677,18 @@ func rhinapiInfoLocationParts(value string) []string {
 	words := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	out := words[:0]
+	out := make([]string, 0, len(words))
 	for _, word := range words {
 		switch word {
-		case "kota", "kabupaten", "kab", "adm":
+		case "kota", "kabupaten", "kab", "adm", "kecamatan", "kec", "kelurahan", "kel", "desa", "provinsi":
+			continue
+		case "jogja", "jogjakarta", "yogya":
+			word = "yogyakarta"
+		case "solo":
+			word = "surakarta"
+		case "diy":
+			word = "yogyakarta"
+		case "di", "daerah", "istimewa":
 			continue
 		}
 		out = append(out, word)
@@ -759,8 +713,8 @@ func rhinapiInfoLocationMatches(requested, actual []string) bool {
 }
 
 // rhinapiInfoValidateCombo mirrors gateway parameter combinations to reject invalid billed fetches.
-func rhinapiInfoValidateCombo(prefix, name string, flags map[string]string) error {
-	switch name {
+func rhinapiInfoValidateCombo(prefix string, spec rhinapiInfoSpec, flags map[string]string) error {
+	switch spec.name {
 	case "cuaca":
 		if (flags["adm4"] == "") == (flags["q"] == "") {
 			return &dispatch.UsageError{Message: "isi satu lokasi aja, contoh " + uiCommand(prefix+"cuaca Yogyakarta") + "."}
@@ -768,39 +722,39 @@ func rhinapiInfoValidateCombo(prefix, name string, flags map[string]string) erro
 	case "krl":
 		route := flags["from"] != "" || flags["to"] != ""
 		if route && (flags["from"] == "" || flags["to"] == "") {
-			return &dispatch.UsageError{Message: "--from dan --to harus diisi bareng ya."}
+			return infoArgError(prefix, spec, "stasiun asal dan tujuannya harus diisi dua-duanya ya.")
 		}
 		if route && flags["station"] != "" {
-			return &dispatch.UsageError{Message: "isi --station aja, atau --from dan --to."}
+			return infoArgError(prefix, spec, "pilih salah satu: satu stasiun, atau asal dan tujuan.")
 		}
 	case "shalat":
 		if flags["mode"] == "cities" {
 			if flags["city"] != "" || flags["date"] != "" {
-				return &dispatch.UsageError{Message: "mode cities ga pakai --city atau --date."}
+				return infoArgError(prefix, spec, "daftar kota ga perlu nama kota atau tanggal.")
 			}
 		} else if flags["city"] == "" {
-			return &dispatch.UsageError{Message: "--city wajib diisi ya."}
+			return infoArgError(prefix, spec, "kotanya belum diisi nih.")
 		}
 	case "quran":
 		switch flags["mode"] {
 		case "surah", "tafsir":
 			n, err := strconv.Atoi(flags["number"])
 			if err != nil || n < 1 || n > 114 {
-				return &dispatch.UsageError{Message: "cara pake: " + uiCommand(prefix+"quran "+flags["mode"]+" <1..114>")}
+				return infoArgError(prefix, spec, "nomor surahnya dari 1 sampai 114 ya.")
 			}
 			if flags["q"] != "" {
-				return &dispatch.UsageError{Message: "flag --q cuma buat mode search."}
+				return infoArgError(prefix, spec, "kata kunci cuma dipakai buat pencarian.")
 			}
 		case "search":
 			if flags["q"] == "" {
-				return &dispatch.UsageError{Message: "cara pake: " + uiCommand(prefix+"quran search <query>")}
+				return infoArgError(prefix, spec, "kata kuncinya belum diisi nih.")
 			}
 			if flags["number"] != "" {
-				return &dispatch.UsageError{Message: "flag --number cuma buat mode surah/tafsir."}
+				return infoArgError(prefix, spec, "nomor cuma dipakai buat surah dan tafsir.")
 			}
 		default:
 			if flags["number"] != "" || flags["q"] != "" {
-				return &dispatch.UsageError{Message: "mode ini ga pakai --number atau --q."}
+				return infoArgError(prefix, spec, "pilihan ini ga perlu nomor atau kata kunci.")
 			}
 		}
 	case "islami":
@@ -812,7 +766,7 @@ func rhinapiInfoValidateCombo(prefix, name string, flags map[string]string) erro
 		case "doa", "wirid", "maulid":
 			slug := strings.ToLower(id)
 			if rhinapiInfoAllDigits(slug) {
-				return &dispatch.UsageError{Message: "daftar " + flags["type"] + " ga pakai id angka; pakai nama kategori kayak " + uiCommand(prefix+"islami "+flags["type"]+" ilmu") + " atau pilih dari " + uiCommand(prefix+"islami "+flags["type"]) + " ya."}
+				return &dispatch.UsageError{Message: "pakai nama kategorinya ya, bukan angka. daftar kategorinya ada di " + uiCommand(prefix+"islami "+flags["type"]) + "."}
 			}
 			// The category slug is resolved against the list response before
 			// the detail request is made with the canonical id.
@@ -826,36 +780,36 @@ func rhinapiInfoValidateCombo(prefix, name string, flags map[string]string) erro
 		switch flags["mode"] {
 		case "search":
 			if flags["q"] == "" {
-				return &dispatch.UsageError{Message: "cara pake: " + uiCommand(prefix+"hadis search <query>")}
+				return infoArgError(prefix, spec, "kata kuncinya belum diisi nih.")
 			}
 			if flags["book"] != "" || flags["number"] != "" {
-				return &dispatch.UsageError{Message: "flag --book/--number cuma buat mode hadith."}
+				return infoArgError(prefix, spec, "kitab dan nomor cuma dipakai buat baca satu hadis.")
 			}
 		case "hadith":
 			if flags["book"] == "" {
-				return &dispatch.UsageError{Message: "cara pake: " + uiCommand(prefix+"hadis hadith <book> <number>")}
+				return infoArgError(prefix, spec, "kitabnya belum diisi nih.")
 			}
 			if flags["q"] != "" {
-				return &dispatch.UsageError{Message: "flag --q cuma buat mode search."}
+				return infoArgError(prefix, spec, "kata kunci cuma dipakai buat pencarian.")
 			}
 		default:
 			if flags["q"] != "" || flags["book"] != "" || flags["number"] != "" {
-				return &dispatch.UsageError{Message: "mode books ga pakai --q, --book, atau --number."}
+				return infoArgError(prefix, spec, "daftar kitab ga perlu isian lain.")
 			}
 		}
 	case "primbon":
 		if flags["q"] == "" && flags["name"] == "" && flags["date"] == "" && flags["partner"] == "" {
-			return &dispatch.UsageError{Message: "isi minimal salah satu: --q, --name, --date, atau --partner."}
+			return infoArgError(prefix, spec, "isiannya belum ada nih.")
 		}
 		if flags["partner"] != "" && flags["name"] == "" {
-			return &dispatch.UsageError{Message: "flag --partner wajib bareng --name."}
+			return infoArgError(prefix, spec, "nama kamu juga diisi ya.")
 		}
 	case "random":
 		if flags["tags"] != "" && flags["source"] != "waifu" && flags["source"] != "neko" {
-			return &dispatch.UsageError{Message: "--tags cuma bisa dipakai bareng pilihan waifu/neko ya."}
+			return &dispatch.UsageError{Message: "pilihan itu ga pakai tanda tambahan ya."}
 		}
 		if n, err := strconv.Atoi(flags["count"]); err == nil && n > 1 {
-			return &dispatch.UsageError{Message: "count lebih dari 1 belum didukung buat pilihan ini; pakai tanpa count ya."}
+			return &dispatch.UsageError{Message: "buat ini cuma bisa satu hasil sekali ambil ya."}
 		}
 	}
 	return nil
@@ -903,15 +857,6 @@ func rhinapiInfoAllDigits(value string) bool {
 	return true
 }
 
-// rhinapiInfoFormatHint turns pattern failures into the command's real usage
-// line instead of leaking "Specs" wording.
-func rhinapiInfoFormatHint(prefix string, spec rhinapiInfoSpec, flag string) string {
-	hint := "format --" + flag + " ga valid nih."
-	if len(spec.menu) > 0 {
-		hint += " contoh: " + strings.ReplaceAll(spec.menu[0], "{c}", prefix)
-	}
-	return hint
-}
 func rhinapiInfoJoinFlag(name string) bool {
 	switch name {
 	case "q", "text", "name", "partner", "city", "channel", "from", "to", "station", "tags":
@@ -966,37 +911,47 @@ func rhinapiInfoCell(value string, max int) string {
 	}
 	return value
 }
-func rhinapiInfoMenuPages(rows []string) []RhinAPIPage {
-	return rhinapiInfoPages("Menu", rows, rhinapiInfoMenuPageRows, "")
-}
-func rhinapiInfoPages(title string, rows []string, perPage int, facts string) []RhinAPIPage {
-	if perPage <= 0 {
-		perPage = rhinapiInfoResultPageRows
-	}
-	pages := []RhinAPIPage{}
-	for start := 0; start < len(rows); start += perPage {
-		end := start + perPage
-		if end > len(rows) {
-			end = len(rows)
-		}
-		rs := make([]string, 0, end-start)
-		for _, row := range rows[start:end] {
-			rs = append(rs, rhinapiInfoCell(row, rhinapiInfoLongValueRunes*4))
-		}
-		body := uiCard(title, rs...)
-		if facts != "" {
-			body += "\n" + facts
-		}
-		pages = append(pages, RhinAPIPage{Body: body})
-		if len(pages) >= rhinapiPickMaxPages {
-			if end < len(rows) {
-				pages[len(pages)-1].Body += "\n" + uiFact("catatan", strconv.Itoa(len(rows)-end)+" baris ga ditampilkan")
+
+// rhinapiInfoSpecs declares every information command.
+func rhinapiInfoSpecs() []rhinapiInfoSpec {
+	return []rhinapiInfoSpec{
+		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: func(map[string]string) []string { return []string{"q"} }, menu: []string{"{c}cuaca <nama lokasi>", "{c}cuaca Yogyakarta"}},
+		{name: "gempa", capability: "info.earthquake", route: "/v1/info/earthquake", category: "info", descr: "Info gempa terbaru", noMenu: true},
+		{name: "libur", capability: "info.holiday", route: "/v1/info/holiday", category: "info", descr: "Kalender hari libur", flags: []rhinapiInfoFlag{{name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}}, positional: fixedInfoPositional("date"), menu: []string{"{c}libur 2026", "{c}libur 2026-12", "{c}libur 16-12-2026"}},
+		{name: "krl", capability: "info.krl", route: "/v1/info/krl", category: "info", descr: "Jadwal kereta KRL", flags: []rhinapiInfoFlag{{name: "from", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "to", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "station", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("from", "to", "station"), menu: []string{"{c}krl <stasiun>", "{c}krl <stasiun asal> ke <stasiun tujuan>"}},
+		{name: "tv", capability: "info.tv", route: "/v1/info/tv", category: "info", descr: "Jadwal acara TV", flags: []rhinapiInfoFlag{{name: "channel", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("channel"), menu: []string{"{c}tv <nama saluran>"}},
+		{name: "berita", capability: "info.news", route: "/v1/info/news", category: "info", descr: "Berita terbaru", flags: []rhinapiInfoFlag{{name: "source", maxLen: 32, required: true, enum: []string{"kompas", "cnn", "antara", "liputan6", "cnbc", "merdeka", "tribunnews", "suara", "sindonews", "jkt48", "anime"}}, {name: "q", maxLen: 100}}, positional: fixedInfoPositional("source", "q"), menu: []string{"{c}berita <kanal> [kata kunci]", "{c}berita kompas"}},
+		{name: "shalat", capability: "info.prayer", route: "/v1/info/prayer", category: "religi", descr: "Jadwal salat per kota", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"schedule", "cities"}}, {name: "city", maxLen: 64}, {name: "date", maxLen: 10, pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`}}, positional: fixedInfoPositional("mode", "city", "date"), menu: []string{"{c}shalat <kota>", "{c}shalat <kota> <tanggal>"}},
+		{name: "quran", capability: "info.quran", route: "/v1/info/quran", category: "religi", descr: "Baca Al-Qur'an", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"surah-list", "surah", "tafsir", "search", "daily"}}, {name: "number", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "q", maxLen: 100}}, positional: func(f map[string]string) []string {
+			switch f["mode"] {
+			case "search":
+				return []string{"mode", "q"}
+			case "daily", "surah-list":
+				return []string{"mode"}
+			default:
+				return []string{"mode", "number"}
 			}
-			break
-		}
+		}, menu: []string{"{c}quran surah <nomor>", "{c}quran tafsir <nomor>", "{c}quran cari <kata kunci>"}},
+		{name: "hadis", capability: "info.hadith", route: "/v1/info/hadith", category: "religi", descr: "Baca hadis", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"books", "hadith", "search"}}, {name: "book", maxLen: 64, pattern: `^[A-Za-z0-9._-]{1,64}$`}, {name: "number", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "q", maxLen: 100}}, positional: func(f map[string]string) []string {
+			switch f["mode"] {
+			case "books":
+				return []string{"mode"}
+			case "search":
+				return []string{"mode", "q"}
+			default:
+				return []string{"mode", "book", "number"}
+			}
+		}, menu: []string{"{c}hadis baca <kitab> <nomor>", "{c}hadis cari <kata kunci>"}},
+		{name: "islami", capability: "info.islamic-text", route: "/v1/info/islamic-text", category: "religi", descr: "Baca doa, wirid, dan teks Islami", flags: []rhinapiInfoFlag{{name: "type", maxLen: 16, required: true, enum: []string{"doa", "wirid", "khutbah", "maulid", "tahlil"}}, {name: "id", maxLen: 64, pattern: `^[A-Za-z0-9._:-]{1,64}$`}}, positional: fixedInfoPositional("type", "id"), menu: []string{"{c}islami <doa|wirid|khutbah|maulid|tahlil> [kategori]", "{c}islami doa ilmu"}},
+		{name: "kitab", capability: "info.scripture", route: "/v1/info/scripture", category: "religi", descr: "Cari ayat Alkitab", flags: []rhinapiInfoFlag{{name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("q"), menu: []string{"{c}kitab <kata kunci>"}},
+		{name: "lokasi", capability: "info.place", route: "/v1/info/place", category: "info", descr: "Cari tempat atau wilayah", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, required: true, enum: []string{"country", "city", "postal"}}, {name: "q", maxLen: 100, required: true}}, positional: fixedInfoPositional("mode", "q"), menu: []string{"{c}lokasi negara <nama>", "{c}lokasi kota <nama>", "{c}lokasi kodepos <nomor>"}},
+		{name: "bola", capability: "info.football", route: "/v1/info/football", category: "info", descr: "Skor dan jadwal bola", flags: []rhinapiInfoFlag{{name: "mode", maxLen: 16, enum: []string{"tv", "live"}}}, positional: fixedInfoPositional("mode"), menu: []string{"{c}bola live", "{c}bola tv"}},
+		{name: "kripto", capability: "info.crypto", route: "/v1/info/crypto", category: "info", descr: "Cek harga kripto", flags: []rhinapiInfoFlag{{name: "q", maxLen: 32, required: true}}, positional: fixedInfoPositional("q"), menu: []string{"{c}kripto <nama koin>", "{c}kripto bitcoin", "Data harga, bukan saran investasi."}},
+		{name: "primbon", capability: "info.primbon", route: "/v1/info/primbon", category: "hiburan", descr: "Ramalan primbon untuk hiburan", flags: []rhinapiInfoFlag{{name: "type", maxLen: 32, required: true, enum: []string{"zodiak", "artinama", "tafsirmimpi", "nomorhoki", "ramalanjodoh", "ramalanjodohbali", "rejeki-hoki-weton", "sifat-usaha-bisnis", "kecocokan-nama-pasangan"}}, {name: "q", maxLen: 100}, {name: "name", maxLen: 100}, {name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}, {name: "partner", maxLen: 100}}, menu: []string{"{c}primbon zodiak <tanggal lahir>", "{c}primbon artinama <nama>", "{c}primbon tafsirmimpi <isi mimpi>", "{c}primbon nomorhoki <tanggal lahir>", "{c}primbon rejeki-hoki-weton <tanggal lahir>", "{c}primbon sifat-usaha-bisnis <nama>", "{c}primbon ramalanjodoh <nama> dan <nama pasangan>", "{c}primbon ramalanjodohbali <nama> dan <nama pasangan>", "{c}primbon kecocokan-nama-pasangan <nama> dan <nama pasangan>", "Tanggal ditulis seperti 31-01-2000. Hasilnya hanya untuk hiburan."}},
+		{name: "radio", capability: "radio.stations", route: "/v1/radio/stations", category: "info", descr: "Cari dan putar radio", flags: []rhinapiInfoFlag{{name: "tag", maxLen: 32}, {name: "q", maxLen: 100}}, positional: fixedInfoPositional("tag", "q"), menu: []string{"{c}radio <nama stasiun>"}},
+		{name: "random", capability: "random.item", route: "/v1/random/item", category: "info", descr: "Kutipan anime, kucing, atau makanan acak", flags: []rhinapiInfoFlag{{name: "source", maxLen: 32, required: true, enum: []string{"anime-quote", "cat", "meal"}}, {name: "count", maxLen: 4, pattern: `^[0-9]{1,4}$`}, {name: "tags", maxLen: 100}, {name: "nsfw", maxLen: 5, enum: []string{"true", "false"}}}, positional: fixedInfoPositional("source", "count", "tags", "nsfw"), menu: []string{"{c}random kutipan", "{c}random kucing", "{c}random makanan"}},
+		{name: "whois", capability: "tools.whois", route: "/v1/tools/whois", category: "utility", descr: "Cek data pemilik domain", flags: []rhinapiInfoFlag{{name: "domain", maxLen: 253, required: true, pattern: `^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`}}, positional: fixedInfoPositional("domain"), menu: []string{"{c}whois <domain>", "{c}whois contoh.com"}},
+		{name: "aksara", capability: "tools.aksara", route: "/v1/tools/aksara", category: "utility", descr: "Ubah huruf Latin dan aksara Jawa", flags: []rhinapiInfoFlag{{name: "text", maxLen: 1000, required: true}, {name: "direction", maxLen: 16, enum: []string{"latin-jawa", "jawa-latin", "l2j", "j2l"}}}, positional: fixedInfoPositional("direction", "text"), menu: []string{"{c}aksara latin-jawa <teks>", "{c}aksara jawa-latin <teks>"}},
+		{name: "qr", capability: "tools.qr", route: "/v1/tools/qr", category: "utility", descr: "Buat kode QR", flags: []rhinapiInfoFlag{{name: "text", maxLen: 500, required: true}}, positional: fixedInfoPositional("text"), binary: true, menu: []string{"{c}qr <teks atau tautan>"}},
 	}
-	if len(pages) == 0 {
-		pages = append(pages, RhinAPIPage{Body: uiCard(title, "ga ada rinciannya nih.")})
-	}
-	return pages
 }

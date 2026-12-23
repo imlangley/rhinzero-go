@@ -89,7 +89,8 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotURL string
-			deps, msgr := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			msgr := &pickerTestMessenger{}
+			deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 				gotURL = r.URL.String()
 				return rhinAPIJSONResponse(r, http.StatusOK, rhinAPIGameFixture), nil
 			}))
@@ -108,12 +109,19 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 					t.Fatalf("url %q missing %s=%s", gotURL, key, want)
 				}
 			}
-			if len(msgr.replies) != 1 || !strings.Contains(msgr.replies[0], "Pikachu") ||
-				strings.Contains(msgr.replies[0], "secret") {
-				t.Fatalf("reply = %v", msgr.replies)
+			body := msgr.result(t, []string{"Pikachu", "https://93.184.216.34/p", "https://93.184.216.34/p.png"})
+			if len(msgr.native) != 1 || len(msgr.replies) != 0 || strings.Contains(body, "secret") || strings.Contains(body, "jangan tampil") {
+				t.Fatalf("unexpected game result: %s", body)
 			}
-			if !strings.Contains(msgr.replies[0], "https://93.184.216.34/p") {
-				t.Fatalf("public URL omitted: %v", msgr.replies)
+			var payload struct {
+				Data gameDataResponse `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(rhinAPIGameFixture), &payload); err != nil {
+				t.Fatal(err)
+			}
+			pages := gameDataPages("Game", payload.Data, "", "build")
+			if len(pages) != 1 || len(pages[0].CTAs) == 0 || pages[0].CTAs[0].URL != "https://93.184.216.34/p" {
+				t.Fatal("missing item CTA")
 			}
 		})
 	}
@@ -121,8 +129,8 @@ func TestRhinAPIGameDataModesAndSources(t *testing.T) {
 
 func TestRhinAPIGameDataNoArgPickerFree(t *testing.T) {
 	for _, tc := range []struct{ command, raw, want string }{
-		{"mlbb", "", "MODE MLBB"},
-		{"kataloggame", "", "KATALOG GAME"},
+		{"mlbb", "", "Mobile Legends"},
+		{"kataloggame", "", "Katalog Game"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -143,7 +151,7 @@ func TestRhinAPIGameDataNoArgPickerFree(t *testing.T) {
 			if !errors.As(err, &usage) || usage.Message != "" {
 				t.Fatalf("noarg picker err = %v, want empty UsageError", err)
 			}
-			if len(sender.sent) != 1 || !strings.Contains(nativeBody(t, sender.sent[0].msg), tc.want) {
+			if len(sender.sent) != 1 || !strings.Contains(sender.sent[0].msg.String(), tc.want) || !strings.Contains(nativeBody(t, sender.sent[0].msg), "Pilih data") {
 				t.Fatalf("picker sends = %d", len(sender.sent))
 			}
 		})
@@ -165,7 +173,7 @@ func TestRhinAPIGameDataBadInputAndTypedErrors(t *testing.T) {
 		}},
 		{"bad mode", "hack", true, func(t *testing.T, err error) {
 			var usage *dispatch.UsageError
-			if !errors.As(err, &usage) || !strings.Contains(usage.Message, "build") {
+			if !errors.As(err, &usage) || !strings.Contains(usage.Message, "mlbb` buat lihat semua pilihannya") {
 				t.Fatalf("bad mode err = %v", err)
 			}
 		}},
@@ -258,7 +266,10 @@ func (m *failingGameDataMessenger) React(context.Context, string, string, string
 func (m *failingGameDataMessenger) RevokeMessage(context.Context, string, string, string) error {
 	return nil
 }
-func (m *failingGameDataMessenger) Send(context.Context, string, *waE2E.Message) error { return nil }
+func (m *failingGameDataMessenger) Send(context.Context, string, *waE2E.Message) error {
+	m.calls++
+	return m.err
+}
 
 func TestRhinAPIGameDataAmbiguousSendNoReplay(t *testing.T) {
 	deps, _ := gameDataDeps(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -306,7 +317,7 @@ func TestRhinAPIGameDataNoRawJSONDump(t *testing.T) {
 	if strings.Contains(got, "rahasia") || strings.Contains(got, "{") || strings.Contains(got, `"win_rate"`) {
 		t.Fatalf("raw/unknown field dumped: %s", got)
 	}
-	if !strings.Contains(got, "*Win rate*: 0.53") || !strings.Contains(got, "*Pick rate*: 12") {
+	if !strings.Contains(got, "*Tingkat kemenangan*: 0,5%") || !strings.Contains(got, "*Tingkat pemilihan*: 12%") {
 		t.Fatalf("typed provider fields missing: %s", got)
 	}
 	for _, banned := range []string{"Sumber:", "Penyedia:", "jere", "provider:"} {
@@ -368,12 +379,12 @@ func gameDataLongFixtureOverflows(t *testing.T, body string) {
 		t.Fatalf("decode game fixture: %v", err)
 	}
 	pages := gameDataPages("MLBB · build", payload.Data, "jere", "build")
-	if len(pages) < 2 {
-		t.Fatalf("game fixture pages = %d, want >= 2", len(pages))
+	if len(pages) != 1 || len(pages[0].Choices) != len(payload.Data.Items) {
+		t.Fatal("expected one full list of game details")
 	}
 	total := 0
-	for _, page := range pages {
-		total += utf8.RuneCountInString(page.Body)
+	for _, choice := range pages[0].Choices {
+		total += utf8.RuneCountInString(choice.Detail.Body)
 	}
 	if total <= rhinapiPickMaxBody {
 		t.Fatalf("game fixture joined body = %d runes, want > %d to prove overflow", total, rhinapiPickMaxBody)
@@ -481,12 +492,10 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 	// real picker root; tapping all of them costs no extra fetch/credit.
 	var detailIDs []string
 	for _, row := range pickerListRows(t, sender.sent[len(sender.sent)-1].msg) {
-		if row.SecTitle == "Rincian" {
-			detailIDs = append(detailIDs, row.ID)
-		}
+		detailIDs = append(detailIDs, row.ID)
 	}
-	if len(detailIDs) < 2 {
-		t.Fatalf("overflow game data cached detail rows = %d, want >1 chunk", len(detailIDs))
+	if len(detailIDs) != 12 {
+		t.Fatalf("overflow game data cached detail rows = %d, want 12", len(detailIDs))
 	}
 	for n, detailID := range detailIDs {
 		parts := strings.Fields(detailID)
@@ -514,7 +523,7 @@ func TestRhinAPIGameDataRealDispatcherCosts(t *testing.T) {
 		}
 	}
 	for i := 1; i <= 12; i++ {
-		want := fmt.Sprintf("%d. Hero %d", i, i)
+		want := fmt.Sprintf("*Hero %d*", i)
 		if !lines[want] {
 			t.Fatalf("cached detail replies missing item %q: %v", want, reply.replies)
 		}
@@ -529,15 +538,20 @@ func TestRhinAPIGameDataPagesAllItems(t *testing.T) {
 		items[i] = gameDataItem{ID: strconv.Itoa(i + 1), Title: fmt.Sprintf("Hero %d", i+1)}
 	}
 	pages := gameDataPages("MLBB", gameDataResponse{Items: items}, "jere", "build")
-	if len(pages) < 6 {
-		t.Fatalf("pages = %d, want >= 6 for 55 items", len(pages))
+	if len(pages) != 1 || len(pages[0].Choices) != 55 {
+		t.Fatalf("pages = %d, want one full list of 55 items", len(pages))
 	}
 	var joined strings.Builder
 	for _, page := range pages {
 		if utf8.RuneCountInString(page.Body) > 8000 {
 			t.Fatalf("page body too large: %d runes", utf8.RuneCountInString(page.Body))
 		}
-		joined.WriteString(page.Body)
+		for i, choice := range page.Choices {
+			if choice.Title != items[i].Title || choice.Detail == nil || utf8.RuneCountInString(choice.Detail.Body) > rhinapiPickMaxBody {
+				t.Fatalf("missing or oversized result %d", i)
+			}
+			joined.WriteString(choice.Detail.Body)
+		}
 	}
 	for i := 1; i <= len(items); i++ {
 		if !strings.Contains(joined.String(), fmt.Sprintf("Hero %d", i)) {
@@ -582,12 +596,10 @@ func TestRhinAPIGameDataCachedPagingOneFetch(t *testing.T) {
 	}
 	var detailIDs []string
 	for _, row := range pickerListRows(t, sender.sent[0].msg) {
-		if row.SecTitle == "Rincian" {
-			detailIDs = append(detailIDs, row.ID)
-		}
+		detailIDs = append(detailIDs, row.ID)
 	}
-	if len(detailIDs) < 2 {
-		t.Fatalf("cached detail rows = %d, want >1 chunk", len(detailIDs))
+	if len(detailIDs) != 12 {
+		t.Fatalf("cached detail rows = %d, want 12", len(detailIDs))
 	}
 	if _, err := pickerTap(t, router, msgr, cc.Envelope, detailIDs[len(detailIDs)-1]); err != nil {
 		t.Fatalf("tap cached detail: %v", err)

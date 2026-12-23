@@ -35,6 +35,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -320,6 +321,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	wrapped := dispatch.NewRegistry()
 	for _, route := range baseRouter.Routes() {
 		spec := route.Spec
+		spec.Usage = commands.TutorialUsage(spec)
 		if spec.Name == "rhin" {
 			plain := spec.Handler
 			// Only the AI route gets the optional sticker replay; the delay
@@ -1020,8 +1022,7 @@ func (a *App) enforcePublicMode(ctx context.Context, dispatcher *dispatch.Dispat
 			return dispatch.ResultFailed, true
 		}
 		if dispatcher.Reply != nil && a.reserveJoinNotice(env.SenderJID, now) {
-			if err := dispatcher.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-				onlyJoinGCNotice(snap.Cfg.GCURLs)); err != nil {
+			if err := onlyJoinGCNotice(ctx, dispatcher.Reply, env, snap.Cfg.GCURLs); err != nil {
 				a.Logger.Warn("onlyjoingc_notice_failed", "err", err)
 				a.journal(deduper, env, dispatch.ResultFailed)
 				return dispatch.ResultFailed, true
@@ -1121,17 +1122,29 @@ func (a *App) reserveJoinNotice(sender string, now time.Time) bool {
 	return true
 }
 
-func onlyJoinGCNotice(links []string) string {
-	var b strings.Builder
-	b.WriteString("lu mesti join salah satu grup ini dulu ya:\n\n")
-	for i, link := range links {
-		if i >= 20 {
-			break
+const maxJoinGCNoticeLinks = 20
+
+func onlyJoinGCNotice(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, links []string) error {
+	// This runs before admission. A command-backed picker would be gated again.
+	var actions []interactive.CTA
+	seen := make(map[string]bool)
+	for _, link := range links {
+		code := accessInviteCode(link)
+		// Any one group opens access, so a long list only needs its first entries.
+		if code == "" || seen[code] || len(actions) == maxJoinGCNoticeLinks {
+			continue
 		}
-		fmt.Fprintf(&b, "- %s\n", link)
+		seen[code] = true
+		actions = append(actions, interactive.CTA{Text: fmt.Sprintf("Buka Grup %d", len(actions)+1), URL: "https://chat.whatsapp.com/" + code})
 	}
-	b.WriteString("\nkalo udah join, tunggu 2 menitan baru make bot lagi.")
-	return b.String()
+	if len(actions) == 0 {
+		return reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "undangannya belum bisa gua tampilkan. minta bantuan pemilik bot ya.")
+	}
+	msg, err := interactive.BuildNativeFlowActions("Undangan Grup", "Bergabunglah dengan salah satu grup. Tunggu dua menit, lalu coba perintahnya lagi.", "", nil, actions)
+	if err != nil {
+		return err
+	}
+	return reply.Send(ctx, env.ChatJID, msg)
 }
 
 // scheduleJob wraps the admitted pipeline so a panic OUTSIDE the dispatcher's

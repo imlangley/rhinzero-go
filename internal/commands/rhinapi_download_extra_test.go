@@ -90,6 +90,8 @@ func TestSpotifyQueryIsClarifiedNotCalledInvalidLink(t *testing.T) {
 func TestRhinAPIDownloadExtraSpotifyCanonicalWireAndCard(t *testing.T) {
 	media := &fakeMedia{}
 	deps := extraDeps(t, media)
+	sender := &pickerTestSender{}
+	deps.InteractiveSender = sender
 	var apiCalls int32
 	var gotPath string
 	var gotQuery url.Values
@@ -144,16 +146,16 @@ func TestRhinAPIDownloadExtraSpotifyCanonicalWireAndCard(t *testing.T) {
 	if len(media.audios) != 1 || string(media.audios[0]) != "ID3audio-body" {
 		t.Fatalf("audio not sent: %v", media.audios)
 	}
-	info := msgr.replies[len(msgr.replies)-1]
-	for _, want := range []string{
-		"SPOTIFY", "*Lagu*: Lagu", "*Penyanyi*: A, B", "*Album*: Album",
-		"*Rilis*: 2024-01-01", "*Durasi*: 2:05", "*Popularitas*: 77",
-		"*Link*: https://open.spotify.com/track/x",
-	} {
-		if !strings.Contains(info, want) {
-			t.Fatalf("info card missing %q:\n%s", want, info)
-		}
+	if len(sender.sent) != 1 || len(msgr.replies) != 0 {
+		t.Fatal("expected a single native Spotify card alongside audio")
 	}
+	msg := sender.sent[0].msg
+	if catalogInteractive(t, msg).GetHeader().GetTitle() != "Spotify" {
+		t.Fatal("wrong Spotify title")
+	}
+	var record pickerTestMessenger
+	record.native = append(record.native, msg)
+	info := record.result(t, []string{"*Lagu*: Lagu", "*Penyanyi*: A, B", "*Album*: Album", "*Rilis*: 1 Januari 2024", "*Durasi*: 2:05", "*Popularitas*: 77", raw})
 	for _, leak := range []string{"by rhinzu", "synthetic-rhinapi-key", "key="} {
 		if strings.Contains(info, leak) {
 			t.Fatalf("info card leaked %q:\n%s", leak, info)
@@ -211,7 +213,7 @@ func TestRhinAPIDownloadExtraSpotifyDurationFallbackAndMissingFields(t *testing.
 			t.Fatal(err)
 		}
 		info := msgr.replies[len(msgr.replies)-1]
-		if !strings.Contains(info, "*SPOTIFY*") {
+		if !strings.Contains(info, "*Spotify*") {
 			t.Fatalf("missing SPOTIFY header:\n%s", info)
 		}
 		for _, want := range []string{"*Lagu*: -", "*Penyanyi*: -", "*Album*: -", "*Rilis*: -", "*Durasi*: -", "*Popularitas*: -", "*Link*: -"} {

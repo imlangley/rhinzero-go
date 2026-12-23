@@ -279,8 +279,8 @@ func TestManualWarnFlow(t *testing.T) {
 	}
 	// The repeat invalidated the first prompt; the newest offer is the live one.
 	buttons := warnButtons(t, it.msgs[1])
-	if len(buttons) != 3 || buttons[0].Title != "Kick" || buttons[1].Title != "Maafkan" || buttons[2].Title != "Batal" {
-		t.Fatalf("buttons = %+v, want Kick/Maafkan/Batal", buttons)
+	if len(buttons) != 3 || buttons[0].Title != "Keluarkan" || buttons[1].Title != "Maafkan" || buttons[2].Title != "Batal" {
+		t.Fatalf("buttons = %+v, want Keluarkan/Maafkan/Batal", buttons)
 	}
 
 	kickEnv := warnTapEnvelope(t, warnGroupJIDStr, userJID, buttons[0].ID, it.ids[1])
@@ -375,11 +375,11 @@ func TestManualWarnOfferMentionsTarget(t *testing.T) {
 			if n := strings.Count(body, tc.token); n != 1 || len(mentions) != 1 {
 				t.Fatalf("3/3 body has %d copies of %q for %d MentionedJID, want one target", n, tc.token, len(mentions))
 			}
-			if !strings.Contains(body, "alasan: spam") {
+			if !strings.Contains(body, "*Alasan*: spam") {
 				t.Fatalf("3/3 body = %q, want the sanitized reason", body)
 			}
-			if buttons := warnButtons(t, msg); len(buttons) != 3 || buttons[0].Title != "Kick" || buttons[2].Title != "Batal" {
-				t.Fatalf("3/3 buttons = %+v, want Kick/Maafkan/Batal", buttons)
+			if buttons := warnButtons(t, msg); len(buttons) != 3 || buttons[0].Title != "Keluarkan" || buttons[2].Title != "Batal" {
+				t.Fatalf("3/3 buttons = %+v, want Keluarkan/Maafkan/Batal", buttons)
 			}
 			if footer := msg.GetInteractiveMessage().GetFooter().GetText(); !strings.Contains(footer, "menit") {
 				t.Fatalf("3/3 footer = %q, want the 5-minute note", footer)
@@ -501,7 +501,7 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
 		}
 		got := msgr.replies[0]
-		if strings.Contains(got, "Target") || !strings.Contains(got, "anggota ") {
+		if strings.Contains(got, "Target") || !strings.Contains(got, "Anggota ") {
 			t.Fatalf("warnlist = %q, want indexes from this group only, no foreign name", got)
 		}
 		noPing(t, got)
@@ -522,14 +522,14 @@ func TestManualWarnFeedbackLabels(t *testing.T) {
 			t.Fatalf("warnlist = %v replies=%v", res, msgr.replies)
 		}
 		got := lister.mentionText
-		if !strings.Contains(got, "@"+jidUser(warnTargetJID)+" — 1/3") || len(lister.mentionTo) != 1 || lister.mentionTo[0] != warnTargetJID {
+		if !strings.Contains(got, "@"+jidUser(warnTargetJID)+" · 1 dari 3") || len(lister.mentionTo) != 1 || lister.mentionTo[0] != warnTargetJID {
 			t.Fatalf("warnlist = %q to %v, want one verified target", got, lister.mentionTo)
 		}
 		// Unknown members keep distinct indexes instead of a bare number/LID.
 		indexes := map[string]bool{}
 		fields := strings.Fields(got)
 		for i := 0; i+1 < len(fields); i++ {
-			if fields[i] == "anggota" {
+			if fields[i] == "Anggota" {
 				indexes[fields[i+1]] = true
 			}
 		}
@@ -662,8 +662,9 @@ func TestManualWarnKickFailureKeepsCount(t *testing.T) {
 	}
 }
 
-// TestManualWarnListPaging proves the listing is bounded and paged.
-func TestManualWarnListPaging(t *testing.T) {
+// TestManualWarnListFull proves the listing is complete and bounded without
+// generated pages, while legacy numeric arguments remain accepted.
+func TestManualWarnListFull(t *testing.T) {
 	h, _, _ := newWarnHarness(t)
 	ctx := context.Background()
 	for i := 0; i < 11; i++ {
@@ -673,18 +674,11 @@ func TestManualWarnListPaging(t *testing.T) {
 		}
 	}
 	res, msgr := h.warnDispatch(t, userJID, "warnlist", "1", nil, nil)
-	if res != dispatch.ResultOK {
-		t.Fatalf("warnlist 1 = %v", res)
+	if res != dispatch.ResultOK || len(msgr.replies) != 1 {
+		t.Fatalf("warnlist result=%v replies=%v", res, msgr.replies)
 	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "halaman 1/2") {
-		t.Fatalf("page 1 reply = %v", msgr.replies)
-	}
-	res, msgr = h.warnDispatch(t, userJID, "warnlist", "2", nil, nil)
-	if res != dispatch.ResultOK {
-		t.Fatalf("warnlist 2 = %v", res)
-	}
-	if len(msgr.replies) == 0 || !strings.Contains(msgr.replies[0], "halaman 2/2") {
-		t.Fatalf("page 2 reply = %v", msgr.replies)
+	if strings.Contains(msgr.replies[0], "halaman") || !strings.Contains(msgr.replies[0], "11 orang") {
+		t.Fatalf("warnlist reply = %q, want complete roster without pages", msgr.replies[0])
 	}
 
 	// No target: usage only, no write.

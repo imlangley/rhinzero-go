@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +63,34 @@ func TestRhinapiCardHeaderJPEGDesign(t *testing.T) {
 	blankBrand, err := rhinapiCardHeaderJPEG("STALK MLBB", "RINGKASAN", "  ")
 	if err != nil || !bytes.Equal(data, blankBrand) {
 		t.Fatalf("blank brand should use default: err=%v", err)
+	}
+}
+
+func TestRhinapiCardPanelIncludesReadableFacts(t *testing.T) {
+	facts := "*Pengikut*: 1,2 juta\n*Dibuat*: 12 Desember 2026"
+	first, _, err := rhinapiCardPanelJPEG("STALK", "Ringkasan", []string{"Rhinzero"}, facts)
+	if err != nil {
+		t.Fatalf("panel: %v", err)
+	}
+	second, _, err := rhinapiCardPanelJPEG("STALK", "Ringkasan", []string{"Rhinzero"}, facts)
+	if err != nil || !bytes.Equal(first, second) {
+		t.Fatalf("panel not deterministic: err=%v", err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(first))
+	if err != nil {
+		t.Fatalf("decode panel: %v", err)
+	}
+	if img.Bounds().Dx() != rhinapiHeaderWidth || img.Bounds().Dy() != rhinapiHeaderHeight {
+		t.Fatalf("panel bounds = %v", img.Bounds())
+	}
+	plain, _, err := rhinapiCardPanelJPEG("STALK", "Ringkasan", []string{"Rhinzero"}, "")
+	if err != nil || bytes.Equal(first, plain) {
+		t.Fatalf("key number missing from panel: err=%v", err)
+	}
+	// Facts beyond the key numbers stay in the body, so a long body must not
+	// refuse the panel and lose the whole carousel.
+	if _, _, err := rhinapiCardPanelJPEG("STALK", "Ringkasan", nil, strings.Repeat("fakta penting ", 100)); err != nil {
+		t.Fatalf("long body refused the panel: %v", err)
 	}
 }
 

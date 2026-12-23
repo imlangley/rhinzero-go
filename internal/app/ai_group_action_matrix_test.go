@@ -363,14 +363,15 @@ func TestAIParityGroupActionMatrixReadOnly(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_grouplink") {
 		t.Fatal("grouplink not offered")
 	}
-	if len(f.inter.sent) != 0 {
-		t.Fatalf("read-only grouplink offered %d confirmations", len(f.inter.sent))
+	if len(f.inter.sent) != 1 {
+		t.Fatalf("read-only grouplink sent %d messages, want one CTA", len(f.inter.sent))
 	}
 	if len(f.tr.invites) != 1 || f.tr.invites[0] {
 		t.Fatalf("invites=%v, want one non-reset read", f.tr.invites)
 	}
-	if !strings.Contains(strings.Join(f.reps.texts, " "), "https://chat.whatsapp.com/matrix") {
-		t.Fatalf("grouplink reply=%v", f.reps.texts)
+	buttons := f.inter.sent[0].GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
+	if len(buttons) != 1 || buttons[0].GetName() != "cta_url" || !strings.Contains(buttons[0].GetButtonParamsJSON(), "https://chat.whatsapp.com/matrix") || len(f.reps.texts) != 0 {
+		t.Fatal("read-only invitation must be a URL action, not a confirmation or raw link")
 	}
 	if rows := passiveLedger(t, f.a); len(rows) != 1 || rows[0].Cost != 1 {
 		t.Fatalf("grouplink ledger=%+v, want outer cost1 only", rows)

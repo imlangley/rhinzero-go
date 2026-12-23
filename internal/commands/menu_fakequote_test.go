@@ -11,8 +11,8 @@ import (
 // TestMenuFakeQuoteVariants pins the fake-quote contract: interactive-product
 // and interactive-order send exactly one interactive list whose contextInfo
 // quotes the v1-shaped product/order card. Location is a real-quote variant now
-// (TestMenuRealQuoteNotFabricated), never a fabricated location card. Rows never
-// carry a description.
+// (TestMenuRealQuoteNotFabricated), never a fabricated location card. Long
+// labels and row descriptions stay in the row descriptions, not a body legend.
 func TestMenuFakeQuoteVariants(t *testing.T) {
 	cases := []struct {
 		variant string
@@ -38,8 +38,8 @@ func TestMenuFakeQuoteVariants(t *testing.T) {
 			if len(sent) != 1 {
 				t.Fatalf("%s interactive sends = %d, want 1", tc.variant, len(sent))
 			}
-			if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "KATEGORI") {
-				t.Fatalf("%s lost the summary from its interactive body: %q", tc.variant, out)
+			if out := menuInteractive(sent[0]).GetBody().GetText(); !strings.Contains(out, "Pilih kategori") || len(decodeList(t, sent[0]).Sections) == 0 {
+				t.Fatalf("%s lost the compact summary or category rows: %q", tc.variant, out)
 			}
 			im := sent[0].GetViewOnceMessage().GetMessage().GetInteractiveMessage()
 			if im == nil {
@@ -83,9 +83,9 @@ func TestMenuSubmenuContentFakeQuote(t *testing.T) {
 	}
 }
 
-// TestMenuCatalogTextFakeQuote pins v1 catalog (others.js:635-666): the summary
-// text rides an ExtendedTextMessage quoting the synthetic product card, while
-// the interactive list stays plain (no contextInfo, no media header).
+// TestMenuCatalogTextFakeQuote pins the v1 catalog variant's quote contract on
+// the single native deliverable: the category sheet carries the synthetic
+// product quote and its rows are real non-mutating help targets.
 func TestMenuCatalogTextFakeQuote(t *testing.T) {
 	path := useTempThumbnail(t, realMenuJPEG(t, 64))
 	t.Setenv("RHINZERO_MENU_THUMBNAIL", path)
@@ -99,12 +99,32 @@ func TestMenuCatalogTextFakeQuote(t *testing.T) {
 	if err := invokeUX(t, h, uxEnvelope("menu", "catalog"), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.msgr.sent) == 0 {
-		t.Fatalf("catalog summary quote not sent; replies: %q", h.msgr.replies)
+	if len(h.msgr.replies) != 0 {
+		t.Fatalf("catalog sent redundant text; replies: %q", h.msgr.replies)
 	}
-	ci := h.msgr.sent[0].GetExtendedTextMessage().GetContextInfo()
-	if ci.GetQuotedMessage().GetProductMessage() == nil {
-		t.Fatalf("catalog summary quote is not a productMessage: %+v", ci)
+	if len(sent) != 1 {
+		t.Fatalf("catalog sent %d interactive messages, want 1", len(sent))
+	}
+	payload := decodeList(t, sent[0])
+	if len(payload.Sections) == 0 {
+		t.Fatal("catalog category sheet has no sections")
+	}
+	for _, sec := range payload.Sections {
+		if len(sec.Rows) != 1 {
+			t.Fatalf("catalog section %q has %d rows, want one", sec.Title, len(sec.Rows))
+		}
+		row := sec.Rows[0]
+		if !strings.HasPrefix(row.ID, "!menu ") || strings.Contains(row.ID, "--page=") {
+			t.Fatalf("catalog row ID %q is not a real category selector", row.ID)
+		}
+	}
+	im := menuInteractive(sent[0])
+	if im == nil {
+		t.Fatal("catalog did not send an interactive message")
+	}
+	ci := im.GetContextInfo()
+	if ci == nil || ci.GetQuotedMessage().GetProductMessage() == nil {
+		t.Fatalf("catalog quote is not a productMessage: %+v", ci)
 	}
 	if got := ci.GetParticipant(); got != "0@s.whatsapp.net" {
 		t.Fatalf("catalog quote participant = %q", got)
@@ -117,13 +137,6 @@ func TestMenuCatalogTextFakeQuote(t *testing.T) {
 	}
 	if ci.GetForwardingScore() != 1 || !ci.GetIsForwarded() {
 		t.Fatalf("catalog quote forwarding = %d/%v", ci.GetForwardingScore(), ci.GetIsForwarded())
-	}
-	if len(sent) != 1 {
-		t.Fatalf("catalog sent %d interactive messages, want 1", len(sent))
-	}
-	im := menuInteractive(sent[0])
-	if im.GetContextInfo() != nil {
-		t.Fatalf("catalog interactive must stay plain, got %+v", im.GetContextInfo())
 	}
 	if im.GetHeader().GetHasMediaAttachment() {
 		t.Fatal("catalog interactive must not carry a media header")

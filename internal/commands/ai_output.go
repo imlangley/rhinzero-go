@@ -72,19 +72,20 @@ type aiOutputRow struct {
 }
 
 type aiOutputSection struct {
-	Title string        `json:"title"`
-	Rows  []aiOutputRow `json:"rows"`
+	Title          string        `json:"title"`
+	HighlightLabel string        `json:"highlight_label,omitempty"`
+	Rows           []aiOutputRow `json:"rows"`
 }
 
 // aiListChoice is one normalized selectable row kept for the native list and
 // the complete text fallback. title is also the semantic label for resume.
 type aiListChoice struct {
-	title, kind, query string
+	title, description, kind, query string
 }
 
 type aiListSection struct {
-	title string
-	rows  []aiListChoice
+	title, highlightLabel string
+	rows                  []aiListChoice
 }
 
 // aiListSpec is the immutable full-list state for one output surface.
@@ -330,78 +331,58 @@ func (o *AIOutputs) dropPendingGroup(group string) {
 	}
 }
 
-// listLabelGroup is one section worth of full choice labels used to plan
-// native row summaries while keeping the complete label in the message body.
+// listLabelGroup is a source category with its choice labels.
 type listLabelGroup struct {
 	title  string
 	labels []string
 }
 
 type listTitlePlan struct {
-	titles [][]string
-	legend string
+	titles       [][]string
+	descriptions [][]string
 }
 
-// planListTitles keeps short unique labels unchanged. Long or duplicate labels
-// get a stable ordinal + concise clamp so the native row fits, and the complete
-// original labels are returned as a grouped legend for the message body. No
-// choice is truncated out of the interaction.
+// planListTitles keeps every complete label in its native row payload. Long or
+// duplicate labels receive a short visible title and a complete description.
 func planListTitles(groups []listLabelGroup, limit int) listTitlePlan {
-	plan := listTitlePlan{titles: make([][]string, len(groups))}
+	plan := listTitlePlan{titles: make([][]string, len(groups)), descriptions: make([][]string, len(groups))}
 	counts := map[string]int{}
-	normalized := make([][]string, len(groups))
-	for gi, group := range groups {
-		normalized[gi] = make([]string, len(group.labels))
-		for i, label := range group.labels {
-			line := listTitleLine(label)
-			normalized[gi][i] = line
-			counts[line]++
+	for _, group := range groups {
+		for _, label := range group.labels {
+			counts[strings.TrimSpace(label)]++
 		}
 	}
 	ordinal := 0
-	changed := false
+	used := map[string]bool{}
 	for gi, group := range groups {
 		plan.titles[gi] = make([]string, len(group.labels))
+		plan.descriptions[gi] = make([]string, len(group.labels))
 		for i, label := range group.labels {
 			ordinal++
-			line := normalized[gi][i]
-			if line == strings.TrimSpace(label) && counts[line] == 1 && (limit <= 0 || utf8.RuneCountInString(line) <= limit) {
-				plan.titles[gi][i] = line
-				continue
+			full := strings.TrimSpace(label)
+			title := listTitleLine(label)
+			if limit > 0 && utf8.RuneCountInString(title) > limit {
+				title = clampRunes(title, limit)
 			}
-			changed = true
-			if limit <= 0 {
-				plan.titles[gi][i] = fmt.Sprintf("%d. %s", ordinal, line)
-				continue
+			if counts[full] > 1 || used[title] {
+				// Number a repeated label but keep the label itself readable.
+				title = fmt.Sprintf("%d. %s", ordinal, listTitleLine(label))
+				if limit > 0 {
+					title = clampRunes(title, limit)
+				}
 			}
-			prefix := fmt.Sprintf("%d. ", ordinal)
-			room := limit - utf8.RuneCountInString(prefix)
-			if room < 1 {
-				room = 1
+			used[title] = true
+			plan.titles[gi][i] = title
+			if utf8.RuneCountInString(full) > limit || counts[full] > 1 {
+				plan.descriptions[gi][i] = full
 			}
-			plan.titles[gi][i] = prefix + clampRunes(line, room)
 		}
 	}
-	if !changed {
-		return plan
-	}
-	lines := []string{uiBold("Pilihan Lengkap")}
-	ordinal = 0
-	for _, group := range groups {
-		if title := strings.TrimSpace(group.title); title != "" {
-			lines = append(lines, "", uiBold(title))
-		}
-		for _, label := range group.labels {
-			ordinal++
-			lines = append(lines, uiItem(fmt.Sprintf("%d. %s", ordinal, strings.TrimSpace(label))))
-		}
-	}
-	plan.legend = strings.Join(lines, "\n")
 	return plan
 }
 
-// listTitleLine flattens a label to one native row line while the legend keeps
-// the complete original label text.
+// listTitleLine flattens a label for the single-line native row title; the full
+// label is retained in the row description whenever normalization changes it.
 func listTitleLine(label string) string {
 	label = strings.TrimSpace(label)
 	label = strings.ReplaceAll(label, "\r\n", " ")
@@ -415,18 +396,16 @@ func listTitleLine(label string) string {
 	return label
 }
 
-// renderAIListText builds the complete grouped text list used when interactive
-// delivery is genuinely unavailable or rejected before the send.
+// renderAIListText is a concise pre-send fallback with no numbered legend.
 func renderAIListText(spec *aiListSpec) string {
 	lines := []string{uiBold(fallback(spec.title, "Pilihan"))}
-	ordinal := 0
 	for _, sec := range spec.sections {
-		if title := strings.TrimSpace(sec.title); title != "" {
-			lines = append(lines, "", uiBold(title))
-		}
 		for _, row := range sec.rows {
-			ordinal++
-			lines = append(lines, uiItem(fmt.Sprintf("%d. %s", ordinal, strings.TrimSpace(row.title))))
+			line := strings.TrimSpace(row.title)
+			if desc := strings.TrimSpace(row.description); desc != "" && desc != line && !strings.Contains(line, desc) {
+				line += " — " + desc
+			}
+			lines = append(lines, uiItem(line))
 		}
 	}
 	card := strings.Join(lines, "\n")
@@ -437,9 +416,7 @@ func renderAIListText(spec *aiListSpec) string {
 }
 
 // deliverAIList registers one one-shot token per choice and sends the complete
-// list as ONE scrollable list message. Rows stay grouped by section and carry
-// no section-total badge; shortened/duplicate labels keep their full text in
-// the grouped body legend and never downgrade the list to plain text.
+// choice set as ONE scrollable native list without a duplicate text legend.
 func (o *AIOutputs) deliverAIList(ctx context.Context, reply dispatch.ReplyMessenger, env ingest.Envelope, spec *aiListSpec) error {
 	total := 0
 	groups := make([]listLabelGroup, len(spec.sections))
@@ -449,40 +426,56 @@ func (o *AIOutputs) deliverAIList(ctx context.Context, reply dispatch.ReplyMesse
 		for j, row := range sec.rows {
 			labels[j] = row.title
 		}
-		groups[i] = listLabelGroup{title: sec.title, labels: labels}
+		groups[i] = listLabelGroup{title: fallback(strings.TrimSpace(sec.title), "Pilihan"), labels: labels}
 	}
 	if total > aiOutputMaxChoices {
 		return &dispatch.UsageError{Message: fmt.Sprintf(
-			"daftar pilihannya kepanjangan buat satu tampilan nih (%d pilihan, maksimal %d).",
-			total, aiOutputMaxChoices)}
+			"hasil berisi %d pilihan dan melebihi batas tampilan interaktif; gua belum bisa menampilkan semuanya dengan aman.", total)}
 	}
 	plan := planListTitles(groups, aiOutputRowTitleRune)
 	nativeBody := strings.TrimSpace(spec.body)
-	if plan.legend != "" {
-		if nativeBody != "" {
-			nativeBody += "\n\n"
-		}
-		nativeBody += plan.legend
-	}
 	if len(nativeBody) > aiOutputMaxText {
-		return &dispatch.UsageError{Message: "daftar pilihannya kegedean buat dikirim lengkap nih."}
+		return &dispatch.UsageError{Message: "keterangan pilihannya kepanjangan buat dikirim nih."}
 	}
 	group, err := newOpaqueToken()
 	if err != nil {
 		return err
 	}
-	out := make([]interactive.ListSection, 0, len(spec.sections))
+	out := make([]interactive.ListSection, 0, total)
+	usedTitles := make(map[string]bool, total)
 	for i, sec := range spec.sections {
-		listRows := make([]interactive.ListRow, 0, len(sec.rows))
+		base := fallback(strings.TrimSpace(sec.title), "Pilihan")
+		badge := ""
+		if len(sec.rows) == 1 {
+			badge = strings.TrimSpace(sec.highlightLabel)
+		}
 		for j, row := range sec.rows {
 			token, err := o.addPending(env, group, row.kind, row.title, row.query, "", "", nil)
 			if err != nil {
 				o.dropPendingGroup(group)
 				return err
 			}
-			listRows = append(listRows, interactive.ListRow{Title: plan.titles[i][j], RowID: token})
+			description := row.description
+			if full := plan.descriptions[i][j]; full != "" && full != description {
+				if description == "" {
+					description = full
+				} else if !strings.Contains(description, full) {
+					description = full + " · " + description
+				}
+			}
+			// The source section name stays visible, so grouping survives
+			// one-row sections without repeating the row label.
+			sectionTitle := base
+			if len(sec.rows) > 1 || strings.EqualFold(base, plan.titles[i][j]) {
+				sectionTitle = fmt.Sprintf("%s %d", base, j+1)
+			}
+			for n := j + 2; usedTitles[sectionTitle]; n++ {
+				sectionTitle = fmt.Sprintf("%s %d", base, n)
+			}
+			usedTitles[sectionTitle] = true
+			listRow := interactive.ListRow{Title: plan.titles[i][j], Description: description, RowID: token}
+			out = append(out, interactive.ListSection{Title: sectionTitle, HighlightLabel: badge, Rows: []interactive.ListRow{listRow}})
 		}
-		out = append(out, interactive.ListSection{Title: sec.title, Rows: listRows})
 	}
 	sentInteractive, err := o.sendList(ctx, reply, env, spec.title, nativeBody, spec.button, spec.footer, out, renderAIListText(spec))
 	if err != nil || !sentInteractive {
@@ -503,7 +496,7 @@ func (o *AIOutputs) sendList(ctx context.Context, reply dispatch.ReplyMessenger,
 		actions[i] = section
 		actions[i].Rows = make([]interactive.ListRow, len(section.Rows))
 		for j, row := range section.Rows {
-			actions[i].Rows[j] = interactive.ListRow{Title: row.Title, RowID: o.choiceActionID(env, row.RowID)}
+			actions[i].Rows[j] = interactive.ListRow{Title: row.Title, Description: row.Description, RowID: o.choiceActionID(env, row.RowID)}
 		}
 	}
 	title = fallback(title, "Pilihan")
@@ -664,9 +657,6 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 				if label == "" || len([]rune(label)) > 80 {
 					return false, &dispatch.UsageError{Message: "label pilihannya ga valid."}
 				}
-				if desc := strings.TrimSpace(row.Description); desc != "" {
-					label += " · " + desc
-				}
 				kind := "semantic"
 				switch cmd {
 				case "image_source_chooser":
@@ -674,9 +664,9 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 				case "download_platform_list":
 					kind = "download_platform:" + strings.TrimPrefix(row.ID, "platform_")
 				}
-				listRows = append(listRows, aiListChoice{title: label, kind: kind, query: cfg.Query})
+				listRows = append(listRows, aiListChoice{title: label, description: strings.TrimSpace(row.Description), kind: kind, query: cfg.Query})
 			}
-			normalized = append(normalized, aiListSection{title: sec.Title, rows: listRows})
+			normalized = append(normalized, aiListSection{title: sec.Title, highlightLabel: sec.HighlightLabel, rows: listRows})
 		}
 		body := fallback(text, "Pilih dari menu:")
 		if cmd == "image_source_chooser" {
@@ -684,6 +674,9 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 			if len([]rune(strings.TrimSpace(text))) >= 8 {
 				body = text
 			}
+		}
+		if cmd == "download_platform_list" {
+			body = "Pilih layanan yang sesuai dengan tautan atau media yang ingin diunduh."
 		}
 		spec := &aiListSpec{title: cfg.Title, body: body, button: cfg.ButtonText, footer: cfg.Footer, sections: normalized}
 		if err := o.deliverAIList(ctx, reply, env, spec); err != nil {
@@ -863,25 +856,25 @@ func imageSourceSections(group bool) []aiOutputSection {
 	}
 	art = append(art, aiOutputRow{Title: "Neko", ID: "imgsrc_neko"})
 	return []aiOutputSection{
-		{Title: "General", Rows: []aiOutputRow{
+		{Title: "Pencarian umum", Rows: []aiOutputRow{
 			{Title: "Pinterest", ID: "imgsrc_pinterest"},
 			{Title: "Pinterest Video", ID: "imgsrc_pinterestvideo"},
 			{Title: "Google Image", ID: "imgsrc_googleimage"},
 			{Title: "Openverse", ID: "imgsrc_openimg"},
 		}},
-		{Title: "Anime / Art", Rows: art},
+		{Title: "Ilustrasi dan anime", Rows: art},
 	}
 }
 
 func downloadPlatformSections() []aiOutputSection {
-	return []aiOutputSection{{Title: "Video / Social", Rows: []aiOutputRow{
+	return []aiOutputSection{{Title: "Video dan jejaring sosial", Rows: []aiOutputRow{
 		{Title: "YouTube", ID: "platform_youtube"},
 		{Title: "TikTok", ID: "platform_tiktok"},
 		{Title: "Instagram", ID: "platform_instagram"},
 		{Title: "Facebook", ID: "platform_facebook"},
 		{Title: "X / Twitter", ID: "platform_x"},
 		{Title: "Reddit", ID: "platform_reddit"},
-	}}, {Title: "Audio / File / Other", Rows: []aiOutputRow{
+	}}, {Title: "Audio dan berkas", Rows: []aiOutputRow{
 		{Title: "SoundCloud", ID: "platform_soundcloud"},
 		{Title: "Bandcamp", ID: "platform_bandcamp"},
 		{Title: "Mixcloud", ID: "platform_mixcloud"},

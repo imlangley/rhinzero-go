@@ -37,7 +37,7 @@ import (
 var ErrAmbiguousReminderDelivery = errors.New("jobs: ambiguous reminder delivery")
 
 // ReminderMessagePrefix is v1 formatReminderMessage's heading.
-const ReminderMessagePrefix = "reminder lu nih:\n\n"
+const ReminderMessagePrefix = "*Pengingat*\n\n"
 
 // SendFunc delivers one validated reminder message to chatJID.
 //

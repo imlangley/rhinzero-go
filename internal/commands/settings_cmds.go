@@ -38,9 +38,9 @@ func numericOption(key, label, fallback string, min, max int, choices []int,
 		key: key, label: label, min: min, max: max, choices: choices, fallback: fallback,
 		get: func(c *config.RuntimeCfg) string {
 			if v := get(c); v > 0 {
-				return strconv.Itoa(v)
+				return uiMetric(strconv.Itoa(v))
 			}
-			return "Default (" + fallback + ")"
+			return defaultSettingLabel(fallback)
 		},
 		set: func(c *config.RuntimeCfg, value string) error {
 			n, err := strconv.Atoi(strings.TrimSpace(value))
@@ -51,6 +51,15 @@ func numericOption(key, label, fallback string, min, max int, choices []int,
 			return nil
 		},
 	}
+}
+
+// defaultSettingLabel names an unset numeric value. "env" marks a default that
+// comes from deployment config, which has no number worth showing in chat.
+func defaultSettingLabel(fallback string) string {
+	if fallback == "env" {
+		return "Bawaan"
+	}
+	return "Bawaan (" + uiMetric(fallback) + ")"
 }
 
 func boolOption(key, label string, get func(*config.RuntimeCfg) *bool) settingOption {
@@ -75,16 +84,16 @@ func batchStyleLabel(mode string) string {
 	return "Carousel"
 }
 
-// batchStyleDisplay shows the effective mode, marking a legacy env fallback so
-// an unset saved choice never claims to be the operator's own.
+// batchStyleDisplay shows the effective mode, marking an unset choice as the
+// default so it never claims to be the operator's own.
 func batchStyleDisplay(c *config.RuntimeCfg) string {
 	if mode := c.BatchStyleMode(); mode != "" {
-		return batchStyleLabel(mode)
+		return batchStyleLabel(mode) + " (tersimpan)"
 	}
 	if batchStyleMode(c) == "album" {
-		return "Album (env)"
+		return "Album (bawaan)"
 	}
-	return "Carousel (default)"
+	return "Carousel (bawaan)"
 }
 
 var liveSettingOptions = []settingOption{
@@ -92,7 +101,7 @@ var liveSettingOptions = []settingOption{
 	boolOption("autoreadpc", "Baca chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AutoReadPC }),
 	boolOption("autoreadgc", "Baca chat grup", func(c *config.RuntimeCfg) *bool { return &c.AutoReadGC }),
 	boolOption("autoreadsw", "Baca status WhatsApp", func(c *config.RuntimeCfg) *bool { return &c.AutoReadSW }),
-	boolOption("linkpreview", "Preview tautan", func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }),
+	boolOption("linkpreview", "Pratinjau tautan", func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }),
 	{
 		key: "batch", label: "Tampilan banyak media",
 		get: batchStyleDisplay,
@@ -106,7 +115,7 @@ var liveSettingOptions = []settingOption{
 		},
 	},
 	boolOption("ai_private", "AI otomatis di chat pribadi", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.Private }),
-	boolOption("partresponse", "AI part response", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.PartResponse }),
+	boolOption("partresponse", "Balasan terpisah", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.PartResponse }),
 	{
 		key: "public", label: "Mode akses publik",
 		get: publicModeLabel,
@@ -135,12 +144,12 @@ var liveSettingOptions = []settingOption{
 		key: "reactsw", label: "Reaksi status WhatsApp",
 		get: func(c *config.RuntimeCfg) string {
 			if !c.ReactSW.On {
-				return "Off"
+				return "Nonaktif"
 			}
 			if len(c.ReactSW.Emojis) == 0 {
-				return "On (tanpa emoji)"
+				return "Aktif tanpa emoji"
 			}
-			return "On " + strings.Join(c.ReactSW.Emojis, "")
+			return "Aktif " + strings.Join(c.ReactSW.Emojis, "")
 		},
 		set: func(c *config.RuntimeCfg, value string) error {
 			parts := strings.Fields(value)
@@ -187,28 +196,28 @@ var liveSettingOptions = []settingOption{
 func publicModeLabel(c *config.RuntimeCfg) string {
 	switch c.PublicAccessMode() {
 	case "on":
-		return "On"
+		return "Aktif untuk semua chat"
 	case "onlypc":
-		return "Only Private Chat"
+		return "Hanya chat pribadi"
 	case "onlygc":
-		return "Only Group"
+		return "Hanya grup"
 	case "onlyjoingc":
-		return "Only Join Group"
+		return "Hanya grup yang diikuti"
 	default:
-		return "Off"
+		return "Nonaktif"
 	}
 }
 
 func callSettingLabel(c config.CallCfg) string {
 	switch {
 	case c.Block && c.Reject:
-		return "Blokir + tolak"
+		return "Blokir dan tolak"
 	case c.Block:
 		return "Blokir"
 	case c.Reject:
 		return "Tolak"
 	default:
-		return "Off"
+		return "Nonaktif"
 	}
 }
 
@@ -267,16 +276,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 		}
 		option := findLiveSetting(key)
 		if option == nil {
-			keys := make([]string, 0, len(liveSettingOptions)+6)
-			for _, live := range liveSettingOptions {
-				keys = append(keys, live.key)
-			}
-			keys = append(keys, "menu", "prefix", "ephemeral", "chid", "mode", "autoreactsw")
-			cats := make([]string, 0, len(setHubCategories))
-			for _, cat := range setHubCategories {
-				cats = append(cats, cat.id)
-			}
-			return &dispatch.UsageError{Message: fmt.Sprintf("pengaturan itu belum gua kenal nih. yang bisa dipilih: %s.\nkategori: %s.", strings.Join(keys, ", "), strings.Join(cats, ", "))}
+			return &dispatch.UsageError{Message: "pengaturan itu belum gua kenal nih. ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"set") + " buat lihat semua pilihannya ya."}
 		}
 		if val == "" {
 			return dp.sendSettingActions(ctx, cc, *option)
@@ -288,7 +288,7 @@ func (dp *Deps) set() dispatch.HandlerFunc {
 			return fmt.Errorf("set %s: %w", key, err)
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			uiCard("PENGATURAN", uiItem(uiFact(option.label, option.get(&dp.Config.Snapshot().Cfg)))))
+			uiCard("Pengaturan", uiItem(uiFact(option.label, option.get(&dp.Config.Snapshot().Cfg)))))
 	}
 }
 
@@ -319,16 +319,16 @@ var setHubCategories = []setHubCategory{
 		{key: "max_tool_rounds"}, {key: "compaction_token_threshold"},
 		{key: "max_history_tokens"}, {key: "recent_messages_after_compact"},
 	}, hint: func(string) string {
-		return "kepake di giliran AI berikutnya. model dan environment tetap; 0 balikin ke default."
+		return "Berlaku di giliran AI berikutnya. Model AI tidak berubah; 0 mengembalikan nilai bawaan."
 	}},
 	{id: "grup", title: "Grup", items: []setHubItem{
-		{label: "Welcome/leave", key: "setwelcome"},
+		{label: "Pesan sambutan", key: "setwelcome"},
 		{label: "Tambah link grup", key: "addlinkgc"},
 		{label: "Daftar link grup", key: "listlinkgc"},
 	}},
-	{id: "respon", title: "Respon", items: []setHubItem{
-		{label: "Set respon", key: "setrespon"},
-		{label: "Daftar respon", key: "listrespon"},
+	{id: "respon", title: "Respons", items: []setHubItem{
+		{label: "Atur respons", key: "setrespon"},
+		{label: "Daftar respons", key: "listrespon"},
 	}},
 	{id: "media", title: "Media", items: []setHubItem{
 		{key: "batch"},
@@ -336,17 +336,41 @@ var setHubCategories = []setHubCategory{
 		// the row opens this category and the hint below carries the command.
 		{label: "Media menu", key: "media", opener: true},
 	}, hint: func(prefix string) string {
-		return "pilih pengaturan di bawah. buat media menu: reply atau kirim gambar/video lalu " + uiCommand(prefix+"setthumb") + "."
+		return "Pilih pengaturan di bawah. Untuk media menu, balas atau kirim gambar atau video dengan " + uiCommand(prefix+"setthumb") + "."
 	}},
 	{id: "lanjutan", title: "Lanjutan", items: []setHubItem{
-		{label: "Badword", key: "badword"},
-		{label: "Custom command", key: "setcmd"},
-		{label: "Set plan", key: "setplan"},
+		{label: "Kata terlarang", key: "badword"},
+		{label: "Perintah kustom", key: "setcmd"},
+		{label: "Atur paket", key: "setplan"},
 		{label: "Tambah kredit", key: "addcredit"},
-		{label: "Set affinity", key: "setaffinity"},
+		{label: "Atur affinity", key: "setaffinity"},
 		{label: "Daftar affinity", key: "affinitylist"},
 		{label: "Reset kredit", key: "resetcredit"},
 	}},
+}
+
+// settingPurposes explains each hub row. It is the section heading above the
+// row, so it must say what the setting does without repeating the row label.
+var settingPurposes = map[string]string{
+	"public": "Siapa saja yang bisa memakai bot", "call": "Tindakan saat bot ditelepon",
+	"setpp": "Ganti gambar akun bot", "addowner": "Beri akses pengelola", "delowner": "Cabut akses pengelola",
+	"menu": "Bentuk pesan saat menu dibuka", "prefix": "Simbol di depan perintah", "chid": "Tujuan tombol kanal di menu",
+	"autotyping": "Tampilkan status sedang menulis", "autoreadpc": "Centang biru untuk pesan pribadi",
+	"autoreadgc": "Centang biru untuk pesan di grup", "autoreadsw": "Lihat status kontak secara otomatis",
+	"linkpreview": "Kartu ringkasan untuk URL", "reactsw": "Beri emoji pada status kontak",
+	"ai_private": "Balas pesan pribadi tanpa perintah", "partresponse": "Kirim jawaban AI dalam beberapa bubble",
+	"ephemeral": "Hapus pesan otomatis setelah 24 jam", "offline": "Sembunyikan kehadiran bot", "online": "Tampilkan kehadiran bot",
+	"max_tool_rounds":               "Batas langkah AI saat memakai fitur",
+	"compaction_token_threshold":    "Kapan percakapan panjang diringkas",
+	"max_history_tokens":            "Jumlah konteks yang diingat AI",
+	"recent_messages_after_compact": "Pesan yang tetap utuh sesudah diringkas",
+	"setwelcome":                    "Teks saat anggota masuk atau keluar",
+	"addlinkgc":                     "Simpan undangan grup resmi", "listlinkgc": "Lihat undangan grup tersimpan",
+	"setrespon": "Buat balasan otomatis", "listrespon": "Lihat balasan otomatis tersimpan",
+	"batch": "Susunan saat mengirim beberapa file", "media": "Gambar atau video pembuka menu",
+	"badword": "Saring kata kasar di grup", "setcmd": "Buat pintasan sendiri", "setplan": "Ubah langganan pengguna",
+	"addcredit": "Isi saldo pengguna", "setaffinity": "Ubah tingkat kedekatan pengguna",
+	"affinitylist": "Lihat tingkat kedekatan pengguna", "resetcredit": "Kembalikan saldo ke jatah awal",
 }
 
 type setHubCategory struct {
@@ -401,8 +425,8 @@ func (dp *Deps) setItemView(item setHubItem, cfg *config.RuntimeCfg, prefix stri
 		}
 		return item.label, prefix + "set " + item.key, true
 	}
-	if label, value, ok := dp.setHubValue(item.key, cfg); ok {
-		return label + " · " + value, prefix + "set " + item.key, true
+	if label, _, ok := dp.setHubValue(item.key, cfg); ok {
+		return label, prefix + "set " + item.key, true
 	}
 	if item.label == "" || dp.Router == nil {
 		return "", "", false
@@ -413,24 +437,33 @@ func (dp *Deps) setItemView(item setHubItem, cfg *config.RuntimeCfg, prefix stri
 	return item.label, prefix + item.key, true
 }
 
-func (dp *Deps) setCategoryRows(cat setHubCategory, cfg *config.RuntimeCfg, prefix string, hub bool) []interactive.ListRow {
-	rows := make([]interactive.ListRow, 0, len(cat.items))
+// setCategorySections gives every available setting its own section: purpose as
+// heading, name as row title, current value as row description.
+func (dp *Deps) setCategorySections(cat setHubCategory, cfg *config.RuntimeCfg, prefix string, hub bool) []interactive.ListSection {
+	sections := make([]interactive.ListSection, 0, len(cat.items))
 	for _, item := range cat.items {
 		if item.opener && !hub {
-			continue // category openers belong to the hub only
+			continue
 		}
 		title, rowID, ok := dp.setItemView(item, cfg, prefix)
 		if !ok {
 			continue
 		}
-		if !item.opener {
-			if label, value, live := dp.setHubValue(item.key, cfg); live {
-				title = listRowTitleValue(label, value)
-			}
+		description := "Pilih untuk membuka."
+		if label, value, live := dp.setHubValue(item.key, cfg); live {
+			title = label
+			description = "Saat ini: " + value + ". Pilih untuk mengubah."
 		}
-		rows = append(rows, interactive.ListRow{Title: listRowTitle(title), RowID: rowID})
+		short, full := listRowTitleDescription(title)
+		if full != "" {
+			description = strings.TrimSpace(full + ". " + description)
+		}
+		sections = append(sections, interactive.ListSection{
+			Title: fallback(settingPurposes[item.key], "Pengaturan "+strings.ToLower(cat.title)),
+			Rows:  []interactive.ListRow{{Title: short, Description: description, RowID: rowID}},
+		})
 	}
-	return rows
+	return sections
 }
 
 // deliverSettingCard is the one-message contract for every .set view: the
@@ -456,66 +489,62 @@ func (dp *Deps) deliverSettingCard(ctx context.Context, cc *dispatch.CommandCont
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
 }
 
-// sendSetHub sends the ONE full settings hub list: every category keeps its
-// logical section title and ALL of its rows in one scrollable list, with no
-// pages or navigation rows. Category sections carry no highlight badge: a
-// badge renders on the section's first row, so a grouped multi-row section has
-// no row-owned value to describe there.
+// sendSetHub sends the complete settings hub as one native scrollable list;
+// every setting row gets its own descriptive section and stable action ID.
 func (dp *Deps) sendSetHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	sections := make([]interactive.ListSection, 0, len(setHubCategories))
+	sections := make([]interactive.ListSection, 0, len(settingPurposes))
 	for _, cat := range setHubCategories {
-		catRows := dp.setCategoryRows(cat, cfg, prefix, true)
-		if len(catRows) == 0 {
-			continue
-		}
-		sections = append(sections, interactive.ListSection{Title: cat.title, Rows: catRows})
+		sections = append(sections, dp.setCategorySections(cat, cfg, prefix, true)...)
 	}
-	rows := make([]string, 0, len(liveSettingOptions)+4)
+	facts := make([]string, 0, len(liveSettingOptions)+4)
 	for _, option := range liveSettingOptions {
-		rows = append(rows, uiFact(option.label, option.get(cfg)))
+		facts = append(facts, uiFact(option.label, option.get(cfg)))
 	}
 	for _, key := range []string{"menu", "prefix", "ephemeral", "chid"} {
 		if label, value, ok := dp.setHubValue(key, cfg); ok {
-			rows = append(rows, uiFact(label, value))
+			facts = append(facts, uiFact(label, value))
 		}
 	}
-	text := uiJoin(
-		uiCard("PENGATURAN", rows...),
-		uiNote("pilih kategori di bawah."),
-	)
+	text := uiCard("Pengaturan", facts...)
+	// The list rows carry every current value; only the text fallback needs
+	// the values in the message itself.
+	body := uiCard("Pengaturan", "Pilih pengaturan yang mau diubah. Nilai saat ini ada di tiap pilihan.")
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
-		return interactive.BuildListMessage("Pengaturan bot", text, "Menu", dp.botDisplayName(), sections)
+		return interactive.BuildListMessage("Pengaturan bot", body, "Pilih Pengaturan", dp.botDisplayName(), sections, "Pengaturan")
 	})
 }
 
 func (dp *Deps) sendSetCategory(ctx context.Context, cc *dispatch.CommandContext, cat setHubCategory) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
+	sections := dp.setCategorySections(cat, cfg, prefix, false)
+	if len(sections) == 0 {
+		return &dispatch.UsageError{Message: "kategori ini belum punya pengaturan yang bisa dipakai."}
+	}
 	rows := make([]string, 0, len(cat.items))
 	for _, item := range cat.items {
 		if item.opener {
-			continue // the hub row that led here would just repeat this view
+			continue
+		}
+		if label, value, live := dp.setHubValue(item.key, cfg); live {
+			rows = append(rows, uiFact(label, value))
+			continue
 		}
 		if title, _, ok := dp.setItemView(item, cfg, prefix); ok {
 			rows = append(rows, uiItem(title))
 		}
 	}
-	if len(rows) == 0 {
-		return &dispatch.UsageError{Message: "kategori ini belum punya pengaturan aktif di build ini."}
-	}
-	note := "pilih pengaturan di bawah."
+	note := "Pilih pengaturan di bawah."
 	if cat.hint != nil {
 		note = cat.hint(prefix)
 	}
-	text := uiJoin(
-		uiCard("PENGATURAN · "+strings.ToUpper(cat.title), rows...),
-		uiNote(note),
-	)
+	heading := "Pengaturan · " + cat.title
+	text := uiJoin(uiCard(heading, rows...), uiNote(note))
+	body := uiJoin(uiCard(heading), uiNote(note))
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
-		return interactive.BuildListMessage(cat.title, text, "Menu", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: cat.title, Rows: dp.setCategoryRows(cat, cfg, prefix, false)}})
+		return interactive.BuildListMessage(cat.title, body, "Pilih Pengaturan", dp.botDisplayName(), sections, "Pengaturan "+cat.title)
 	})
 }
 
@@ -539,7 +568,7 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		example = "contoh: " + uiCommand(prefix+"set "+option.key+" on") + " atau " + uiCommand(prefix+"set "+option.key+" off")
 	}
 	text := uiJoin(
-		uiCard("PENGATURAN", uiItem(uiFact(option.label, current))),
+		uiCard("Pengaturan", uiItem(uiFact(option.label, current))),
 		uiNote(example),
 	)
 	buttons := []interactive.QuickReply{
@@ -571,26 +600,30 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 func (dp *Deps) sendAITuningPicker(ctx context.Context, cc *dispatch.CommandContext, option settingOption, current string) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	text := uiJoin(
-		uiCard("PENGATURAN AI",
+		uiCard("Pengaturan AI",
 			uiItem(uiFact(option.label, current)),
-			uiItem(fmt.Sprintf("Rentang %d–%d; 0 = default.", option.min, option.max))),
-		uiNote("kepake di giliran AI berikutnya. model dan environment tetap ya."),
+			uiItem("Rentang "+settingRange(option)+"; 0 = bawaan.")),
+		uiNote("Berlaku di giliran AI berikutnya. Model AI tidak berubah."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		rows := make([]interactive.ListRow, 0, len(option.choices)+2)
 		for _, value := range option.choices {
 			rows = append(rows, interactive.ListRow{
-				Title: strconv.Itoa(value),
+				Title: uiMetric(strconv.Itoa(value)),
 				RowID: fmt.Sprintf("%sset %s %d", prefix, option.key, value),
 			})
 		}
 		rows = append(rows,
-			interactive.ListRow{Title: "Default", RowID: prefix + "set " + option.key + " 0"},
-			interactive.ListRow{Title: "Kembali", RowID: prefix + "set ai"},
+			interactive.ListRow{Title: "Pakai nilai bawaan", Description: "Batalkan perubahan nilai ini", RowID: prefix + "set " + option.key + " 0"},
+			interactive.ListRow{Title: "Kembali ke pengaturan AI", Description: "Buka daftar pengaturan", RowID: prefix + "set ai"},
 		)
-		return interactive.BuildListMessage(option.label, text, "Pilih", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: option.label, Rows: rows}})
+		return interactive.BuildListMessage(option.label, text, "Pilih Nilai", dp.botDisplayName(),
+			listSingleRowSections("Pilihan", rows), option.label)
 	})
+}
+
+func settingRange(option settingOption) string {
+	return uiMetric(strconv.Itoa(option.min)) + "–" + uiMetric(strconv.Itoa(option.max))
 }
 
 func settingUsage(prefix string, option *settingOption) string {
@@ -599,7 +632,7 @@ func settingUsage(prefix string, option *settingOption) string {
 		middle := option.choices[len(option.choices)/2]
 		return usageText("atur "+strings.ToLower(option.label),
 			[]string{fmt.Sprintf("%sset %s %d", prefix, option.key, middle)},
-			[]string{fmt.Sprintf("0 (default) atau %d–%d", option.min, option.max)})
+			[]string{"0 (bawaan)", settingRange(*option)})
 	}
 	switch option.key {
 	case "call":
@@ -656,9 +689,9 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 	cfg := &dp.Config.Snapshot().Cfg
 	if dp.EphemeralToggle == nil {
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			uiCard("PESAN SEMENTARA",
+			uiCard("Pesan Sementara",
 				uiItem(uiFact("Tersimpan", ephemeralLabel(cfg))),
-				uiItem("udah disimpan, tapi koneksi WA belum siap buat nerapiin. pengaturan belum kepake di WhatsApp.")))
+				uiItem("udah disimpan, tapi koneksi WA belum siap buat nerapin. pengaturan belum kepake di WhatsApp.")))
 	}
 	states := ephemeral.ScopeStates{All: triState(cfg.Ephemeral), Group: triState(cfg.EphemeralGroup), Private: triState(cfg.EphemeralPrivate)}
 	if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
@@ -666,41 +699,44 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 			"pengaturan pesan sementara udah disimpan, tapi WhatsApp belum berhasil diperbarui. coba lagi bentar atau tanya owner ya.")
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiCard("PESAN SEMENTARA", uiItem(uiFact("Diperbarui", ephemeralLabel(cfg)))))
+		uiCard("Pesan Sementara", uiItem(uiFact("Diperbarui", ephemeralLabel(cfg)))))
 }
 
 func (dp *Deps) sendEphemeralHub(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	text := uiJoin(
-		uiCard("PESAN SEMENTARA",
+		uiCard("Pesan Sementara",
 			uiFact("Status", ephemeralLabel(cfg)),
 			uiFact("Grup", onOff(cfg.EphemeralGroup > 0)),
 			uiFact("Privat", onOff(cfg.EphemeralPrivate > 0)),
 		),
-		uiNote("on masang timer 24 jam, off matiinnya."),
+		uiNote("Pesan terhapus otomatis setelah 24 jam saat fitur aktif."),
 	)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
-		sections := []interactive.ListSection{
-			{Title: "Grup", Rows: []interactive.ListRow{{Title: "Nyalakan grup", RowID: prefix + "set ephemeral group-on"}, {Title: "Matikan grup", RowID: prefix + "set ephemeral group-off"}}},
-			{Title: "Privat", Rows: []interactive.ListRow{{Title: "Nyalakan privat", RowID: prefix + "set ephemeral priv-on"}, {Title: "Matikan privat", RowID: prefix + "set ephemeral priv-off"}}},
-			{Title: "Semua chat", Rows: []interactive.ListRow{{Title: "Nyalakan semua", RowID: prefix + "set ephemeral on"}, {Title: "Matikan semua", RowID: prefix + "set ephemeral off"}}},
+		rows := []interactive.ListRow{
+			{Title: "Grup · nyalakan", Description: "Aktifkan timer 24 jam untuk pesan grup", RowID: prefix + "set ephemeral group-on"},
+			{Title: "Grup · matikan", Description: "Nonaktifkan timer pesan grup", RowID: prefix + "set ephemeral group-off"},
+			{Title: "Privat · nyalakan", Description: "Aktifkan timer 24 jam untuk chat pribadi", RowID: prefix + "set ephemeral priv-on"},
+			{Title: "Privat · matikan", Description: "Nonaktifkan timer chat pribadi", RowID: prefix + "set ephemeral priv-off"},
+			{Title: "Semua chat · nyalakan", Description: "Aktifkan timer 24 jam untuk semua chat", RowID: prefix + "set ephemeral on"},
+			{Title: "Semua chat · matikan", Description: "Nonaktifkan timer untuk semua chat", RowID: prefix + "set ephemeral off"},
 		}
-		return interactive.BuildListMessage("Pesan sementara", text, "Menu", dp.botDisplayName(), sections)
+		return interactive.BuildListMessage("Pesan sementara", text, "Pilih Tindakan", dp.botDisplayName(), listSingleRowSections("Tindakan", rows), "Pesan sementara")
 	})
 }
 
 // menuTypeLabels is the ordered .set menu picker; labels follow v1
 // owner.js:637-646. menuTypes stays the validator for what .menu can render.
-var menuTypeLabels = []struct{ id, label string }{
-	{"default", "Default"},
-	{"catalog", "Catalog"},
-	{"location", "Location"},
-	{"document", "Document"},
-	{"linkpreview", "Link preview"},
-	{"interactive-product", "Product quote"},
-	{"interactive-order", "Order quote"},
-	{"rich", "Rich Meta"},
+var menuTypeLabels = []struct{ id, label, description string }{
+	{"default", "Standar", "Menu interaktif dengan header bawaan"},
+	{"catalog", "Katalog", "Ringkasan menu dan daftar kategori"},
+	{"location", "Lokasi", "Menu dengan kartu lokasi WhatsApp"},
+	{"document", "Dokumen", "Menu berlabel dokumen bila thumbnail tersedia"},
+	{"linkpreview", "Pratinjau tautan", "Menu dengan header dan tombol kanal"},
+	{"interactive-product", "Kartu produk", "Menu dengan kutipan kartu produk"},
+	{"interactive-order", "Kartu pesanan", "Menu dengan kutipan kartu pesanan"},
+	{"rich", "Rich", "Tidak tersedia; pilihan ini hanya menjelaskan status"},
 }
 
 func menuTypeLabel(id string) string {
@@ -712,19 +748,16 @@ func menuTypeLabel(id string) string {
 	return id
 }
 
-// setMenuType persists cfg.menu.activeType, the default `.menu` variant. Rich
-// stays selectable because .menu answers it honestly (unsupportedMenuVariant).
+// setMenuType persists cfg.menu.activeType, the default `.menu` variant. Typed
+// rich stays accepted because .menu answers it honestly
+// (unsupportedMenuVariant); the picker does not offer it.
 func (dp *Deps) setMenuType(ctx context.Context, cc *dispatch.CommandContext, value string) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	if value == "" {
 		return dp.sendMenuTypePicker(ctx, cc)
 	}
 	if !menuTypes[value] {
-		ids := make([]string, 0, len(menuTypeLabels))
-		for _, mt := range menuTypeLabels {
-			ids = append(ids, mt.id)
-		}
-		return &dispatch.UsageError{Message: usageText("tipe menu ga dikenal", []string{prefix + "set menu default"}, ids)}
+		return &dispatch.UsageError{Message: "tipe menu itu ga ada nih. ketik " + uiCommand(prefix+"set menu") + " buat lihat pilihannya ya."}
 	}
 	if err := dp.Config.Update(func(fc *config.FileConfig) error {
 		fc.Cfg.Menu.ActiveType = value
@@ -733,23 +766,25 @@ func (dp *Deps) setMenuType(ctx context.Context, cc *dispatch.CommandContext, va
 		return fmt.Errorf("set menu: %w", err)
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiCard("PENGATURAN", uiItem(uiFact("Tipe menu", menuTypeLabel(value)))))
+		uiCard("Pengaturan", uiItem(uiFact("Tipe menu", menuTypeLabel(value)))))
 }
 
 func (dp *Deps) sendMenuTypePicker(ctx context.Context, cc *dispatch.CommandContext) error {
 	label := menuTypeLabel(dp.activeMenuType())
 	text := uiJoin(
-		uiCard("MENU", uiFact("Aktif", label)),
-		uiNote("pilih tipe menu di bawah."),
+		uiCard("Tipe Menu", uiFact("Aktif", label)),
+		uiNote("Pilih tipe menu di bawah."),
 	)
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		rows := make([]interactive.ListRow, 0, len(menuTypeLabels))
 		for _, mt := range menuTypeLabels {
-			rows = append(rows, interactive.ListRow{Title: mt.label, RowID: prefix + "set menu " + mt.id})
+			if mt.id == "rich" {
+				continue // never offer a menu that cannot be sent
+			}
+			rows = append(rows, interactive.ListRow{Title: mt.label, Description: mt.description, RowID: prefix + "set menu " + mt.id})
 		}
-		return interactive.BuildListMessage("Tipe menu", text, "Pilih", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: "Tipe menu", Rows: rows}})
+		return interactive.BuildListMessage("Tipe Menu", text, "Pilih Tipe", dp.botDisplayName(), listSingleRowSections("Tipe", rows), "Tipe Menu")
 	})
 }
 
@@ -757,16 +792,16 @@ func (dp *Deps) sendMenuTypePicker(ctx context.Context, cc *dispatch.CommandCont
 // "all" and "none" modes are not ported (ingest only reads a prefix list), so
 // the picker never offers them.
 var prefixChoices = []struct {
-	id, label string
-	value     []string
+	id, label, description string
+	value                  []string
 }{
-	{".", "Titik (.)", []string{"."}},
-	{"!?#/", "Campur ( . ! ? # / )", []string{".", "!", "?", "#", "/"}},
+	{".", "Titik (.)", "Hanya satu simbol", []string{"."}},
+	{"!?#/", "Campur ( . ! ? # / )", "Lima simbol sekaligus", []string{".", "!", "?", "#", "/"}},
 }
 
 func prefixLabel(prefixes []string) string {
 	if len(prefixes) == 0 {
-		return "(kosong)"
+		return "Belum diatur"
 	}
 	joined := strings.Join(prefixes, "")
 	for _, c := range prefixChoices {
@@ -794,7 +829,7 @@ func (dp *Deps) setPrefix(ctx context.Context, cc *dispatch.CommandContext, valu
 			return fmt.Errorf("set prefix: %w", err)
 		}
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			uiCard("PENGATURAN", uiItem(uiFact("Prefix", c.label))))
+			uiCard("Pengaturan", uiItem(uiFact("Prefix", c.label))))
 	}
 	return &dispatch.UsageError{Message: usageText("prefix-nya ga dikenal", []string{prefix + "set prefix .", prefix + "set prefix !?#/"}, nil)}
 }
@@ -802,28 +837,27 @@ func (dp *Deps) setPrefix(ctx context.Context, cc *dispatch.CommandContext, valu
 func (dp *Deps) sendPrefixPicker(ctx context.Context, cc *dispatch.CommandContext) error {
 	cfg := &dp.Config.Snapshot().Cfg
 	text := uiJoin(
-		uiCard("PREFIX", uiFact("Aktif", prefixLabel(cfg.Prefixes))),
-		uiNote("pilih simbol trigger command di bawah."),
+		uiCard("Prefix", uiFact("Aktif", prefixLabel(cfg.Prefixes))),
+		uiNote("Pilih awalan perintah di bawah."),
 	)
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		rows := make([]interactive.ListRow, 0, len(prefixChoices))
 		for _, c := range prefixChoices {
-			rows = append(rows, interactive.ListRow{Title: c.label, RowID: prefix + "set prefix " + c.id})
+			rows = append(rows, interactive.ListRow{Title: c.label, Description: c.description, RowID: prefix + "set prefix " + c.id})
 		}
-		return interactive.BuildListMessage("Prefix", text, "Pilih", dp.botDisplayName(),
-			[]interactive.ListSection{{Title: "Prefix", Rows: rows}})
+		return interactive.BuildListMessage("Prefix", text, "Pilih Prefix", dp.botDisplayName(), listSingleRowSections("Pilihan simbol", rows), "Prefix")
 	})
 }
 
 func chidLabel(ch *config.MenuChID) string {
 	if ch == nil {
-		return "Kosong"
+		return "Belum diatur"
 	}
 	if strings.TrimSpace(ch.NewsletterJID) != "" || strings.TrimSpace(ch.ChannelURL) != "" {
-		return "Set"
+		return "Terpasang"
 	}
-	return "Kosong"
+	return "Belum diatur"
 }
 
 // setChID owns cfg.menu.chId, which feeds the menu CTA (ChannelURL) and the
@@ -839,8 +873,7 @@ func (dp *Deps) setChID(ctx context.Context, cc *dispatch.CommandContext, raw st
 		}); err != nil {
 			return fmt.Errorf("set chid: %w", err)
 		}
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-			uiCard("KANAL", uiItem(uiFact("Status", "Dikosongkan"))))
+		return replyText(ctx, cc, "kanal menunya udah gua kosongin ya.")
 	case "status":
 		return dp.sendChannelStatus(ctx, cc, "")
 	}
@@ -896,11 +929,28 @@ func (dp *Deps) setChIDFromLink(ctx context.Context, cc *dispatch.CommandContext
 		return fmt.Errorf("set chid: %w", err)
 	}
 	ch := &dp.Config.Snapshot().Cfg.Menu.ChID
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiCard("KANAL",
-			uiItem(uiFact("Nama", orDash(ch.NewsletterName))),
-			uiItem(uiFact("ID", orDash(ch.NewsletterJID))),
-			uiItem(uiFact("URL", orDash(ch.ChannelURL)))))
+	return dp.replyChannelCard(ctx, cc, ch.NewsletterName, ch.NewsletterJID, ch.ChannelURL, "")
+}
+
+// replyChannelCard shows the menu channel; its link is a button, never a raw
+// address. The ID stays visible because the owner matches it with .getchid.
+func (dp *Deps) replyChannelCard(ctx context.Context, cc *dispatch.CommandContext, name, jid, link, note string) error {
+	rows := []string{uiFact("Nama", fallback(strings.TrimSpace(name), "Belum diatur"))}
+	if jid = strings.TrimSpace(jid); jid != "" {
+		rows = append(rows, uiFact("ID", uiCommand(jid)))
+	}
+	links := catalogCTAs(link, "Buka Kanal")
+	if len(links) == 0 {
+		rows = append(rows, uiFact("Tautan", "Belum diatur"))
+	}
+	if note != "" {
+		note = uiNote(note)
+	}
+	body := uiJoin(uiCard("Kanal Menu", rows...), note)
+	if len(links) == 0 {
+		return replyText(ctx, cc, body)
+	}
+	return dp.replyResultLinks(ctx, cc, "Kanal Menu", body, links)
 }
 
 func (dp *Deps) setChIDFromQuote(ctx context.Context, cc *dispatch.CommandContext, jid, name string, serverID int) error {
@@ -916,34 +966,20 @@ func (dp *Deps) setChIDFromQuote(ctx context.Context, cc *dispatch.CommandContex
 	}); err != nil {
 		return fmt.Errorf("set chid: %w", err)
 	}
-	note := "URL kanalnya ga berubah (kirim link kalau mau ganti)."
+	note := "Tautan kanal tidak berubah. Kirim tautan baru untuk menggantinya."
 	if strings.TrimSpace(keptURL) == "" {
-		note = "URL kanal masih kosong, kirim link channel buat ngisinya."
+		note = "Kirim tautan kanal untuk melengkapinya."
 	}
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiJoin(
-			uiCard("KANAL",
-				uiItem(uiFact("Nama", orDash(name))),
-				uiItem(uiFact("ID", orDash(jid))),
-				uiItem(uiFact("URL", orDash(keptURL)))),
-			uiNote(note),
-		))
+	return dp.replyChannelCard(ctx, cc, name, jid, keptURL, note)
 }
 
 func (dp *Deps) sendChannelStatus(ctx context.Context, cc *dispatch.CommandContext, note string) error {
 	ch := &dp.Config.Snapshot().Cfg.Menu.ChID
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	if note == "" {
-		note = "kirim " + uiCommand(prefix+"set chid <link>") + " atau reply pesan channel lalu " + uiCommand(prefix+"set chid") + "."
+		note = "Ganti dengan " + uiCommand(prefix+"set chid <tautan>") + " atau balas pesan kanal dengan " + uiCommand(prefix+"set chid") + "."
 	}
-	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-		uiJoin(
-			uiCard("KANAL",
-				uiItem(uiFact("ID", orDash(ch.NewsletterJID))),
-				uiItem(uiFact("Nama", orDash(ch.NewsletterName))),
-				uiItem(uiFact("URL", orDash(ch.ChannelURL)))),
-			uiNote(note),
-		))
+	return dp.replyChannelCard(ctx, cc, ch.NewsletterName, ch.NewsletterJID, ch.ChannelURL, note)
 }
 
 // newsletterForwardedInfo extracts the channel identity from a quoted channel
@@ -1008,9 +1044,9 @@ func parseOnOff(value string) (bool, bool) {
 
 func onOff(value bool) string {
 	if value {
-		return "On"
+		return "Aktif"
 	}
-	return "Off"
+	return "Nonaktif"
 }
 
 func triState(seconds int) int {

@@ -214,7 +214,7 @@ func TestPersonalChecklistDetailFullWithGaps(t *testing.T) {
 	}
 	msg := h.lastPager(t).msg
 	body := nativeBody(t, msg)
-	for _, want := range []string{"item-01", "item-03", "item-50", "0/48"} {
+	for _, want := range []string{"item-01", "item-03", "item-50", "0 dari 48 selesai"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("detail body missing %q: %q", want, body)
 		}
@@ -241,6 +241,7 @@ func TestPersonalChecklistDetailFullWithGaps(t *testing.T) {
 	if ids := pagerButtonIDs(t, msg); len(ids) != 0 {
 		t.Fatalf("detail kept pager buttons: %v", ids)
 	}
+	assertPersonalSectionsNoGroupBadge(t, msg)
 
 	// A raw JID is not a checklist id: it never reaches a row in another namespace.
 	if got := h.tap(t, "gp-x", ".checklist show 628111111111@s.whatsapp.net", false); got != dispatch.ResultOK {
@@ -274,7 +275,7 @@ func TestPersonalChecklistReceiptKeepsFullDetail(t *testing.T) {
 		t.Fatalf("done pos31 = %v", got)
 	}
 	body := nativeBody(t, h.lastPager(t).msg)
-	for _, want := range []string{"item-31", "item-01", "item-50", "1/31", "sip, item 31 udah beres."} {
+	for _, want := range []string{"item-31", "item-01", "item-50", "1 dari 31 selesai", "31. [x] ~item-31~", "sip, item 31 udah beres."} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("done receipt missing %q: %q", want, body)
 		}
@@ -282,6 +283,7 @@ func TestPersonalChecklistReceiptKeepsFullDetail(t *testing.T) {
 	if strings.Contains(body, "Halaman") {
 		t.Fatalf("done receipt kept page copy: %q", body)
 	}
+	assertPersonalSectionsNoGroupBadge(t, h.lastPager(t).msg)
 	if rows := nativeListRowIDs(t, h.lastPager(t).msg); !slices.Contains(rows, ".checklist deleteitem "+c.ChecklistID+" 31") {
 		t.Fatalf("receipt lost item 31 actions: %v", rows)
 	}
@@ -296,7 +298,7 @@ func TestPersonalChecklistReceiptKeepsFullDetail(t *testing.T) {
 		t.Fatalf("delete pos10 = %v", got)
 	}
 	body2 := nativeBody(t, h2.lastPager(t).msg)
-	for _, want := range []string{"11. k", "1. a", "item 10 udah dihapus."} {
+	for _, want := range []string{"11. [ ] k", "1. [ ] a", "item 10 udah dihapus."} {
 		if !strings.Contains(body2, want) {
 			t.Fatalf("delete receipt missing %q: %q", want, body2)
 		}

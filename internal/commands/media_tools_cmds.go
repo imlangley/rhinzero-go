@@ -126,13 +126,16 @@ var enhanceModes = map[string]struct{}{
 
 // enhanceInfo is the v1 locale id.js:448 help block for the enhance list mode.
 func enhanceInfo(prefix string) string {
-	return "*mode enhance*\n\n" +
-		"- foto: `phox2`, `phox4`\n" +
-		"- anime: `anix2`, `anix4`\n" +
-		"- standar: `stdx2`, `stdx4`\n" +
-		"- wajah: `cf`\n" +
-		"- teks: `text`\n\n" +
-		"contoh: " + uiCommand(prefix+"enhance phox4")
+	return uiJoin(
+		uiCard("Mode Enhance",
+			uiFact("Foto", uiCommand("phox2")+", "+uiCommand("phox4")),
+			uiFact("Anime", uiCommand("anix2")+", "+uiCommand("anix4")),
+			uiFact("Standar", uiCommand("stdx2")+", "+uiCommand("stdx4")),
+			uiFact("Wajah", uiCommand("cf")),
+			uiFact("Teks", uiCommand("text")),
+		),
+		usageSteps(prefix+"enhance phox4 (balas gambar)"),
+	)
 }
 
 var (
@@ -173,31 +176,31 @@ func RegisterMediaToolsCommands(reg *dispatch.Registry, deps *Deps) error {
 func mediaToolsSpecs(m *mediaToolsRegistry) []dispatch.RouteSpec {
 	return []dispatch.RouteSpec{
 		{Name: "remini", Aliases: []string{"hd"}, Category: "media",
-			Description: "Naikin kualitas gambar (remini)", Handler: m.reminiCmd()},
+			Description: "Tingkatkan kualitas gambar", Handler: m.reminiCmd()},
 		{Name: "enhance", Aliases: []string{"upscale"}, Category: "media",
-			Description: "Enhance gambar dengan mode pilihan", Handler: m.enhanceCmd()},
+			Description: "Perbaiki gambar dengan mode pilihan", Handler: m.enhanceCmd()},
 		{Name: "vhd", Aliases: []string{"videoenhance", "videohd", "enhancevideo", "vidhd", "hdvid", "hdvideo", "videoenhancer", "upscalevideo", "videoupscale", "jernihkanvideo", "jernihinvideo"}, Category: "media",
-			Description: "Jernihin kualitas video", Handler: m.videoEnhanceCmd()},
+			Description: "Tingkatkan kualitas video", Handler: m.videoEnhanceCmd()},
 		{Name: "removebg", Aliases: []string{"rbg", "rmbg"}, Category: "media",
-			Description: "Hapus background gambar", Handler: m.removeBgCmd()},
+			Description: "Hapus latar gambar", Handler: m.removeBgCmd()},
 		{Name: "objectdetection", Category: "media",
-			Description: "Deteksi objek dari gambar", Handler: m.objectDetectionCmd()},
+			Description: "Kenali objek di gambar", Handler: m.objectDetectionCmd()},
 		{Name: "img2prompt", Aliases: []string{"tomprompt", "imgtoprompt", "imagetoprompt", "image2prompt"}, Category: "media",
-			Description: "Bikin deskripsi dari gambar", Handler: m.img2PromptCmd()},
+			Description: "Buat prompt dari gambar", Handler: m.img2PromptCmd()},
 		{Name: "whatmusic", Aliases: []string{"musixsearch", "searchmusic", "searchsong", "musicrecognition"}, Category: "ai",
-			Description: "Tebak lagu dari audio", Handler: m.whatMusicCmd()},
+			Description: "Kenali lagu dari audio", Handler: m.whatMusicCmd()},
 		{Name: "transcribe", Aliases: []string{"audio2text", "audio2txt"}, Category: "ai",
-			Description: "Ubah audio jadi teks", Handler: m.transcribeCmd()},
+			Description: "Ubah suara jadi teks", Handler: m.transcribeCmd()},
 		{Name: "iqc", Aliases: []string{"iqc-wa"}, Category: "media",
-			Description: "Bikin fake iMessage quote", Handler: m.iqcCmd()},
+			Description: "Buat tampilan chat iPhone", Handler: m.iqcCmd()},
 		{Name: "ngl", Aliases: []string{"fake-ngl"}, Category: "media",
-			Description: "Bikin fake NGL image", Handler: m.nglCmd()},
+			Description: "Buat gambar pesan NGL", Handler: m.nglCmd()},
 		{Name: "brat", Aliases: []string{"brathd", "bart", "bratgenerator"}, Category: "media",
-			Description: "Teks brat-style jadi sticker", Handler: m.bratCmd()},
+			Description: "Buat stiker teks gaya brat", Handler: m.bratCmd()},
 		{Name: "bratv", Aliases: []string{"bratvid", "bratvidhd", "bartvideo", "bratvideogenerator", "bratvideo", "bartv", "bartvideogenerator"}, Category: "media",
-			Description: "Bikin sticker brat video", Handler: m.bratvCmd()},
+			Description: "Buat stiker brat bergerak", Handler: m.bratvCmd()},
 		{Name: "pinkgreen", Category: "media",
-			Description: "Kasih efek pink green ke gambar", Handler: m.pinkGreenCmd()},
+			Description: "Beri efek merah muda dan hijau", Handler: m.pinkGreenCmd()},
 	}
 }
 
@@ -250,18 +253,26 @@ type toolInput struct {
 	downloadNote func(err error) string
 }
 
-// oversizeMessage always names the real byte count and the cap it missed; a
-// command with its own action copy (`.vhd`) supplies oversizeHint, and a command
-// without one appends its usage line so the user still knows what to send.
+// oversizeMessage gives input-specific recovery without exposing byte limits;
+// commands with their own action copy (`.vhd`) supply oversizeHint.
 // Outcome is unchanged: this is a *dispatch.UsageError either way.
-func (in toolInput) oversizeMessage(size uint64) string {
+func (in toolInput) oversizeMessage(kind ingest.MediaKind, size uint64) string {
 	if in.oversizeHint != nil {
 		return in.oversizeHint(size)
 	}
-	if in.maxBytes > 0 {
-		return media.SizeHint(size, in.maxBytes) + " " + in.usage
+	if in.maxBytes <= 0 {
+		return in.usage
 	}
-	return in.usage
+	hint := "file aslinya kegedean buat gua proses. coba kompres dulu ya."
+	switch kind {
+	case ingest.MediaImage:
+		hint = "gambar aslinya kegedean buat gua proses. coba kompres atau kecilkan resolusinya dulu ya."
+	case ingest.MediaAudio, ingest.MediaVoiceNote:
+		hint = "audio aslinya kegedean buat gua proses. coba kompres atau potong audionya dulu ya."
+	case ingest.MediaVideo, ingest.MediaGif:
+		hint = "video aslinya kegedean buat gua proses. coba kompres atau potong videonya dulu ya."
+	}
+	return uiJoin(hint, in.usage)
 }
 
 func (in toolInput) invalidMessage() string {
@@ -301,11 +312,9 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	if ti, ok := dispatch.TrustedInputFrom(ctx); ok && ti.Media != nil {
 		trustedArtifact = true
 	}
-	// A WA FileLength over the inbound cap is bad input: fail before the
-	// download with the command's oversize hint (which names the real size and
-	// the limit).
+	// A WA FileLength over the inbound cap is bad input: fail before download.
 	if in.metaMaxBytes > 0 && !trustedArtifact && info.Size > uint64(in.metaMaxBytes) {
-		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(info.Size)}
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(kind, info.Size)}
 	}
 	// Canceled before any work: never open a download/HTTP/CLI after cancel.
 	if err := ctx.Err(); err != nil {
@@ -341,15 +350,10 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	// The same WA inbound cap applies to the fetched bytes when the declared
 	// FileLength was missing or lied. A trusted chained artifact is exempt.
 	if in.metaMaxBytes > 0 && !trustedArtifact && int64(len(data)) > in.metaMaxBytes {
-		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(kind, uint64(len(data)))}
 	}
 	if in.maxBytes > 0 && int64(len(data)) > in.maxBytes {
-		// A chained input is not a WA upload: name its real size and the cap it
-		// missed, never the WA copy.
-		if trustedArtifact && in.oversizeHint != nil {
-			return nil, "", false, &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), in.maxBytes) + " coba pakai video yang lebih pendek, ya"}
-		}
-		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(uint64(len(data)))}
+		return nil, "", false, &dispatch.UsageError{Message: in.oversizeMessage(kind, uint64(len(data)))}
 	}
 	if in.validate != nil {
 		if err := in.validate(data); err != nil {
@@ -469,7 +473,7 @@ func menuPrefixFor(cc *dispatch.CommandContext) string {
 // ── .remini / .hd (tools.js:218) ────────────────────────────────────────────
 
 func reminiUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"remini") + " biar gua naikin kualitasnya"
+	return mediaUsage("gambar", prefix+"remini")
 }
 
 func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
@@ -528,7 +532,7 @@ func parseRemini(body []byte) (imageURL, runTime string, err error) {
 // ── .enhance / .upscale (tools.js:359) ─────────────────────────────────────
 
 func enhanceUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"enhance [mode]") + " (default stdx4)"
+	return uiJoin(mediaUsage("gambar", prefix+"enhance [mode]"), uiNote("Tanpa mode, gambar diperbesar 4 kali dengan mode standar."))
 }
 
 func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
@@ -599,30 +603,27 @@ func parseEnhanceMode(raw string, prefixes ...string) (string, error) {
 // videoEnhanceUsage is the "no video" hint: only what the user must do next.
 // No byte cap appears here; a size miss gets its own hint.
 func videoEnhanceUsage(prefix, cmd string) string {
-	return "reply videonya pakai " + uiCommand(menuPrefix(prefix)+cmd) + " atau tulis di caption, ya"
+	return mediaUsage("video", menuPrefix(prefix)+cmd)
 }
 
-// videoEnhanceOversizeHint renders one over-cap input: the exact byte count, the
-// cap it missed and the next action.
-func videoEnhanceOversizeHint(prefix, cmd string, size uint64) string {
-	return media.SizeHint(size, MaxInboundVideoBytes) + videoEnhanceOversizeTail(prefix, cmd)
+// videoEnhanceOversizeHint gives input recovery; byte evidence stays internal.
+func videoEnhanceOversizeHint(prefix, cmd string, _ uint64) string {
+	return "video aslinya kegedean buat gua proses. coba kompres atau potong videonya dulu ya." + videoEnhanceOversizeTail(prefix, cmd)
 }
 
-// videoEnhanceOversizeNote renders the adapter's typed rejection. A bounded read
-// can only know a floor (it stopped at cap+1), so Hint() keeps "setidaknya"
-// instead of pretending to know the total.
+// videoEnhanceOversizeNote leaves the adapter's exact/minimum cause untouched.
 func videoEnhanceOversizeNote(prefix, cmd string, e *MediaTooLargeError) string {
-	return e.Hint() + videoEnhanceOversizeTail(prefix, cmd)
+	return videoEnhanceOversizeHint(prefix, cmd, e.Size)
 }
 
 // videoEnhanceOversizeTail renders the shared trim advice for one over-cap input.
 func videoEnhanceOversizeTail(prefix, cmd string) string {
-	return " kompres atau potong dulu, lalu kirim/reply ulang pakai " + uiCommand(menuPrefix(prefix)+cmd) + "."
+	return " Setelah itu, balas videonya dengan " + uiCommand(menuPrefix(prefix)+cmd) + "."
 }
 
-// videoEnhanceServiceOversizeHint names the RhinAPI video-enhance upload cap.
+// videoEnhanceServiceOversizeHint keeps service input recovery on the input path.
 func videoEnhanceServiceOversizeHint(prefix, cmd string, size uint64) string {
-	return media.SizeHint(size, rhinAPIVideoEnhanceMaxInput) + videoEnhanceOversizeTail(prefix, cmd)
+	return videoEnhanceOversizeHint(prefix, cmd, size)
 }
 
 // videoEnhanceInvalidHint mirrors v1's "videonya ga kebaca" for bytes that
@@ -644,8 +645,8 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 			invalid = videoEnhanceInvalidHint(prefix, cmd)
 			oversize = func(size uint64) string { return videoEnhanceOversizeHint(prefix, cmd, size) }
 			// The adapter's typed oversize rejection (unknown/lying FileLength)
-			// still fails and refunds as before; only its generic prefix is
-			// replaced with the real size, keeping the adapter's Minimum floor.
+			// still fails and refunds as before; its typed size evidence stays
+			// wrapped while the note gives video-input recovery.
 			downloadNote = func(err error) string {
 				var tooLarge *MediaTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -695,7 +696,12 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 				fmt.Errorf("video enhance: hasil bukan video (content-type %q)", ct))
 		}
 		if err := m.deps.Media.SendVideo(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "nih, coba bandingin sama yang tadi 👀", video); err != nil {
-			return mediaSendFailed(cc, "video enhance send", err)
+			wrapped := mediaSendFailed(cc, "video enhance send", err)
+			var size *media.SizeError
+			if errors.As(err, &size) {
+				return videoEnhanceFailureNote("", wrapped)
+			}
+			return wrapped
 		}
 		return nil
 	}
@@ -703,13 +709,11 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 
 const videoEnhanceTimeoutNote = "prosesnya kelamaan nih, coba video yang lebih pendek ya."
 
-// videoEnhanceFailureNote builds the safe FailureNote while preserving a typed
-// SizeError as a plain wrapped error so the dispatcher's size.Hint() precedence
-// stays identical to before the FailureNote seam.
+// videoEnhanceFailureNote names oversized output without losing the typed cause.
 func videoEnhanceFailureNote(note string, err error) error {
 	var size *media.SizeError
 	if errors.As(err, &size) {
-		return err
+		note = "hasil videonya kegedean buat gua kirim. coba proses video yang lebih pendek atau kompres video aslinya dulu ya."
 	}
 	return &dispatch.FailureNote{Note: note, Err: err, ExplainNoop: true}
 }
@@ -731,7 +735,7 @@ func videoEnhancePostFailure(postErr error) error {
 // ── .removebg / .rbg / .rmbg (tools.js:760) ────────────────────────────────
 
 func removeBgUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"removebg") + " biar background-nya gua hapus"
+	return mediaUsage("gambar", prefix+"removebg")
 }
 
 func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
@@ -769,7 +773,7 @@ func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 // ── .objectdetection (tools.js:794) ────────────────────────────────────────
 
 func objectDetectionUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"objectdetection") + " biar gua deteksi objeknya"
+	return mediaUsage("gambar", prefix+"objectdetection")
 }
 
 func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
@@ -927,10 +931,10 @@ func boundLabel(s string) string {
 // URL is deliberately omitted (it may carry the key); a static label stands in.
 // Missing bounds coordinates are omitted rather than rendered as 0.
 func (d detectionResult) Caption() string {
-	rows := []string{uiFact("hasil", strings.ToLower(d.Status))}
+	rows := []string{uiFact("Jumlah objek", fmt.Sprint(len(d.Objects)))}
 	for i, o := range d.Objects {
-		rows = append(rows, uiBold(fmt.Sprintf("objek %d", i+1)),
-			uiFact("nama", o.Label), uiFact("cocok", fmt.Sprintf("%.2f%%", o.Score*100)))
+		rows = append(rows, uiBold(fmt.Sprintf("Objek %d", i+1)),
+			uiFact("Nama", o.Label), uiFact("Tingkat kecocokan", uiMetric(fmt.Sprintf("%.1f%%", o.Score*100))))
 		if o.Bounds != nil {
 			bounds := []string{}
 			if o.Bounds.X != nil {
@@ -951,13 +955,13 @@ func (d detectionResult) Caption() string {
 	if d.Truncated {
 		rows = append(rows, uiNote(fmt.Sprintf("hasil lain ga ditampilin, maks %d objek ya", maxDetectionObjects)))
 	}
-	return uiCard("hasil deteksi", rows...)
+	return uiCard("Hasil Deteksi", rows...)
 }
 
 // ── .img2prompt family (tools.js:327) ──────────────────────────────────────
 
 func img2PromptUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"img2prompt") + " biar gua bikin deskripsinya"
+	return mediaUsage("gambar", prefix+"img2prompt")
 }
 
 func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
@@ -1003,7 +1007,7 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 // ── .whatmusic family (tools.js:554 + services/media/musixsearch.js) ───────
 
 func whatMusicUsage(prefix string) string {
-	return "reply/attach audio dengan caption " + uiCommand(prefix+"whatmusic") + " biar gua tebak lagunya"
+	return mediaUsage("audio", prefix+"whatmusic")
 }
 
 func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
@@ -1084,7 +1088,7 @@ func parseWhatMusic(body []byte) (string, error) {
 // ── .transcribe family (tools.js:582 + services/media/transcribe.js) ───────
 
 func transcribeUsage(prefix string) string {
-	return "reply/attach audio dengan caption " + uiCommand(prefix+"transcribe") + " biar gua ubah jadi teks"
+	return mediaUsage("audio", prefix+"transcribe")
 }
 
 func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
@@ -1176,7 +1180,7 @@ func parseTranscribeDepth(body []byte, depth int) (string, error) {
 
 // iqcUsageFor renders the IQC hint with the live command prefix.
 func iqcUsageFor(prefix, cmd string) string {
-	return uiCommand(prefix+cmd+" <teks>") + " atau " + uiCommand(prefix+cmd+" <teks> --timestamp=19:00")
+	return commandUsage("Buat gelembung chat dari teks.", prefix+cmd+" <teks>", prefix+cmd+" <teks> --timestamp=19:00 (atur jam)")
 }
 
 func (m *mediaToolsRegistry) iqcCmd() dispatch.HandlerFunc {
@@ -1238,7 +1242,7 @@ var wibZone = time.FixedZone("WIB", 7*60*60)
 // ── .ngl / .fake-ngl (maker.js:788) ────────────────────────────────────────
 
 func nglUsage(prefix string) string {
-	return uiCommand(prefix+"ngl <teks>") + " atau " + uiCommand(prefix+"ngl <teks> --backgroundColor=dark --emoji=whatsapp")
+	return commandUsage("Buat gambar pesan NGL.", prefix+"ngl <teks>", prefix+"ngl <teks> --backgroundColor=dark (latar gelap)")
 }
 
 func (m *mediaToolsRegistry) nglCmd() dispatch.HandlerFunc {
@@ -1317,11 +1321,11 @@ func flagValue(raw, prefix, def string) string {
 // ── .brat / .bratv families (maker.js:736,821) ─────────────────────────────
 
 func bratUsage(prefix string) string {
-	return uiCommand(prefix+"brat <teks>") + " atau " + uiCommand(prefix+"brat <teks> --emoji=whatsapp")
+	return commandUsage("Buat stiker teks gaya brat.", prefix+"brat <teks>", prefix+"brat <teks> --emoji=whatsapp (gaya emoji)")
 }
 
 func bratvUsage(prefix string) string {
-	return uiCommand(prefix+"bratvid <teks>") + " atau " + uiCommand(prefix+"bratvid <teks> --emoji=whatsapp")
+	return commandUsage("Buat stiker brat bergerak.", prefix+"bratvid <teks>", prefix+"bratvid <teks> --emoji=whatsapp (gaya emoji)")
 }
 
 func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
@@ -1444,7 +1448,7 @@ func stickerInputIsAnimated(data []byte) bool {
 // ── .pinkgreen (maker.js:903) ──────────────────────────────────────────────
 
 func pinkGreenUsage(prefix string) string {
-	return "reply/attach gambar dengan caption " + uiCommand(prefix+"pinkgreen")
+	return mediaUsage("gambar", prefix+"pinkgreen")
 }
 
 func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {

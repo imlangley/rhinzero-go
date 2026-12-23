@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -250,10 +249,8 @@ func TestDownloadGrowthBelowCapIsNotOversize(t *testing.T) {
 	}
 	atCap := grewWhileReading(20, 20)
 	var size *media.SizeError
-	if !errors.Is(atCap, download.ErrFileTooLarge) || !errors.As(atCap, &size) || !size.Minimum || size.Size != 21 {
+	if !errors.Is(atCap, download.ErrFileTooLarge) || !errors.As(atCap, &size) || !size.Minimum || size.Size != 21 || size.Cap != 20 {
 		t.Fatalf("grewWhileReading(20, 20) = %v, want an at-least 21-byte over-cap error", atCap)
 	}
-	if !strings.Contains(size.Hint(), "setidaknya") {
-		t.Fatalf("hint = %q, want a lower bound qualifier", size.Hint())
-	}
+	assertMediaSizeRecovery(t, size.Hint(), 21, "kegedean", "kompres")
 }

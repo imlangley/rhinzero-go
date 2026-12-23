@@ -100,7 +100,7 @@ func TestSearchBatchCaptionNamesQueryAndRange(t *testing.T) {
 		t.Fatalf("captions = %v, want 3", media.imageCaptions)
 	}
 	got := media.imageCaptions[0]
-	if !strings.Contains(got, "Safebooru #1") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3") {
+	if !strings.Contains(got, "*Gambar 1*") || strings.Contains(got, "Safebooru") || !strings.Contains(got, `hasil "cats"`) || !strings.Contains(got, "gambar 1-3") {
 		t.Fatalf("first caption = %q, want title/query/range", got)
 	}
 	if strings.Contains(got, "https://") || strings.Contains(got, "dilewati") {

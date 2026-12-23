@@ -33,10 +33,10 @@ func TestAboutUsesNativeHeading(t *testing.T) {
 	if !strings.HasPrefix(out, "*TestBot*\n") {
 		t.Fatalf("about missing bold heading:\n%s", out)
 	}
-	if !strings.Contains(out, "\n- *Uptime*: ") {
+	if !strings.Contains(out, "\n- *Lama aktif*: ") {
 		t.Fatalf("about missing uptime line:\n%s", out)
 	}
-	if !strings.Contains(out, "\n- *Latensi dispatch*: ") {
+	if !strings.Contains(out, "\n- *Waktu respons*: ") {
 		t.Fatalf("about missing latency line:\n%s", out)
 	}
 	assertFramedCard(t, "about", out)
@@ -61,7 +61,7 @@ func TestAllCoreSurfacesUseNativeHeading(t *testing.T) {
 		}
 	}
 	setHub := h.reply(t, "frame-set", ownerJID, "set")
-	if !strings.HasPrefix(setHub, "*PENGATURAN*\n") {
+	if !strings.HasPrefix(setHub, "*Pengaturan*\n") {
 		t.Fatalf(".set hub missing bold heading:\n%s", setHub)
 	}
 }
@@ -80,8 +80,8 @@ func TestSetHubKeepsAllSixKeysAndValues(t *testing.T) {
 	}
 	out := h.reply(t, "set-keys", ownerJID, "set")
 	for _, want := range []string{
-		"*Mode akses publik*: On", "*Indikator mengetik*: Off", "*Baca chat pribadi*: Off", "*Baca chat grup*: On",
-		"*Preview tautan*: Off", "*Pesan sementara*: Grup On · Privat Off",
+		"*Mode akses publik*: Aktif untuk semua chat", "*Indikator mengetik*: Nonaktif", "*Baca chat pribadi*: Nonaktif", "*Baca chat grup*: Aktif",
+		"*Pratinjau tautan*: Nonaktif", "*Pesan sementara*: Grup Aktif · Privat Nonaktif",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("set hub missing %q:\n%s", want, out)
@@ -95,7 +95,7 @@ func TestMenuPrimaryHeaderUsesNativeHeading(t *testing.T) {
 	h := newHarness(t)
 
 	textMenu := h.reply(t, "theme-mh1", userJID, "menu")
-	if !strings.Contains(textMenu, "*MENU*\n- TestBot · Pengguna\n") {
+	if !strings.Contains(textMenu, "*Menu*\n- TestBot · Pengguna\n") {
 		t.Fatalf("menu text header not on the shared native heading:\n%s", textMenu)
 	}
 	if !strings.Contains(textMenu, " perintah") {
@@ -239,10 +239,10 @@ func TestMenuInteractiveFullInventory(t *testing.T) {
 		if got := utf8.RuneCountInString(row.Title); got > listMaxTitleRunes {
 			t.Fatalf("menu row %q = %d runes, max %d", row.Title, got, listMaxTitleRunes)
 		}
-		if sec.Title != row.Title {
-			t.Fatalf("section title %q != row title %q", sec.Title, row.Title)
+		if sec.Title == row.Title || sec.Title != menuCategoryDescription(categories[i].Category) {
+			t.Fatalf("section title %q not descriptive for row title %q", sec.Title, row.Title)
 		}
-		if want := fmt.Sprintf("%d Fitur", len(categories[i].Commands)); sec.HighlightLabel != want {
+		if want := fmt.Sprintf("✦ %d Fitur", len(categories[i].Commands)); sec.HighlightLabel != want {
 			t.Fatalf("section %q highlight = %q, want its own row badge %q", sec.Title, sec.HighlightLabel, want)
 		}
 		if strings.Contains(row.ID, "--page=") || strings.Contains(row.Title, "Berikutnya") || strings.Contains(row.Title, "Sebelumnya") {
@@ -276,7 +276,7 @@ func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
 		if p.Key == "owner" {
 			continue
 		}
-		line := fmt.Sprintf("%s - Rp%d / %d credit harian", p.Name, p.Price, p.CreditLimit)
+		line := fmt.Sprintf("- *%s*: Rp%s · %s kredit harian\n", p.Name, uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.CreditLimit)))
 		idx := strings.Index(out, line)
 		if idx < 0 {
 			t.Fatalf("pricing lost exact plan line %q:\n%s", line, out)
@@ -286,14 +286,13 @@ func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
 		}
 		last = idx
 	}
-	last = -1
 	pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
 	for _, p := range credits.TopupPackages {
 		pkgs = append(pkgs, p)
 	}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
 	for _, p := range pkgs {
-		line := fmt.Sprintf("%s - Rp%d / %d credit permanen", p.Name, p.Price, p.Credit)
+		line := fmt.Sprintf("- *%s*: Rp%s · %s kredit permanen\n", p.Name, uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.Credit)))
 		idx := strings.Index(out, line)
 		if idx < 0 {
 			t.Fatalf("pricing lost exact topup line %q:\n%s", line, out)
@@ -305,20 +304,21 @@ func TestPricingPreservesExactFiguresAndOrder(t *testing.T) {
 	}
 }
 
-// About must carry the exact buildinfo facts (version/go/commit verbatim —
-// release builds inject the full SHA; the card renders it unchanged).
+// About is public, so it carries the exact version but no build internals;
+// commit and toolchain stay in the owner diagnostics.
 func TestAboutPreservesBuildInfoFacts(t *testing.T) {
 	h := newHarness(t)
-	version, commit, goVer := buildinfo.Summary()
+	version, _, goVer := buildinfo.Summary()
 	out := h.reply(t, "about-facts", userJID, "about")
 	for _, want := range []string{
 		"*Versi*: " + version,
-		"*Go*: " + goVer,
-		"*Commit*: " + commit,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("about lost buildinfo fact %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, goVer) || strings.Contains(out, "Commit") {
+		t.Fatalf("about leaked build internals:\n%s", out)
 	}
 }
 

@@ -74,10 +74,9 @@ func diagCleanToken(s string, max int, fallback string) string {
 }
 
 // diagWIB renders a diagnostic timestamp on the operator's WIB clock (fixed
-// +7, no DST) with an explicit label. Seconds are kept so two samples stay
-// distinguishable. Runtime keeps storing UTC; only this card is WIB.
+// +7, no DST) to the minute. Runtime keeps storing UTC.
 func diagWIB(t time.Time) string {
-	return t.In(wibZone).Format("2006-01-02 15:04:05 WIB")
+	return uiDate(t.UTC().Format(time.RFC3339))
 }
 
 // diagCleanWIB parses a cached RFC3339 stamp and renders it in WIB. A missing
@@ -162,7 +161,16 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 			workerRow = fmt.Sprintf("%d/%d", snap.AIWorkers, snap.AILimit)
 		}
 		if s := diagCleanToken(snap.ReadinessStatus, diagMaxSimple, ""); s != "" {
-			readiness = s
+			switch s {
+			case "degraded":
+				readiness = "Terganggu"
+			case "ok", "ready":
+				readiness = "Siap"
+			case "not_ready", "unready":
+				readiness = "Belum siap"
+			default:
+				readiness = "Belum diketahui"
+			}
 		}
 		readinessAt = diagCleanWIB(snap.ReadinessAt)
 	}
@@ -176,20 +184,20 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 	summaryRows := []string{
 		uiFact("versi", version),
 		uiFact("commit", commit),
-		uiFact("uptime", uptime),
+		uiFact("Lama aktif", uptime),
 	}
 	if takenAt != "" {
 		summaryRows = append(summaryRows, uiFact("Diambil", takenAt))
 	}
 	summaryRows = append(summaryRows,
 		uiFact("antrean", scheduler),
-		uiFact("AI (nunggu/jalan/terlewat)", aiRow),
+		uiFact("AI (antre/aktif/terlewat)", aiRow),
 		uiFact("pekerja/batas", workerRow),
 	)
 	if wired && snap.SchedulerAvailable {
 		summaryRows = append(summaryRows, uiFact("terlewat sejak nyala", fmt.Sprintf("%d", snap.AIDropped)))
 	}
-	summary := uiCard("kondisi AI", summaryRows...)
+	summary := uiCard("Kondisi AI", summaryRows...)
 
 	checkRows := make([]string, 0, diagMaxChecks)
 	if wired {
@@ -203,12 +211,12 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 	if len(checkRows) == 0 {
 		checkRows = append(checkRows, uiFact("yang bermasalah", "belum kelihatan"))
 	}
-	readinessCard := uiCard("kesiapan",
+	readinessCard := uiCard("Kesiapan",
 		uiFact("status", readiness),
 		uiFact("dicek", readinessAt),
 		uiFact("batas layanan", "belum kelihatan"),
 	)
-	readinessCard = uiJoin(readinessCard, uiCard("yang perlu dicek", checkRows...))
+	readinessCard = uiJoin(readinessCard, uiCard("Pemeriksaan Lanjutan", checkRows...))
 
 	toolRows := make([]string, 0, diagMaxTools)
 	total := 0
@@ -234,11 +242,11 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 	if len(toolRows) == 0 {
 		toolRows = append(toolRows, uiFact("aktivitas", "belum kelihatan"))
 	}
-	toolsCard := uiCard("aktivitas terakhir", toolRows...)
+	toolsCard := uiCard("Aktivitas Terakhir", toolRows...)
 
 	cards := []string{summary, readinessCard, toolsCard}
 	if total > diagMaxTools {
-		cards = append(cards, uiNote(fmt.Sprintf("yang ditampilin %d dari %d aktivitas terakhir.", diagMaxTools, total)))
+		cards = append(cards, uiNote(fmt.Sprintf("Menampilkan %d dari %d aktivitas terakhir.", diagMaxTools, total)))
 	}
 	if !wired {
 		cards = append(cards, uiNote("info kondisi bot belum tersedia nih."))

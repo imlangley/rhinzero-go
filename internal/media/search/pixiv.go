@@ -232,25 +232,23 @@ func normalizePixivIllust(illust pixivIllust, mode PixivMode) (Result, bool) {
 		artist = illust.User.Account
 	}
 	if artist == "" {
-		artist = "Unknown artist"
+		artist = "Tidak diketahui"
 	}
-	kind := illust.Type
+	kind := map[string]string{"manga": "Manga"}[illust.Type]
 	if kind == "" {
-		kind = "illust"
+		kind = "Ilustrasi"
 	}
-	title := "Pixiv artwork #" + strconv.FormatInt(illust.ID, 10)
+	title := "Pixiv #" + strconv.FormatInt(illust.ID, 10)
 	if illust.Title != "" {
-		title = "Pixiv: " + illust.Title
+		title = illust.Title
 	}
-	body := fmt.Sprintf("Artist: %s\nType: %s", compactText(artist, 80), kind)
 	if illust.PageCount > 1 {
-		body += fmt.Sprintf(" (%d pages)", illust.PageCount)
+		kind += fmt.Sprintf(" (%d halaman)", illust.PageCount)
 	}
-	tagLine := "none"
+	body := captionFact("Pembuat", compactText(artist, 80)) + "\n" + captionFact("Jenis", kind)
 	if len(tags) > 0 {
-		tagLine = strings.Join(tags, ", ")
+		body += "\n" + captionFact("Tag", compactText(strings.Join(tags, ", "), 140))
 	}
-	body += "\nTags: " + compactText(tagLine, 140)
 	return Result{
 		URL:    imageURL,
 		Source: "https://www.pixiv.net/artworks/" + strconv.FormatInt(illust.ID, 10),

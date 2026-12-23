@@ -319,34 +319,35 @@ func ownerTargetUsage(cmd string, prefixes ...string) string {
 	var value, note string
 	switch cmd {
 	case "setplan":
-		value, note = "pro", "pilihan plan: "+planKeyList()
+		value, note = "pro", "Pilihan paket: "+planKeyList()
 	case "addcredit":
-		value, note = "100", "isi jumlah credit angka positif."
+		value, note = "100", "Jumlah kredit harus angka lebih dari 0."
 	case "setaffinity":
-		value, note = "homie", "pilihan tier: "+tierKeyList()
+		value, note = "homie", "Pilihan tingkat: "+tierKeyList()
 	case "resetcredit":
-		note = "target wajib diisi, ga perlu value tambahan."
+		note = "Cukup pilih penggunanya."
 	case "listuser":
-		note = "opsional: nomor halaman."
+		return usageText("Lihat daftar pengguna atau pilih filter.", []string{prefix + "listuser", prefix + "listuser afk", prefix + "listuser banned"}, nil)
 	case "banned":
-		value, note = "1d", "durasi wajib, contoh 30m / 12h / 7d."
+		value, note = "1d", "Durasi wajib diisi, misalnya 30m, 12h, atau 7d."
 	case "unbanned":
-		note = "target wajib diisi."
+		note = "Cukup pilih penggunanya."
 	}
 	suffix := ""
 	if value != "" {
 		suffix = " " + value
 	}
 	lines := []string{
-		"tag/reply/isi nomor usernya dulu.",
-		"Format yang support:",
-		"- " + uiCommand(prefix+cmd+" @user"+suffix),
-		"- reply chat user terus " + uiCommand(prefix+cmd+suffix),
+		"tag, balas pesannya, atau isi nomornya dulu ya.",
+		"",
+		uiBold("Cara Pakai"),
+		"- " + uiCommand(prefix+cmd+" @pengguna"+suffix),
+		"- " + uiCommand(prefix+cmd+suffix) + " (balas pesannya)",
 		"- " + uiCommand(prefix+cmd+" 628xxxxxxxxxx"+suffix),
 		"- " + uiCommand(prefix+cmd+" 08xxxxxxxxxx"+suffix),
 	}
 	if note != "" {
-		lines = append(lines, note)
+		lines = append(lines, "", uiNote(note))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -410,22 +411,22 @@ func RegisterOwnerCommands(reg *dispatch.Registry, deps *Deps, isOwnerJID OwnerV
 	}
 	specs := []dispatch.RouteSpec{
 		{Name: "setplan", Aliases: []string{"userplan"}, Category: "owner", OwnerOnly: true,
-			Description: "Set plan user (owner)", Handler: deps.setPlanCmd()},
+			Description: "Atur paket pengguna", Handler: deps.setPlanCmd()},
 		{Name: "addcredit", Aliases: []string{"topupcredit"}, Category: "owner", OwnerOnly: true,
-			Description: "Tambah credit permanen user (owner)", Handler: deps.addCreditCmd()},
+			Description: "Tambah kredit pengguna", Handler: deps.addCreditCmd()},
 		{Name: "setaffinity", Aliases: []string{"setaff"}, Category: "owner", OwnerOnly: true,
-			Description: "Set tier affinity user (owner)", Handler: deps.setAffinityCmd(isOwnerJID)},
+			Description: "Atur tingkat affinity pengguna", Handler: deps.setAffinityCmd(isOwnerJID)},
 		{Name: "affinitylist", Aliases: []string{"afflist"}, Category: "owner", OwnerOnly: true,
-			PrivateOnly: true, Description: "Daftar user per tier affinity (owner, DM)",
+			PrivateOnly: true, Description: "Daftar pengguna per tingkat affinity",
 			Handler: deps.affinityListCmd()},
 		{Name: "resetcredit", Aliases: []string{"resetlimit", "resetrate"}, Category: "owner", OwnerOnly: true,
-			Description: "Reset jatah harian & rate limit user (owner)", Handler: deps.resetCreditCmd()},
+			Description: "Pulihkan jatah harian pengguna", Handler: deps.resetCreditCmd()},
 		{Name: "listuser", Category: "owner", OwnerOnly: true, PrivateOnly: true,
-			Description: "Daftar user per halaman (owner, DM)", Handler: deps.listUserCmd()},
+			Description: "Daftar pengguna bot", Handler: deps.listUserCmd()},
 		{Name: "banned", Category: "owner", OwnerOnly: true,
-			Description: "Ban user sementara (owner)", Handler: deps.banCmd(true)},
+			Description: "Blokir pengguna sementara", Handler: deps.banCmd(true)},
 		{Name: "unbanned", Category: "owner", OwnerOnly: true,
-			Description: "Cabut ban user (owner)", Handler: deps.banCmd(false)},
+			Description: "Buka blokir pengguna", Handler: deps.banCmd(false)},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -460,8 +461,8 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 		if err := d.DB.SetPlan(ctx, target.JID, plan); err != nil {
 			return fmt.Errorf("setplan: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf(" plan *%s* -> %s\ncredit: %d/12 jam\nharga: %s",
-			displayNumber(target.JID), info.Name, info.CreditLimit, planPriceLabel(info)))
+		cc.MarkEffect()
+		return replyText(ctx, cc, uiCard("Paket Diperbarui", uiFact("Pengguna", displayNumber(target.JID)), uiFact("Paket", info.Name), uiFact("Kredit per 12 jam", uiMetric(fmt.Sprint(info.CreditLimit))), uiFact("Harga", planPriceLabel(info))))
 	}
 }
 
@@ -470,7 +471,7 @@ func planPriceLabel(p credits.Plan) string {
 	if p.Price <= 0 {
 		return "gratis"
 	}
-	return fmt.Sprintf("Rp%d/bulan", p.Price)
+	return "Rp" + uiMetric(fmt.Sprint(p.Price)) + "/bulan"
 }
 
 // ── .addcredit / .topupcredit ──────────────────────────────────────────────
@@ -499,8 +500,7 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 		// The top-up is durable: a failed receipt below must not replay this
 		// frame into a second credit write.
 		cc.MarkEffect()
-		return replyText(ctx, cc, fmt.Sprintf(" +%d credit permanen buat %s\ntotal topup sekarang: %d",
-			amount, displayNumber(target.JID), balance))
+		return replyText(ctx, cc, uiCard("Isi Ulang Berhasil", uiFact("Pengguna", displayNumber(target.JID)), uiFact("Kredit permanen", "+"+uiMetric(fmt.Sprint(amount))), uiFact("Total isi ulang", uiMetric(fmt.Sprint(balance)))))
 	}
 }
 
@@ -515,7 +515,7 @@ func (d *Deps) setAffinityCmd(isOwnerJID OwnerVerifier) dispatch.HandlerFunc {
 		}
 		tier := lastArg(argsWithoutTarget(cc.Envelope, target.JID))
 		if tier == "" || !isKnownTier(tier) {
-			return replyText(ctx, cc, "tier ga valid. pilihan: "+tierKeyList())
+			return replyText(ctx, cc, "tingkat itu ga ada nih. pilih salah satu: "+tierKeyList())
 		}
 		if tier == string(credits.TierSoulbound) {
 			// Soulbound is the owner tier: it exists only for a verified owner
@@ -524,13 +524,14 @@ func (d *Deps) setAffinityCmd(isOwnerJID OwnerVerifier) dispatch.HandlerFunc {
 			// match on.
 			if isOwnerJID == nil || !isOwnerJID(target.JID, "") {
 				return replyText(ctx, cc,
-					"soulbound khusus owner terverifikasi \ntarget ini bukan owner, jadi ga bisa dikasih lewat override.")
+					"soulbound cuma buat owner yang terverifikasi, jadi ga bisa dikasih ke orang ini.")
 			}
 		}
 		if err := d.DB.SetAffinityOverride(ctx, target.JID, tier); err != nil {
 			return fmt.Errorf("setaffinity: %w", err)
 		}
-		return replyText(ctx, cc, fmt.Sprintf(" affinity %s -> %s", displayNumber(target.JID), tierLabel(tier)))
+		cc.MarkEffect()
+		return replyText(ctx, cc, uiCard("Kedekatan Diperbarui", uiFact("Pengguna", displayNumber(target.JID)), uiFact("Tingkat", tierLabel(tier))))
 	}
 }
 
@@ -550,7 +551,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 	const perTierLimit = 25
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		var b strings.Builder
-		b.WriteString(uiBold("Affinity List") + "\n")
+		b.WriteString(uiBold("Daftar Kedekatan") + "\n")
 		total := 0
 		for _, t := range affinityTiers {
 			users, err := d.DB.ListProfilesByAffinity(ctx, t.Key, perTierLimit)
@@ -561,7 +562,7 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 				continue
 			}
 			total += len(users)
-			fmt.Fprintf(&b, "\n%s (%d)\n", t.Label, len(users))
+			fmt.Fprintf(&b, "\n*%s* (%d)\n", t.Label, len(users))
 			for _, u := range users {
 				ident, err := d.listUserIdentity(ctx, u)
 				if err != nil {
@@ -570,11 +571,11 @@ func (d *Deps) affinityListCmd() dispatch.HandlerFunc {
 				fmt.Fprintf(&b, "- %s\n", ident)
 			}
 			if len(users) == perTierLimit {
-				fmt.Fprintf(&b, "  ... maksimal %d per tier\n", perTierLimit)
+				b.WriteString(uiNote(fmt.Sprintf("Hanya %d pengguna pertama yang ditampilkan.", perTierLimit)) + "\n")
 			}
 		}
 		if total == 0 {
-			b.WriteString("\nbelum ada user dengan affinity override.")
+			return replyText(ctx, cc, "belum ada pengguna yang tingkat kedekatannya diatur manual.")
 		}
 		return replyText(ctx, cc, b.String())
 	}
@@ -591,17 +592,16 @@ func (d *Deps) resetCreditCmd() dispatch.HandlerFunc {
 		}
 		if err := d.DB.ResetDailyWindow(ctx, target.JID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return replyText(ctx, cc, "user belum punya profil, jadi ga ada jatah yang bisa direset.")
+				return replyText(ctx, cc, "orang ini belum tercatat, jadi ga ada jatah yang bisa direset.")
 			}
 			return fmt.Errorf("resetcredit: %w", err)
 		}
-		cleared, err := d.DB.DeleteRateLimits(ctx, credits.CanonicalUserJID(target.JID))
-		if err != nil {
+		if _, err := d.DB.DeleteRateLimits(ctx, credits.CanonicalUserJID(target.JID)); err != nil {
 			return fmt.Errorf("resetcredit rate limits: %w", err)
 		}
 		return replyText(ctx, cc, fmt.Sprintf(
-			" jatah harian & rate limit %s direset\nrate limit dibersihin: %d window\nsaldo topup permanen ga disentuh.",
-			displayNumber(target.JID), cleared))
+			"jatah harian dan batas pemakaian %s udah gua reset. saldo isi ulangnya ga berubah.",
+			displayNumber(target.JID)))
 	}
 }
 
@@ -631,12 +631,17 @@ func listUserMode(args []string) (string, bool) {
 func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := cc.Envelope.Args
-		if len(args) > 0 && isDigits(args[0]) {
-			return d.listUserPage(ctx, cc, args[0])
+		// Old shortcuts still work, but never select a partial roster.
+		if len(args) == 1 && isDigits(args[0]) {
+			n, err := strconv.Atoi(args[0])
+			if err != nil || n < 1 || n > maxListOffset/listPageSize+1 {
+				return replyText(ctx, cc, ownerTargetUsage("listuser", cc.Envelope.Prefix))
+			}
+			return d.listUserComplete(ctx, cc)
 		}
 		mode, known := listUserMode(args)
 		if !known {
-			return replyText(ctx, cc, "mode listuser ga dikenal.\npilihan: afk, premium, banned.\n\nnomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
+			return replyText(ctx, cc, ownerTargetUsage("listuser", cc.Envelope.Prefix))
 		}
 		if mode != "all" {
 			return d.listUserByMode(ctx, cc, mode)
@@ -723,15 +728,13 @@ func (d *Deps) listUserEntry(ctx context.Context, index int, u store.Profile) (s
 	}
 	head := fmt.Sprintf("%d. %s", index, ident)
 	if u.Banned {
-		head += " · Banned"
+		head += " · Diblokir"
 	}
-	return head + fmt.Sprintf("\n   Plan: %s · Topup: %d · XP: %d", u.Plan, u.Credits, u.XP), nil
+	return head + "\n" + uiFact("Paket", u.Plan) + " · " + uiFact("Isi ulang", uiMetric(fmt.Sprint(u.Credits))) + " · " + uiFact("XP", uiMetric(fmt.Sprint(u.XP))), nil
 }
 
 func listUserTooLargeText(total int64, prefix string) string {
-	maxPage := maxListOffset/listPageSize + 1
-	return fmt.Sprintf("daftar user terlalu besar buat satu pesan (total %d user). pakai %s buat lihat per halaman (maksimal halaman %d).",
-		total, uiCommand(prefix+"listuser 1"), maxPage)
+	return fmt.Sprintf("daftar %s pengguna belum muat dalam satu pesan. coba saring dengan %s atau %s ya.", uiMetric(fmt.Sprint(total)), uiCommand(prefix+"listuser afk"), uiCommand(prefix+"listuser banned"))
 }
 
 // listUserComplete renders the full owner listing in one message when it fits
@@ -743,13 +746,14 @@ func (d *Deps) listUserComplete(ctx context.Context, cc *dispatch.CommandContext
 		return fmt.Errorf("listuser count: %w", err)
 	}
 	if total == 0 {
-		return replyText(ctx, cc, "belum ada user tercatat.")
+		return replyText(ctx, cc, "belum ada pengguna yang tercatat.")
 	}
 	maxPage := maxListOffset/listPageSize + 1
-	if total > int64(maxPage*listPageSize) {
+	if total > int64(maxPage*listPageSize) || total > rhinapiPickMaxChoices {
 		return replyText(ctx, cc, listUserTooLargeText(total, menuPrefix(cc.Envelope.Prefix)))
 	}
-	lines := []string{uiBold("Daftar User"), uiFact("Total", fmt.Sprintf("%d user", total))}
+	var records []RhinAPIChoice
+	lines := []string{uiBold("Daftar Pengguna"), uiFact("Total", fmt.Sprintf("%d pengguna", total))}
 	used := utf8.RuneCountInString(lines[0]) + 1 + utf8.RuneCountInString(lines[1])
 	for page := 1; page <= maxPage; page++ {
 		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
@@ -766,52 +770,20 @@ func (d *Deps) listUserComplete(ctx context.Context, cc *dispatch.CommandContext
 				return replyText(ctx, cc, listUserTooLargeText(total, menuPrefix(cc.Envelope.Prefix)))
 			}
 			lines = append(lines, entry)
+			head, facts, _ := strings.Cut(entry, "\n")
+			_, ident, _ := strings.Cut(head, ". ")
+			records = append(records, RhinAPIChoice{
+				Title:       ident,
+				Description: strings.ReplaceAll(facts, "*", ""),
+				Detail:      &RhinAPIDetail{Body: uiCard(ident, strings.Split(facts, " · ")...)},
+			})
 			used += need
 		}
 		if len(users) < listPageSize {
 			break
 		}
 	}
-	return replyText(ctx, cc, strings.Join(lines, "\n"))
-}
-
-// listUserPage preserves the explicit .listuser <n> page compatibility.
-func (d *Deps) listUserPage(ctx context.Context, cc *dispatch.CommandContext, rawPage string) error {
-	maxPage := maxListOffset/listPageSize + 1
-	// Bounded BEFORE the multiply: a huge page must never wrap (page-1)*size
-	// into a small offset and silently read page 1 again.
-	page, err := strconv.Atoi(rawPage)
-	if err != nil || page < 1 {
-		return replyText(ctx, cc, "nomor halaman harus angka mulai dari 1.\n"+ownerTargetUsage("listuser", menuPrefix(cc.Envelope.Prefix)))
-	}
-	if page > maxPage {
-		return replyText(ctx, cc, fmt.Sprintf("halaman kegedean, maksimal halaman %d.", maxPage))
-	}
-	offset := (page - 1) * listPageSize
-	total, err := d.DB.CountProfiles(ctx)
-	if err != nil {
-		return fmt.Errorf("listuser count: %w", err)
-	}
-	users, err := d.DB.ListProfilesPage(ctx, listPageSize, offset)
-	if err != nil {
-		return fmt.Errorf("listuser: %w", err)
-	}
-	if len(users) == 0 {
-		return replyText(ctx, cc, fmt.Sprintf("halaman %d kosong. total user tercatat: %d", page, total))
-	}
-	lines := []string{uiBold("Daftar User"), uiFact("Halaman", fmt.Sprintf("%d · total %d user", page, total))}
-	for i, u := range users {
-		entry, err := d.listUserEntry(ctx, offset+i+1, u)
-		if err != nil {
-			return err
-		}
-		lines = append(lines, entry)
-	}
-	if int64(offset+len(users)) < total {
-		prefix := menuPrefix(cc.Envelope.Prefix)
-		lines = append(lines, uiFact("Berikutnya", uiCommand(fmt.Sprintf("%slistuser %d", prefix, page+1))))
-	}
-	return replyText(ctx, cc, strings.Join(lines, "\n"))
+	return d.replyRecords(ctx, cc, "Daftar Pengguna", "Pengguna", records, strings.Join(lines, "\n"))
 }
 
 // profileBanDeadline reads one epoch-ms ban deadline from a profile's preserved
@@ -843,7 +815,7 @@ func profileBanDeadline(raw string) (int64, bool) {
 func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, mode string) error {
 	if mode == "premium" {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		return replyText(ctx, cc, "daftar user premium belum bisa dipakai nih: datanya belum ada di bot ini. coba "+uiCommand(prefix+"listuser")+" buat daftar biasa ya.")
+		return replyText(ctx, cc, "daftar pengguna premium belum bisa dipakai nih, datanya belum ada di bot ini. coba "+uiCommand(prefix+"listuser")+" buat daftar biasa ya.")
 	}
 	now := time.Now().UnixMilli()
 	var b strings.Builder
@@ -852,9 +824,18 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 	case "afk":
 		modeLabel = "AFK"
 	case "banned":
-		modeLabel = "Banned"
+		modeLabel = "Diblokir"
 	}
-	fmt.Fprintf(&b, "%s\n\n", uiBold("Daftar User "+modeLabel))
+	var records []RhinAPIChoice
+	title := "Daftar Pengguna " + modeLabel
+	total, err := d.DB.CountProfiles(ctx)
+	if err != nil {
+		return fmt.Errorf("listuser count: %w", err)
+	}
+	if total > int64(maxListOffset+listPageSize) {
+		return replyText(ctx, cc, "penggunanya udah kebanyakan buat gua saring sekaligus. cek satu orang aja pakai "+uiCommand(menuPrefix(cc.Envelope.Prefix)+"profile <nomor>")+" ya.")
+	}
+	fmt.Fprintf(&b, "%s\n\n", uiBold(title))
 	count := 0
 	for page := 1; page <= maxListOffset/listPageSize+1; page++ {
 		users, err := d.DB.ListProfilesPage(ctx, listPageSize, (page-1)*listPageSize)
@@ -876,7 +857,7 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				if elapsed < 0 {
 					elapsed = 0
 				}
-				detail = fmt.Sprintf("Lama afk: %s\nAlasan: %s\n\n",
+				detail = fmt.Sprintf("*Lama AFK*: %s\n*Alasan*: %s\n\n",
 					formatDuration(time.Duration(elapsed)*time.Millisecond), entry.Reason)
 			case "banned":
 				if !u.Banned {
@@ -887,11 +868,11 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 					continue
 				}
 				if ok {
-					detail = fmt.Sprintf("Banned sampai: %s\nSisa waktu: %s\n\n",
-						time.UnixMilli(until).In(wibZone).Format("2006-01-02 15:04 WIB"),
+					detail = fmt.Sprintf("*Diblokir hingga*: %s\n*Sisa waktu*: %s\n\n",
+						formatPersonalTime(until),
 						formatDuration(time.Duration(until-now)*time.Millisecond))
 				} else {
-					detail = "Banned sampai: -\n\n"
+					detail = "*Batas blokir*: Belum diketahui\n\n"
 				}
 			}
 			count++
@@ -900,16 +881,24 @@ func (d *Deps) listUserByMode(ctx context.Context, cc *dispatch.CommandContext, 
 				return fmt.Errorf("listuser %s: %w", mode, err)
 			}
 			fmt.Fprintf(&b, "%d. %s\n%s", count, ident, detail)
+			if count > rhinapiPickMaxChoices || b.Len() > listUserTextMaxRunes {
+				return replyText(ctx, cc, "pengguna "+modeLabel+" lebih dari "+uiMetric(fmt.Sprint(count-1))+", jadi ga muat ditampilin sekaligus. cek satu orang aja pakai "+uiCommand(menuPrefix(cc.Envelope.Prefix)+"profile <nomor>")+" ya.")
+			}
+			records = append(records, RhinAPIChoice{
+				Title:       ident,
+				Description: strings.ReplaceAll(strings.TrimSpace(detail), "*", ""),
+				Detail:      &RhinAPIDetail{Body: uiCard(ident, strings.TrimSpace(detail))},
+			})
 		}
 		if len(users) < listPageSize {
 			break
 		}
 	}
 	if count == 0 {
-		return replyText(ctx, cc, fmt.Sprintf("belum ada user %s", mode))
+		return replyText(ctx, cc, fmt.Sprintf("belum ada pengguna yang %s.", map[string]string{"afk": "lagi AFK", "banned": "diblokir"}[mode]))
 	}
-	fmt.Fprintf(&b, "%s", uiFact("Total", fmt.Sprintf("%d user", count)))
-	return replyText(ctx, cc, b.String())
+	fmt.Fprintf(&b, "%s", uiFact("Total", fmt.Sprintf("%d pengguna", count)))
+	return d.replyRecords(ctx, cc, title, "Pengguna", records, b.String())
 }
 
 // ── .banned / .unbanned ────────────────────────────────────────────────────
@@ -927,14 +916,14 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		if !ban {
 			if err := d.DB.ClearBanned(ctx, target.JID); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
-					return replyText(ctx, cc, "user belum punya profil, ga ada ban yang bisa dicabut.")
+					return replyText(ctx, cc, "orang ini belum tercatat, jadi ga ada blokir yang bisa dicabut.")
 				}
 				return fmt.Errorf("unbanned: %w", err)
 			}
 			// The lift is durable: a replay after a failed receipt would report
 			// "no ban" and contradict what already happened.
 			cc.MarkEffect()
-			return replyText(ctx, cc, fmt.Sprintf(" ban %s dicabut.", displayNumber(target.JID)))
+			return replyText(ctx, cc, fmt.Sprintf("blokir %s udah gua cabut ya.", displayNumber(target.JID)))
 		}
 
 		dur, ok := parseBanDuration(argsWithoutTarget(cc.Envelope, target.JID))
@@ -952,9 +941,9 @@ func (d *Deps) banCmd(ban bool) dispatch.HandlerFunc {
 		// frame into a second extension.
 		cc.MarkEffect()
 		return replyText(ctx, cc, fmt.Sprintf(
-			" %s dibanned %s\njadwal sampai: %s WIB",
+			"%s diblokir selama %s.\n*Hingga*: %s",
 			displayNumber(target.JID), formatDuration(dur),
-			time.UnixMilli(untilMS).In(wibZone).Format("2006-01-02 15:04")))
+			formatPersonalTime(untilMS)))
 	}
 }
 

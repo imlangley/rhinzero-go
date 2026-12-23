@@ -76,15 +76,15 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		ban   []string
 	}{
 		{"cuaca", []string{"--adm4", "31.71.01.1001"}, `{"items":[{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Hujan Ringan","local_datetime":"2026-12-18 13:00:00","temperature_c":"29","humidity":"81","ws":"4.6","wd":"N"}}]}`,
-			[]string{"*Lokasi*: Gambir", "*Provinsi*: DKI Jakarta", "- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N"}, []string{"request", "provider:", "Cuaca:"}},
+			[]string{"*Lokasi*: Gambir", "*Provinsi*: DKI Jakarta", "- *18 Desember 2026 · 13.00*: Hujan Ringan, 29°C, kelembapan 81%, angin 4,6 km/jam dari utara"}, []string{"request", "provider:", "Cuaca:"}},
 		{"gempa", nil, `{"items":[{"title":"Pusat gempa di Kolaka Timur","date":"2026-12-17T02:48:19+00:00","fields":{"magnitude":"2.8","kedalaman":"10 km","tanggal":"17 Des 2026","jam":"09:48:19 WIB","lintang":"4.07 LS","bujur":"121.81 BT","dirasakan":"II - III Kolaka Timur","potensi":"Gempa ini dirasakan","attribution":"BMKG","datetime":"2026-12-17T02:48:19+00:00"}}]}`,
-			[]string{"*Magnitudo*: 2.8", "*Kedalaman*: 10 km", "*Dirasakan*: II - III Kolaka Timur", "*Potensi*: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
+			[]string{"*Magnitudo*: 2,8", "*Kedalaman*: 10 km", "*Dirasakan*: II - III Kolaka Timur", "*Potensi*: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
 		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","fields":{"published_at":"18 Desember 2026","summary":"Ringkasan berita singkat."}}]}`,
 			[]string{"Judul Berita", "18 Desember 2026", "Ringkasan berita singkat.", "https://example.com/news"}, []string{"published_at", "provider:"}},
 		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
 			[]string{"Judul Lain", "19 Desember 2026", "Isi ringkasan.", "https://example.com/other"}, []string{"published_at", "summary:", "provider:"}},
 		{"berita date type", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Kompas","url":"https://example.com/k","date":"19 Desember 2026","type":"News","fields":{"published_at":"19 Desember 2026"}}]}`,
-			[]string{"Judul Kompas", "19 Desember 2026 · News"}, []string{"tanggalnya belum disertakan", "ringkasannya belum disertakan", "published_at"}},
+			[]string{"Judul Kompas", "19 Desember 2026 · Berita", "https://example.com/k"}, []string{"tanggalnya belum disertakan", "ringkasannya belum disertakan", "published_at"}},
 		{"tv live", []string{"antv"}, `{"items":[{"title":"Sinema Spesial Horor : Tumbal 97","fields":{"program":"Sinema Spesial Horor : Tumbal 97","time":"00:00WIB"}}]}`,
 			[]string{"Sinema Spesial Horor : Tumbal 97", "*Tayang*: 00:00 WIB"}, []string{"program:", "time:", "*Acara*:", "00:00WIB"}},
 		{"tv program", []string{"antv"}, `{"items":[{"title":"Jadwal Malam","fields":{"program":"Sinema Spesial","time":"20:00"}}]}`,
@@ -102,19 +102,19 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"kitab", []string{"kejadian"}, `{"items":[{"title":"Kejadian","fields":{"nomor":"1","perjanjian":"Perjanjian Lama","singkatan":"Kej","total_pasal":"50"}}]}`,
 			[]string{"Kejadian (Kej) · Perjanjian Lama · 50 pasal"}, []string{"total_pasal:", "nomor:"}},
 		{"islami", []string{"doa"}, `{"type":"doa","title":"Doa Keseharian","items":[{"id":"doa-1","title":"Doa Bangun Tidur"}]}`,
-			[]string{"Doa Keseharian", "- Doa Bangun Tidur"}, []string{"id:"}},
+			[]string{"Daftar Doa", "- Doa Bangun Tidur"}, []string{"id:"}},
 		{"lokasi", []string{"country", "Indonesia"}, `{"mode":"country","items":[{"title":"Malaysia","day":"neighbors"},{"title":"Papua New Guinea","day":"neighbors"}]}`,
 			[]string{"*Negara tetangga*: Malaysia, Papua New Guinea"}, []string{"hari:", "neighbors"}},
 		{"bola", []string{"live"}, `{"mode":"live","items":[{"title":"Ajax vs Getafe","subtitle":"Conference League","date":"2026-12-17T20:00:00Z","fields":{"score":"1 - 2","status":"RESULT","league":"Conference League","channel":"Johan Cruijff ArenA","home":"Ajax","away":"Getafe"}}]}`,
 			[]string{"Ajax vs Getafe", "Skor 1 - 2", "Selesai", "*Stadion*: Johan Cruijff ArenA"}, []string{"away:", "home:", "status:"}},
 		{"kripto", []string{"btc"}, `{"items":[{"id":"BTC","title":"Bitcoin","fields":{"pair":"BTCUSDT","price_usd":"45685.65","price_idr":"840268582.08","change_24h_percent":"3.771","high_24h_usd":"46493.32","low_24h_usd":"43762.17"}}]}`,
-			[]string{"Bitcoin (BTC)", "US$ 45685.65", "Rp 840268582", "+3.77%", "bukan nasihat investasi"}, []string{"change_24h_percent:", "price_usd:"}},
+			[]string{"Bitcoin (BTC)", "US$ 45.685,65", "Rp 840.268.582", "+3,8%", "bukan nasihat investasi"}, []string{"change_24h_percent:", "price_usd:"}},
 		{"primbon", []string{"--type", "zodiak", "--date", "2020-01-01"}, `{"type":"zodiak","title":"zodiak","fields":{"zodiak":"` + longPrimbon + `"}}`,
 			[]string{"Ramalan panjang Capricorn.", strings.TrimSpace(longPrimbon[:80])}, []string{"request", "provider:"}},
 		{"primbon tafsir", []string{"--type", "tafsirmimpi", "--q", "ular"}, `{"title":"ular","text":"Solusi - Menanggulangi akibat dari tafsir mimpi yang buruk","type":"tafsirmimpi","fields":{"keyword":"ular","total":"0"}}`,
 			[]string{"ular", "Solusi - Menanggulangi"}, []string{"keyword", "total:", "request", "provider:"}},
 		{"radio", []string{"--q", "prambors"}, `{"stations":[{"id":"uuid","name":"Prambors FM","stream_url":"https://radio.example/stream","codec":"AAC","homepage":"https://radio.example","tags":"pop","fields":{"bitrate":"64","codec":"AAC","homepage":"https://radio.example","popularity":"783","source":"otakudesu-community","tags":"pop"}}]}`,
-			[]string{"- Prambors FM", "*Stream*: https://radio.example/stream", "Codec AAC", "64 kbps", "Popularitas 783", "*Tag*: pop"}, []string{"uuid", "otakudesu-community", "source:"}},
+			[]string{"Prambors FM", "https://radio.example/stream", "https://radio.example", "*Kualitas suara*: 64 kbps", "*Popularitas*: 783", "*Genre*: pop"}, []string{"uuid", "otakudesu-community", "source:"}},
 		{"whois", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","created_at":"1995-08-14","expires_at":"2027-08-13","status":["client delete prohibitedclient transfer prohibited"],"nameservers":["ns1.example.com"]}`,
 			[]string{"*Domain*: example.com", "*Status*: client delete prohibited", "*Status*: client transfer prohibited", "*Nameserver*: ns1.example.com"}, []string{"request", "provider:"}},
 		{"whois live", []string{"example.com"}, `{"domain":"example.com","registrar":"Registrar","status":["client delete prohibited","client transfer prohibited","client update prohibited"],"nameservers":["elliott.ns.cloudflare.com","hera.ns.cloudflare.com"]}`,
@@ -122,7 +122,7 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"aksara", []string{"l2j", "aku"}, `{"direction":"latin-jawa","text":"ꦲꦏꦸ"}`,
 			[]string{"*Arah*: Latin → Jawa", "ꦲꦏꦸ"}, []string{"request", "provider:"}},
 		{"random meal", []string{"meal"}, `{"source":"meal","title":"Paella","text":"Langkah memasak.","url":"https://example.com/meal","fields":{"idmeal":"53151","strcategory":"Seafood","strcountry":"Spain","strarea":"Spanish","stryoutube":"https://youtube.com/watch?v=x","strtags":"unknown"}}`,
-			[]string{"Paella", "*Kategori*: Seafood", "*Negara*: Spain", "*Daerah*: Spanish", "*YouTube*: https://youtube.com/watch?v=x"}, []string{"idmeal", "strcategory:", "request", "provider:"}},
+			[]string{"Paella", "*Kategori*: Seafood", "*Negara*: Spain", "*Daerah*: Spanish", "https://example.com/meal", "https://youtube.com/watch?v=x"}, []string{"idmeal", "strcategory:", "request", "provider:"}},
 		{"random anime-quote", []string{"anime-quote"}, `{"source":"anime-quote","title":"Fairy Tail","artist":"Makarov","text":"Kutipan"}`,
 			[]string{"Fairy Tail", "*Artis*: Makarov", "Kutipan"}, []string{"sumber:", "request", "provider:"}},
 	}
@@ -141,12 +141,7 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 			} else if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), strings.Fields(tc.name)[0], tc.args, reply, false); err != nil {
 				t.Fatalf("handler: %v", err)
 			}
-			joined := strings.Join(reply.replies, "\n")
-			for _, want := range tc.wants {
-				if !strings.Contains(joined, want) {
-					t.Errorf("reply missing %q:\n%s", want, joined)
-				}
-			}
+			joined := reply.result(t, tc.wants)
 			for _, banned := range tc.ban {
 				if strings.Contains(joined, banned) {
 					t.Errorf("reply leaked %q:\n%s", banned, joined)
@@ -176,8 +171,8 @@ func TestRhinAPIInfoWeatherForecastLiveShape(t *testing.T) {
 	}
 	for _, want := range []string{
 		"*Provinsi*: DKI Jakarta",
-		"- 2026-12-18 13:00 · Hujan Ringan · 29°C · kelembapan 81% · angin 4.6 N",
-		"- 2026-12-18 16:00 · Berawan · 28°C · kelembapan 83% · angin 1 SW",
+		"- *18 Desember 2026 · 13.00*: Hujan Ringan, 29°C, kelembapan 81%, angin 4,6 km/jam dari utara",
+		"- *18 Desember 2026 · 16.00*: Berawan, 28°C, kelembapan 83%, angin 1 km/jam dari barat daya",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("weather reply missing %q:\n%s", want, joined)
@@ -204,7 +199,7 @@ func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 	router := infoTestRouter(t, deps)
 	err := infoTestCall(t, context.Background(), router, "islami", []string{"doa", "1"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "id angka") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "bukan angka") {
 		t.Fatalf("islami doa 1 err = %v, want usage hint about numeric id", err)
 	}
 	if calls.Load() != 0 {
@@ -215,7 +210,7 @@ func TestRhinAPIInfoIslamiDoaRejectsNumericIDAndListsCategories(t *testing.T) {
 		t.Fatalf("islami doa list: %v", err)
 	}
 	joined := strings.Join(reply.replies, "\n")
-	for _, want := range []string{"Doa Keseharian", "Doa Bangun Tidur", "pilih kategori buat lihat detailnya ya"} {
+	for _, want := range []string{"Daftar Doa", "Doa Bangun Tidur", "Pilih satu untuk membaca isinya."} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("islami doa list missing %q:\n%s", want, joined)
 		}
@@ -363,11 +358,9 @@ func TestRhinAPIInfoNewsMissingDateSummaryStatedHonestly(t *testing.T) {
 			if err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{tc.source}, reply, false); err != nil {
 				t.Fatalf("berita: %v", err)
 			}
-			joined := strings.Join(reply.replies, "\n")
-			for _, want := range tc.wants {
-				if !strings.Contains(joined, want) {
-					t.Errorf("berita missing %q:\n%s", want, joined)
-				}
+			joined := reply.result(t, tc.wants)
+			if len(reply.native) != 1 || len(reply.replies) != 0 || len(catalogCTALinks(reply.native[0])) != 1 {
+				t.Fatal("expected one article with a CTA")
 			}
 			for _, ban := range tc.bans {
 				if strings.Contains(joined, ban) {
@@ -414,8 +407,8 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 	if len(nativeListRowIDs(t, newsMsg)) == 0 {
 		t.Fatal("berita page 1 has no interactive page rows")
 	}
-	if !strings.Contains(newsText, "Judul berita panjang nomor 1") {
-		t.Fatalf("berita page 1 did not show first item: %q", newsText)
+	if len(pickerListRows(t, newsMsg)) != 14 || strings.Contains(newsText, "Judul berita panjang nomor 1") {
+		t.Fatal("expected all 14 headlines in the sheet, not the body")
 	}
 	if err := infoTestCall(t, context.Background(), router, "islami", []string{"doa"}, reply, false); err != nil {
 		t.Fatalf("islami doa: %v", err)
@@ -425,7 +418,7 @@ func TestRhinAPIInfoInteractiveLongNewsAndIslamiCategories(t *testing.T) {
 	}
 	doaMsg := sender.sent[1].msg
 	doaText := nativeBody(t, doaMsg)
-	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "pilih kategori buat lihat detailnya ya") {
+	if utf8Len(doaText) > 900 || !strings.Contains(doaText, "Pilih satu untuk membaca isinya.") {
 		t.Fatalf("islami doa body len=%d body=%q", utf8Len(doaText), doaText)
 	}
 	if rows := nativeListRowIDs(t, doaMsg); len(rows) != 12 {
@@ -470,7 +463,7 @@ func TestRhinAPIInfoNewsUnavailableChannelHonest(t *testing.T) {
 	}))
 	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "berita", []string{"jkt48"}, &pickerTestMessenger{}, false)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "kanal beritanya ga ada") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "coba kanal lain") {
 		t.Fatalf("berita 404 err = %v, want honest channel-unavailable hint", err)
 	}
 	assertNoProviderAttribution(t, usage.Message)
@@ -506,7 +499,7 @@ func TestRhinAPIInfoValidationHintsAndPositionalSearch(t *testing.T) {
 		t.Fatalf("hadis search query = %q, want mode=search&q=sabar", gotQuery)
 	}
 	err = infoTestCall(t, context.Background(), router, "hadis", []string{"search"}, &pickerTestMessenger{}, false)
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, ".hadis search <query>") || strings.Contains(usage.Message, "Specs") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, ".hadis cari <kata kunci>") || strings.Contains(usage.Message, "Specs") {
 		t.Fatalf("hadis missing q err = %v, want command format", err)
 	}
 	// Quoted multi-word station names survive token splitting and reach the
@@ -549,7 +542,7 @@ func TestRhinAPIDetectScoreRoundedAndNoAttribution(t *testing.T) {
 		t.Fatalf("deteksi: %v", err)
 	}
 	got := h.msgr.replies[len(h.msgr.replies)-1]
-	if !strings.Contains(got, "ai: 11.23") || strings.Contains(got, "11.226555") {
+	if !strings.Contains(got, "*Skor AI*: 11,23") || strings.Contains(got, "11.226555") || strings.Contains(got, "%") {
 		t.Fatalf("detect score not rounded: %s", got)
 	}
 	assertNoProviderAttribution(t, got)
@@ -642,6 +635,20 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 	if err := h.invoke("anime", "search", "naruto", "--source", "otakudesu"); err != nil {
 		t.Fatalf("anime search: %v", err)
 	}
+	entries := pickerListRows(t, h.messages()[0])
+	if len(entries) != 1 || entries[0].Title != "Boruto" {
+		t.Fatalf("wrong root: %v", entries)
+	}
+	if _, err := pickerTap(t, h.router, h.reply, h.env, entries[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.rt.snapshot()) != 1 || len(h.messages()) != 2 || len(h.execRaw) != 0 {
+		t.Fatal("detail tap must be cached")
+	}
+	links := catalogCTALinks(h.messages()[1])
+	if len(links) != 1 || !strings.Contains(links[0], "https://example.invalid/boruto") {
+		t.Fatal("wrong detail CTA")
+	}
 	body := strings.Join(h.bodies(), "\n")
 	for _, want := range []string{"Boruto", "Episode 11", "Popular manga", "*Lisensi*: CC-BY"} {
 		if !strings.Contains(body, want) {
@@ -653,8 +660,7 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 			t.Fatalf("catalog leaked %q:\n%s", bad, body)
 		}
 	}
-	// All 30 chapter image URLs fit in the bounded root body; none may require
-	// a cached pagination tap or a second upstream request.
+	// All 30 destinations are cached. Tapping a row never refetches the chapter.
 	pages := make([]string, 0, 30)
 	for i := 0; i < 30; i++ {
 		pages = append(pages, `"https://example.invalid/page/`+strconv.Itoa(i)+`/`+strings.Repeat("x", 180)+`"`)
@@ -676,10 +682,17 @@ func TestRhinAPICatalogNoRawFieldsAndLongChapterPagination(t *testing.T) {
 	if navIDs := pickerQuickIDs(t, msgs[0]); len(navIDs) != 0 {
 		t.Fatalf("chapter retained pagination actions: %v", navIDs)
 	}
-	for i := 0; i < 30; i++ {
-		needle := "/page/" + strconv.Itoa(i) + "/"
-		if count := strings.Count(body, needle); count != 1 {
-			t.Fatalf("chapter image %d appears %d times, want exactly once", i, count)
+	rows := pickerListRows(t, msgs[0])
+	if len(rows) != 30 || strings.Contains(body, "/page/") {
+		t.Fatal("expected 30 cached rows without raw URLs")
+	}
+	for i, row := range rows {
+		if _, err := pickerTap(t, h2.router, h2.reply, h2.env, row.ID); err != nil {
+			t.Fatal(err)
+		}
+		links := catalogCTALinks(h2.messages()[i+1])
+		if len(links) != 1 || !strings.Contains(links[0], "/page/"+strconv.Itoa(i)+"/") {
+			t.Fatalf("wrong chapter destination %d", i)
 		}
 	}
 	if len(h2.rt.snapshot()) != 1 {
@@ -701,7 +714,7 @@ func TestRhinAPIMediaTextEffectRejectsNonURLTheme(t *testing.T) {
 	cc := h.cc("textpro", ingest.MediaNone, "neon woi")
 	err := m.textEffectCmd("textpro", textProUsage)(context.Background(), cc)
 	var usage *dispatch.UsageError
-	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "<url-tema>") {
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "<tautan tema>") || !strings.Contains(usage.Message, "halaman efek") {
 		t.Fatalf("textpro non-URL theme err = %v, want URL-theme usage", err)
 	}
 	if len(h.rhinRequests) != 0 {

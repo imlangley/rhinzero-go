@@ -118,7 +118,7 @@ const (
 )
 
 func broadcastUsageHintFor(prefix string) string {
-	return uiJoin("kirim pengumuman ke grup pake "+uiCommand(prefix+"broadcast <teks>"), uiQuote("alur: draft, mode, target, cek dulu, baru kirim. tambah `--dry-run` buat simulasi aja ya"))
+	return uiJoin(uiBold("Pengumuman Grup"), uiSteps("Ketik "+uiCommand(prefix+"broadcast <teks>")+".", "Pilih cara pengiriman dan grup tujuan.", "Periksa pratinjau, lalu pilih Kirim atau Batal."), uiQuote("Pesan belum dikirim sebelum dikonfirmasi."))
 }
 
 var broadcastUsageHint = broadcastUsageHintFor(".")
@@ -365,7 +365,7 @@ func RegisterBroadcastCommands(reg *dispatch.Registry, deps *Deps) error {
 		Name:        "broadcast",
 		Aliases:     []string{"bc"},
 		Category:    "owner",
-		Description: "Broadcast ke grup yang bot ikuti (owner)",
+		Description: "Kirim pengumuman ke grup",
 		OwnerOnly:   true,
 		Handler:     st.handler(deps),
 	}); err != nil {
@@ -535,14 +535,14 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 			captionJIDs = ingest.MentionedJIDsOf(env.Quoted.RawQuoted)
 		}
 		if len(caption) > broadcastMaxCaptionBytes {
-			return broadcastDraft{}, &dispatch.UsageError{Message: "caption broadcast kegedean (maks 1 KB)."}
+			return broadcastDraft{}, &dispatch.UsageError{Message: "keterangan medianya kepanjangan. ringkas dulu sebelum mengirim pengumuman ya."}
 		}
 		// Neutralize with the caption SOURCE's own mention metadata: a short or
 		// opaque "@abc" is only detectable when its JID is known. The JIDs are
 		// never forwarded to a target, and the result stays inside the same cap.
 		caption = mention.Passive(caption, captionJIDs)
 		if len(caption) > broadcastMaxCaptionBytes {
-			return broadcastDraft{}, &dispatch.UsageError{Message: "caption broadcast kegedean (maks 1 KB)."}
+			return broadcastDraft{}, &dispatch.UsageError{Message: "keterangan medianya kepanjangan. ringkas dulu sebelum mengirim pengumuman ya."}
 		}
 		approved := broadcastApprovedLeaf(inner)
 		if approved == nil {
@@ -580,14 +580,14 @@ func buildBroadcastDraft(env ingest.Envelope, typed string) (broadcastDraft, err
 		return broadcastDraft{}, &dispatch.UsageError{Message: broadcastUsageHintFor(menuPrefix(env.Prefix))}
 	}
 	if len(text) > broadcastMaxDraftBytes {
-		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
+		return broadcastDraft{}, &dispatch.UsageError{Message: "teks pengumumannya kepanjangan. coba ringkas dulu ya."}
 	}
 	// Neutralize with the text SOURCE's own mention metadata (typed stanza vs
 	// quoted leaf); no JID is transferred to a target, and the result stays
 	// inside the same cap.
 	text = mention.Passive(text, textJIDs)
 	if len(text) > broadcastMaxDraftBytes {
-		return broadcastDraft{}, &dispatch.UsageError{Message: "teks broadcast kegedean (maks 4 KB)."}
+		return broadcastDraft{}, &dispatch.UsageError{Message: "teks pengumumannya kepanjangan. coba ringkas dulu ya."}
 	}
 	return broadcastDraft{kind: broadcastDraftText, text: text, preview: groupStatusSourcePreview(env.Quoted, text)}, nil
 }
@@ -1185,7 +1185,7 @@ func (st *broadcastState) enterConfirm(ctx context.Context, cc *dispatch.Command
 	}
 	body := renderBroadcastPreview(sess, prefix)
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
-		return interactive.BuildNativeFlowQuickReplies("Preview Broadcast", body, "", []interactive.QuickReply{
+		return interactive.BuildNativeFlowQuickReplies("Pratinjau Pengumuman", renderBroadcastPreviewBody(sess), "", []interactive.QuickReply{
 			{Title: "Kirim", ID: prefix + "broadcast confirm y"},
 			{Title: "Batal", ID: prefix + "broadcast batal"},
 		})
@@ -1330,10 +1330,9 @@ func (st *broadcastState) confirmSend(ctx context.Context, cc *dispatch.CommandC
 			return err
 		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		return broadcastReply(ctx, cc, uiCard("KONFIRMASI EKSTRA", []string{
-			fmt.Sprintf("target: %d grup", len(sess.targets)),
-			"ini banyak, pake " + uiCommand(prefix+"broadcast confirm y") + " sekali lagi ya",
-		}...))
+		return broadcastReply(ctx, cc, fmt.Sprintf(
+			"targetnya banyak nih, %d grup. kalau udah yakin, ketik %s sekali lagi ya.",
+			len(sess.targets), uiCommand(prefix+"broadcast confirm y")))
 	}
 
 	now := st.clock()
@@ -1403,10 +1402,10 @@ func broadcastForwardCheck(draft broadcastDraft) error {
 	return nil
 }
 
-// broadcastForwardSizeHint names the declared size (or says it cannot be read)
-// and the ceiling, plus the only workable alternative for an inline payload.
+// broadcastForwardSizeHint gives the non-technical recovery for an unreadable
+// size or the shared oversize hint, plus the only workable inline alternative.
 func broadcastForwardSizeHint(size uint64, limit int64, inline bool) string {
-	msg := fmt.Sprintf("ukuran medianya ga kebaca dari pesan nih (batas %s ya).", media.LimitLabel(limit))
+	msg := "ukuran medianya belum bisa gua cek. coba lampirkan ulang atau kompres filenya ya."
 	if size > 0 {
 		msg = media.SizeHint(size, limit)
 	}
@@ -1479,9 +1478,7 @@ func (st *broadcastState) prepareSWGCMedia(ctx context.Context, cc *dispatch.Com
 // failure, and never returns a retryable error that would replay the batch.
 func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession) error {
 	total := len(sess.targets)
-	if err := broadcastReply(ctx, cc, uiCard("broadcast", []string{
-		fmt.Sprintf("mulai kirim ke %d grup ya...", total),
-	}...)); err != nil {
+	if err := broadcastReply(ctx, cc, fmt.Sprintf("mulai kirim ke %d grup ya...", total)); err != nil {
 		return err
 	}
 
@@ -1516,9 +1513,7 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 		}
 		if attempted == total || attempted-lastProgress >= 5 {
 			lastProgress = attempted
-			_ = broadcastReply(ctx, cc, uiCard("broadcast", []string{
-				fmt.Sprintf("progress: %d/%d", attempted, total),
-			}...))
+			_ = broadcastReply(ctx, cc, fmt.Sprintf("udah jalan %d dari %d grup ya.", attempted, total))
 		}
 		if i < total-1 {
 			if werr := st.wait(ctx, st.delay()); werr != nil {
@@ -1750,7 +1745,7 @@ func broadcastCaptionScore(s string) int {
 // safe owner label only (never an @token, never LID digits).
 func broadcastFooter(ownerJID, ownerName string, mode broadcastMode) (string, string) {
 	if mode == broadcastModeSWGC {
-		return "\n\n> _*Broadcast from*_ " + mention.Label(ownerJID, ownerName), ""
+		return "\n\n> *Pengumuman dari* " + mention.Label(ownerJID, ownerName), ""
 	}
 	// v1 chat mode returns no footer at all without a phone number, so an
 	// opaque @lid owner never renders a digits-looking mention.
@@ -1762,7 +1757,7 @@ func broadcastFooter(ownerJID, ownerName string, mode broadcastMode) (string, st
 	if token == "" {
 		return "", ""
 	}
-	return "\n\n> _*Broadcast from*_ " + token, ownerMention
+	return "\n\n> *Pengumuman dari* " + token, ownerMention
 }
 
 // broadcastOwnerMention is the PN-only owner identity behind the footer mention.
@@ -1816,13 +1811,13 @@ func broadcastReplyInteractive(ctx context.Context, cc *dispatch.CommandContext,
 // target does (v1 broadcastCommand.js:106-119).
 func broadcastReplyMode(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, body string) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
-	buttons := []interactive.QuickReply{{Title: "Chat grup", ID: prefix + "broadcast mode chat"}}
+	buttons := []interactive.QuickReply{{Title: "Chat Grup", ID: prefix + "broadcast mode chat"}}
 	if _, ok := groupStatusSender(deps); ok {
-		buttons = append(buttons, interactive.QuickReply{Title: "SW grup", ID: prefix + "broadcast mode swgc"})
+		buttons = append(buttons, interactive.QuickReply{Title: "Status Grup", ID: prefix + "broadcast mode swgc"})
 	}
 	buttons = append(buttons, interactive.QuickReply{Title: "Batal", ID: prefix + "broadcast batal"})
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
-		return interactive.BuildNativeFlowQuickReplies("Broadcast", body, "", buttons)
+		return interactive.BuildNativeFlowQuickReplies("Pengumuman Grup", "Draf siap. Pilih cara pengiriman.", "", buttons)
 	}, body)
 }
 
@@ -1832,18 +1827,40 @@ func broadcastReplyMode(ctx context.Context, cc *dispatch.CommandContext, deps *
 func broadcastTargetActions(prefix string, sess broadcastSession) ([]interactive.ListRow, []interactive.QuickReply) {
 	rows := make([]interactive.ListRow, 0, len(sess.groups))
 	for i := range sess.groups {
+		label := broadcastTargetLabel(sess.groups[i])
+		descParts := make([]string, 0, 2)
+		if slices.Contains(sess.selected, i) {
+			descParts = append(descParts, "Terpilih")
+		}
+		if len([]rune(label)) > broadcastTargetRowRunes {
+			descParts = append(descParts, label)
+		}
 		rows = append(rows, interactive.ListRow{
-			Title: clampRunes(broadcastTargetLabel(sess.groups[i]), broadcastTargetRowRunes),
-			RowID: fmt.Sprintf("%sbroadcast target %d", prefix, i+1),
+			Title:       clampRunes(label, broadcastTargetRowRunes),
+			Description: strings.Join(descParts, " · "),
+			RowID:       fmt.Sprintf("%sbroadcast target %d", prefix, i+1),
 		})
 	}
 	buttons := []interactive.QuickReply{
 		{Title: "Semua", ID: prefix + "broadcast target semua"},
 		{Title: "Selesai", ID: prefix + "broadcast target selesai"},
-		{Title: "Reset", ID: prefix + "broadcast target reset"},
+		{Title: "Atur Ulang", ID: prefix + "broadcast target reset"},
 		{Title: "Batal", ID: prefix + "broadcast batal"},
 	}
 	return rows, buttons
+}
+
+// broadcastTargetSections wraps every target row in its own purpose+index
+// section; the heading never echoes a group subject or emoji.
+func broadcastTargetSections(rows []interactive.ListRow) []interactive.ListSection {
+	sections := make([]interactive.ListSection, 0, len(rows))
+	for i, row := range rows {
+		sections = append(sections, interactive.ListSection{
+			Title: fmt.Sprintf("Grup tujuan %d", i+1),
+			Rows:  []interactive.ListRow{row},
+		})
+	}
+	return sections
 }
 
 // renderBroadcastTargets is the complete body of the target step: mode, the
@@ -1854,27 +1871,23 @@ func renderBroadcastTargets(sess broadcastSession, prefixes ...string) string {
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
-	lines := []string{
-		uiFact("mode", broadcastModeLabel(sess.mode)),
-		uiFact("total grup", fmt.Sprint(len(sess.groups))),
-		"Pilih target ya:",
-	}
+	lines := make([]string, 0, len(sess.groups))
 	for i := range sess.groups {
-		mark := " "
+		line := fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(sess.groups[i]))
 		if slices.Contains(sess.selected, i) {
-			mark = "*"
+			line += " (dipilih)"
 		}
-		lines = append(lines, fmt.Sprintf("%s %d. %s", mark, i+1, broadcastTargetLabel(sess.groups[i])))
+		lines = append(lines, line)
 	}
-	if len(sess.selected) > 0 {
-		lines = append(lines, fmt.Sprintf("Target terpilih: %d.", len(sess.selected)))
-	}
-	lines = append(lines,
-		"ketuk grup di daftar, atau "+uiCommand(prefix+"broadcast target 1,3-5")+".",
-		uiCommand(prefix+"broadcast target semua")+" untuk semua, "+
-			uiCommand(prefix+"broadcast target selesai")+" buat lanjut, "+
-			uiCommand(prefix+"broadcast target reset")+" buat ulang.")
-	return uiCard("TARGET BROADCAST", lines...)
+	return uiJoin(
+		uiBold("Tujuan Pengumuman")+"\n"+fmt.Sprintf("%s · %d dari %d grup dipilih", broadcastModeLabel(sess.mode), len(sess.selected), len(sess.groups)),
+		strings.Join(lines, "\n"),
+		uiCard("Cara Pakai",
+			uiFact("Pilih grup", uiCommand(prefix+"broadcast target 1,3-5")),
+			uiFact("Pilih semua", uiCommand(prefix+"broadcast target semua")),
+			uiFact("Lanjut", uiCommand(prefix+"broadcast target selesai")),
+			uiFact("Ulangi", uiCommand(prefix+"broadcast target reset"))),
+	)
 }
 
 // replyTargetPicker sends the ONE complete target step: every joined group in
@@ -1888,8 +1901,8 @@ func (st *broadcastState) replyTargetPicker(ctx context.Context, cc *dispatch.Co
 	return broadcastReplyInteractive(ctx, cc, deps, func() (*waE2E.Message, error) {
 		rows, buttons := broadcastTargetActions(prefix, sess)
 		return interactive.BuildListMessageWithActions(
-			"Target Broadcast", body, "Pilih target", "",
-			[]interactive.ListSection{{Title: "Target Broadcast", Rows: rows}},
+			"Tujuan Pengumuman", fmt.Sprintf("%s · %d dari %d grup dipilih. Ketuk Selesai untuk meninjau.", broadcastModeLabel(sess.mode), len(sess.selected), len(sess.groups)), "Pilih Grup", "",
+			broadcastTargetSections(rows),
 			buttons, nil)
 	}, body)
 }
@@ -1901,18 +1914,38 @@ func (st *broadcastState) modePrompt(deps *Deps, prefixes ...string) string {
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
-	lines := []string{
-		"draft-nya udah siap ya",
-		"pilih cara kirim:",
-		"1. chat grup",
-	}
+	status := "Belum bisa dipakai"
 	if _, ok := groupStatusSender(deps); ok {
-		lines = append(lines, "2. SW grup")
-	} else {
-		lines = append(lines, "2. sw grup (belum bisa dipake)")
+		status = uiCommand(prefix + "broadcast mode 2")
 	}
-	lines = append(lines, "pake "+uiCommand(prefix+"broadcast mode 1")+" atau "+uiCommand(prefix+"broadcast mode 2")+" ya")
-	return uiCard("BROADCAST", lines...)
+	return uiJoin(
+		"draft-nya udah siap. mau dikirim lewat mana?",
+		uiCard("Pengumuman Grup",
+			uiFact("Chat grup", uiCommand(prefix+"broadcast mode 1")),
+			uiFact("Status grup", status)),
+	)
+}
+
+// renderBroadcastPreviewBody is what the button message shows; the typed form
+// adds the two commands.
+func renderBroadcastPreviewBody(sess broadcastSession) string {
+	facts := []string{
+		uiFact("Dikirim lewat", broadcastModeLabel(sess.mode)),
+		uiFact("Isi", broadcastDraftLabel(sess.draft)),
+		uiFact("Pengirim", broadcastOwnerLabel(sess)),
+	}
+	if sess.dryRun {
+		facts = append(facts, uiFact("Simulasi", "Ya, tidak ada pesan yang dikirim"))
+	}
+	targets := make([]string, 0, min(len(sess.targets), broadcastMaxDisplayed)+1)
+	for i, target := range sess.targets {
+		if i >= broadcastMaxDisplayed {
+			targets = append(targets, fmt.Sprintf("dan %d grup lainnya", len(sess.targets)-i))
+			break
+		}
+		targets = append(targets, uiItem(broadcastTargetLabel(target)))
+	}
+	return uiJoin(uiCard("Pratinjau Pengumuman", facts...), uiCard(fmt.Sprintf("Tujuan (%d grup)", len(sess.targets)), targets...))
 }
 
 func renderBroadcastPreview(sess broadcastSession, prefixes ...string) string {
@@ -1920,62 +1953,43 @@ func renderBroadcastPreview(sess broadcastSession, prefixes ...string) string {
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
-	lines := []string{
-		uiFact("Mode", broadcastModeLabel(sess.mode)),
-		uiFact("Dry-run", map[bool]string{true: "ya", false: "ga"}[sess.dryRun]),
-		uiFact("Isi", broadcastDraftLabel(sess.draft)),
-		uiFact("Footer", "Broadcast from "+broadcastOwnerLabel(sess)),
-		fmt.Sprintf("Target (%d):", len(sess.targets)),
-	}
-	for i, target := range sess.targets {
-		if i >= broadcastMaxDisplayed {
-			lines = append(lines, fmt.Sprintf("... dan %d grup lainnya", len(sess.targets)-i))
-			break
-		}
-		lines = append(lines, fmt.Sprintf("%d. %s", i+1, broadcastTargetLabel(target)))
-	}
-	return uiCard("cek broadcast", lines...) +
-		"\n\nbalas " + uiCommand(prefix+"broadcast confirm y") + " buat kirim, atau " + uiCommand(prefix+"broadcast batal") + " buat batalin ya"
+	return renderBroadcastPreviewBody(sess) +
+		"\n\nKirim dengan " + uiCommand(prefix+"broadcast confirm y") + " atau batalkan dengan " + uiCommand(prefix+"broadcast batal") + "."
 }
 
 func renderBroadcastDryRun(sess broadcastSession) string {
-	return uiCard("DRY-RUN BROADCAST", []string{
-		"ga ada pesan yang dikirim.",
-		uiFact("Mode", broadcastModeLabel(sess.mode)),
-		uiFact("Target", fmt.Sprintf("%d", len(sess.targets))),
-	}...)
+	return uiJoin("simulasinya beres, ga ada pesan yang dikirim.", uiCard("Simulasi Pengumuman",
+		uiFact("Dikirim lewat", broadcastModeLabel(sess.mode)),
+		uiFact("Tujuan", fmt.Sprintf("%d grup", len(sess.targets)))))
 }
 
 func renderBroadcastRateLimit(used, remaining, requested int) string {
-	return uiCard("batas broadcast", []string{
-		"batas kirim per jamnya udah kepake nih",
-		uiFact("kepake", fmt.Sprintf("%d/%d", used, broadcastRateCap)),
-		uiFact("sisa", fmt.Sprintf("%d", remaining)),
-		uiFact("diminta", fmt.Sprintf("%d", requested)),
-		"coba lagi nanti ya (batas 1 jam)",
-	}...)
+	return uiJoin("batas kirim per jamnya ga cukup nih. kurangi grupnya atau coba lagi dalam 1 jam ya.", uiCard("Batas Pengumuman",
+		uiFact("Terpakai", fmt.Sprintf("%d dari %d", used, broadcastRateCap)),
+		uiFact("Sisa", fmt.Sprintf("%d grup", remaining)),
+		uiFact("Diminta", fmt.Sprintf("%d grup", requested))))
 }
 
 func renderBroadcastReport(okCount, failCount, skipCount int, failures []string) string {
 	lines := []string{
-		uiFact("udah kekirim", fmt.Sprint(okCount)),
-		uiFact("ga kekirim", fmt.Sprint(failCount)),
+		uiFact("Terkirim", fmt.Sprint(okCount)),
+		uiFact("Gagal", fmt.Sprint(failCount)),
 	}
 	if skipCount > 0 {
-		lines = append(lines, uiFact("kelewat", fmt.Sprint(skipCount)))
+		lines = append(lines, uiFact("Dilewati", fmt.Sprint(skipCount)))
 	}
+	report := uiCard("Hasil Pengumuman", lines...)
 	if len(failures) > 0 {
-		lines = append(lines, "yang gagal:")
-		lines = append(lines, failures...)
+		report = uiJoin(report, uiCard("Gagal Dikirim", failures...))
 	}
-	return uiCard("broadcast kelar", lines...)
+	return report
 }
 
 func broadcastModeLabel(mode broadcastMode) string {
 	if mode == broadcastModeSWGC {
-		return "SW grup"
+		return "Status grup"
 	}
-	return "chat grup"
+	return "Chat grup"
 }
 
 func broadcastTargetLabel(target broadcastTarget) string {
@@ -1989,9 +2003,9 @@ func broadcastDraftLabel(draft broadcastDraft) string {
 	if draft.kind == broadcastDraftText {
 		return truncateBroadcastText(mention.Passive(draft.text, nil), 160)
 	}
-	label := draft.mediaKind
+	label := mediaKindTitle(draft.mediaKind)
 	if caption := truncateBroadcastText(mention.Passive(draft.caption, nil), 160); caption != "" {
-		label += " + " + caption
+		label += " · " + caption
 	}
 	return label
 }
