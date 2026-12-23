@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -39,6 +40,10 @@ const (
 // Fixed, in picker order. Google/Pinterest/Auto are part of the gateway's
 // search.image contract and use the same local SFW rating policy as bing.
 var carigambarSources = []string{"bing", "wallpaper", "yande", "konachan", "google", "pinterest", "auto"}
+
+// carigambarOffered is what the picker lists. konachan stays typeable but is
+// not offered: the service's requests to it have repeatedly been refused.
+var carigambarOffered = []string{"bing", "google", "pinterest", "wallpaper", "yande", "auto"}
 
 var carigambarSourceSet = func() map[string]bool {
 	m := make(map[string]bool, len(carigambarSources))
@@ -71,34 +76,30 @@ func RegisterRhinAPIImageSearchCommands(reg *dispatch.Registry, deps *Deps, clie
 func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		source, rest := splitCarigambarSource(cc.Envelope.RawArgs)
-		if source == "" {
-			return sc.carigambarPicker(ctx, cc)
-		}
-		if !sc.ready() {
-			return unavailable()
-		}
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		if !carigambarSourceSet[source] {
-			return &dispatch.UsageError{Message: carigambarUsage(prefix, "bing")}
-		}
-		if sc.deps.RhinAPI == nil {
-			return unavailable()
+		if source != "" && !carigambarSourceSet[source] {
+			return &dispatch.UsageError{Message: carigambarUsage(prefix)}
 		}
 		// search.ParseArgs is the shared parser: --geser clamps into 1..MaxAmount
 		// and --page into 1..MaxPage. The fallback amount is ONE, not the
 		// library default of five (approved new-source contract).
 		q := search.ParseArgs(stripBatchFlags(rest), 1)
 		if q.Text == "" {
-			return &dispatch.UsageError{Message: carigambarUsage(prefix, source)}
+			return &dispatch.UsageError{Message: carigambarUsage(prefix)}
 		}
 		// This route is SFW-only. Reject the flags explicitly instead of
 		// silently dropping a user's NSFW request, and reuse no consent guard.
 		if q.NSFW || q.Confirm {
 			return &dispatch.UsageError{Message: "carigambar cuma nampilin gambar yang aman ya. coba lagi tanpa opsi tambahan itu."}
 		}
-
 		if utf8.RuneCountInString(q.Text) > carigambarMaxQ {
 			return &dispatch.UsageError{Message: fmt.Sprintf("kata kuncinya kepanjangan: maksimal %d karakter ya.", carigambarMaxQ)}
+		}
+		if source == "" {
+			return sc.carigambarPicker(ctx, cc, q.Text, rest)
+		}
+		if !sc.ready() || sc.deps.RhinAPI == nil {
+			return unavailable()
 		}
 		params := url.Values{
 			"q":      {q.Text},
@@ -167,54 +168,57 @@ func (sc *searchCmds) carigambarCmd() dispatch.HandlerFunc {
 	}
 }
 
-// carigambarPicker is the free no-arg menu: the shared picker stores only
-// static, caller-fixed choices and delivers one message; the empty UsageError
-// makes the dispatcher refund silently with no second bubble (same contract as
-// the catalog families' showMenu).
-func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.CommandContext) error {
+// carigambarPicker offers the sources for an already typed query: each row
+// runs the search itself. The empty UsageError refunds the menu silently.
+func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.CommandContext, query, rawQuery string) error {
 	prefix := menuPrefix(cc.Envelope.Prefix)
 	if sc.deps == nil || sc.deps.RhinAPIPicker == nil {
-		return &dispatch.UsageError{Message: carigambarUsage(prefix, "bing")}
+		return &dispatch.UsageError{Message: carigambarUsage(prefix)}
 	}
-	choices := make([]RhinAPIChoice, 0, len(carigambarSources))
-	// Show a source-specific example locally: no query means no paid fetch.
-	for _, source := range carigambarSources {
+	choices := make([]RhinAPIChoice, 0, len(carigambarOffered))
+	for _, source := range carigambarOffered {
 		label := labelFor(imageSourceLabels, source)
 		choices = append(choices, RhinAPIChoice{
 			Title:       label.title,
 			Description: label.purpose,
-			Detail:      &RhinAPIDetail{Body: uiJoin(uiFact("Contoh", uiCommand(prefix+"carigambar "+source+" pemandangan")), "Ganti pemandangan dengan kata kunci yang ingin dicari.")},
+			Command:     carigambarRoute,
+			RawArgs:     strings.TrimSpace(rawQuery) + " -" + source,
 		})
 	}
-	if err := sc.deps.RhinAPIPicker.Offer(ctx, cc, "Cari Gambar", "Pilih sumber untuk melihat contoh pencarian.", choices); err != nil {
+	if err := sc.deps.RhinAPIPicker.Offer(ctx, cc, "Cari Gambar", "Pilih sumber untuk mencari "+uiCommand(query)+".", choices); err != nil {
 		return err
 	}
 	return &dispatch.UsageError{Message: ""}
 }
 
-// carigambarUsage names every source and how to ask for more than one image.
-func carigambarUsage(prefix, source string) string {
+// carigambarUsage shows both ways to search and names every source.
+func carigambarUsage(prefix string) string {
 	names := make([]string, 0, len(carigambarSources))
 	for _, name := range carigambarSources {
 		names = append(names, uiCommand(name))
 	}
 	return uiJoin(
 		commandUsage(carigambarUsageText+".",
-			prefix+"carigambar "+source+" <kata kunci>",
-			prefix+"carigambar "+source+" pemandangan --geser 3 (tampilkan 3 gambar)"),
+			prefix+"carigambar <kata kunci> (pilih sumber dari daftar)",
+			prefix+"carigambar <kata kunci> -bing",
+			prefix+"carigambar pemandangan -bing --geser 3 (tampilkan 3 gambar)"),
 		uiFact("Sumber", strings.Join(names, ", ")),
 	)
 }
 
-// splitCarigambarSource takes the leading source word out of the raw args.
-// An empty first token means "no source" (the picker); an unknown word is
-// rejected by the caller, never forwarded to the gateway as a query.
+// splitCarigambarSource reads "-source" anywhere, or a leading source word (the
+// pager's own form). No source means the whole text is the query.
 func splitCarigambarSource(raw string) (source, rest string) {
 	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return "", ""
+	for i, field := range fields {
+		if len(field) > 1 && field[0] == '-' && field[1] != '-' {
+			return strings.ToLower(field[1:]), strings.Join(slices.Delete(fields, i, i+1), " ")
+		}
 	}
-	return strings.ToLower(fields[0]), strings.Join(fields[1:], " ")
+	if len(fields) > 0 && carigambarSourceSet[strings.ToLower(fields[0])] {
+		return strings.ToLower(fields[0]), strings.Join(fields[1:], " ")
+	}
+	return "", strings.Join(fields, " ")
 }
 
 // carigambarItem is the service's canonical item shape (contract schema).

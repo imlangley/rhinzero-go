@@ -111,6 +111,7 @@ func TestRhinAPIWeatherQueryAndWrongLocation(t *testing.T) {
 		{"partial village", "yogyakarta", `{"data":{"items":[{"fields":{"desa":"Gondokusuman","weather_desc":"Cerah"}}]}}`, false},
 		{"known different city returned", "Yogyakarta", `{"data":{"items":[{"fields":{"desa":"Gambir","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","weather_desc":"Hujan"}}]}}`, true},
 		{"unknown location label preserved", "Yogyakarta", `{"data":{"items":[{"title":"Cuaca","fields":{"weather_desc":"Cerah"}}]}}`, false},
+		{"spaced spelling", "pare pare", `{"data":{"items":[{"fields":{"kotkab":"Kota Parepare","weather_desc":"Cerah"}}]}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotQ string
@@ -127,7 +128,7 @@ func TestRhinAPIWeatherQueryAndWrongLocation(t *testing.T) {
 			var usage *dispatch.UsageError
 			switch {
 			case tc.wantErr:
-				if !errors.As(err, &usage) || !strings.Contains(usage.Message, "lokasi lain") {
+				if !errors.As(err, &usage) || !strings.Contains(usage.Message, "daerah lain") {
 					t.Fatalf("wrong location err=%v replies=%q", err, reply.replies)
 				}
 				if len(reply.replies) != 0 || len(reply.native) != 0 || strings.Contains(strings.ToLower(usage.Message), strings.ToLower(tc.query)) {
@@ -141,5 +142,18 @@ func TestRhinAPIWeatherQueryAndWrongLocation(t *testing.T) {
 				reply.result(t, []string{"Gondokusuman", "Cerah"})
 			}
 		})
+	}
+}
+
+// The gateway answers 404 for names that are not a city or regency.
+func TestRhinAPIWeatherUnknownRegion(t *testing.T) {
+	deps := &Deps{RhinAPIPicker: NewRhinAPIPicker(&Deps{})}
+	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return rhinAPIJSONResponse(r, http.StatusNotFound, `{"error":{"code":"not_found","message":"daerah tidak dikenal","retryable":false},"meta":{"request_id":"x"}}`), nil
+	}))
+	err := infoTestCall(t, context.Background(), infoTestRouter(t, deps), "cuaca", []string{"kuta"}, &pickerTestMessenger{}, false)
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "kota atau kabupaten") {
+		t.Fatalf("unknown region err=%v", err)
 	}
 }

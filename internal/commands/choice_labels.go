@@ -60,7 +60,7 @@ var quizTypeLabels = map[string]choiceLabel{
 var imageSourceLabels = map[string]choiceLabel{
 	"bing":      {"Bing", "Gambar umum dari web"},
 	"wallpaper": {"Wallpaper", "Latar layar ponsel dan komputer"},
-	"yande":     {"Yande", "Ilustrasi anime"},
+	"yande":     {"Yande", "Ilustrasi anime, kata kunci Inggris"},
 	"konachan":  {"Konachan", "Wallpaper bergaya anime"},
 	"google":    {"Google", "Hasil gambar Google"},
 	"pinterest": {"Pinterest", "Ide dan inspirasi visual"},

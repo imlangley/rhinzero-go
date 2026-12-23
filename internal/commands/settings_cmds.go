@@ -576,13 +576,10 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 		{Title: "Matikan", ID: prefix + "set " + option.key + " off"},
 		{Title: "Kembali", ID: prefix + "set"},
 	}
-	switch option.key {
-	case "call", "reactsw", "public":
-		// Compound values are text-driven; on/off buttons would imply that
-		// toggling alone selects the access policy. One text card is the whole
-		// delivery here.
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
-	case "batch":
+	if choices, ok := settingValueChoices[option.key]; ok {
+		return dp.sendSettingChoices(ctx, cc, option, current, choices, text)
+	}
+	if option.key == "batch" {
 		buttons = []interactive.QuickReply{
 			{Title: "Carousel", ID: prefix + "set batch carousel"},
 			{Title: "Album", ID: prefix + "set batch album"},
@@ -591,6 +588,48 @@ func (dp *Deps) sendSettingActions(ctx context.Context, cc *dispatch.CommandCont
 	}
 	return dp.deliverSettingCard(ctx, cc, text, func() (*waE2E.Message, error) {
 		return interactive.BuildNativeFlowQuickReplies(option.label, text, "Rhin", buttons)
+	})
+}
+
+// settingValueChoices are the values of the settings that are more than on/off.
+var settingValueChoices = map[string][]struct{ value, title, description string }{
+	"call": {
+		{"off", "Nonaktif", "Panggilan dibiarkan saja"},
+		{"reject", "Tolak", "Panggilan langsung ditolak"},
+		{"block", "Blokir", "Penelepon langsung diblokir"},
+		{"block-reject", "Blokir dan tolak", "Ditolak lalu penelepon diblokir"},
+	},
+	"public": {
+		{"off", "Nonaktif", "Hanya owner yang dilayani"},
+		{"on", "Semua chat", "Chat pribadi dan semua grup"},
+		{"onlypc", "Hanya chat pribadi", "Grup tidak dilayani"},
+		{"onlygc", "Hanya grup", "Chat pribadi tidak dilayani"},
+		{"onlyjoingc", "Hanya grup yang diikuti", "Grup yang sudah terdaftar"},
+	},
+	// Any emoji can still be typed; these are the ready-made picks.
+	"reactsw": {
+		{"off", "Nonaktif", "Status tidak diberi reaksi"},
+		{"on ❤️", "Aktif ❤️", "Reaksi hati"},
+		{"on 👍", "Aktif 👍", "Reaksi jempol"},
+		{"on 🔥", "Aktif 🔥", "Reaksi api"},
+	},
+}
+
+// sendSettingChoices lists the values of one setting; a tap applies it.
+func (dp *Deps) sendSettingChoices(ctx context.Context, cc *dispatch.CommandContext, option settingOption, current string,
+	choices []struct{ value, title, description string }, fallbackText string) error {
+	prefix := menuPrefix(cc.Envelope.Prefix)
+	body := uiCard("Pengaturan", uiItem(uiFact(option.label, current)))
+	if option.key == "reactsw" {
+		body = uiJoin(body, uiNote("Emoji lain: "+uiCommand(prefix+"set reactsw on <emoji>")))
+	}
+	return dp.deliverSettingCard(ctx, cc, fallbackText, func() (*waE2E.Message, error) {
+		rows := make([]interactive.ListRow, 0, len(choices)+1)
+		for _, choice := range choices {
+			rows = append(rows, interactive.ListRow{Title: choice.title, Description: choice.description, RowID: prefix + "set " + option.key + " " + choice.value})
+		}
+		rows = append(rows, interactive.ListRow{Title: "Kembali", Description: "Buka daftar pengaturan", RowID: prefix + "set"})
+		return interactive.BuildListMessage(option.label, body, "Pilih Nilai", dp.botDisplayName(), listSingleRowSections("Pilihan", rows), option.label)
 	})
 }
 

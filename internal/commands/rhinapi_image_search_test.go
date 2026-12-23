@@ -141,13 +141,17 @@ func TestCarigambarNoArgPickerIsFree(t *testing.T) {
 			}
 		}
 	}
+	// No query at all: usage text, not a list.
 	_, err := runCg(t, h, "")
-	cgRequireUsage(t, err, true)
-	if len(h.reqs) != 0 || h.client.imageCalls != 0 {
-		t.Fatalf("no-arg work: gateway=%d imageRequests=%d, want 0/0", len(h.reqs), h.client.imageCalls)
+	cgRequireUsage(t, err, false)
+	if len(h.reqs) != 0 || h.client.imageCalls != 0 || len(h.sent) != 0 {
+		t.Fatalf("no-arg work: gateway=%d imageRequests=%d sent=%d, want 0/0/0", len(h.reqs), h.client.imageCalls, len(h.sent))
 	}
-	if len(h.sent) != 1 {
-		t.Fatalf("sent %d messages, want one static picker", len(h.sent))
+	// A query without a source: one free list.
+	_, err = runCg(t, h, "kucing")
+	cgRequireUsage(t, err, true)
+	if len(h.reqs) != 0 || h.client.imageCalls != 0 || len(h.sent) != 1 {
+		t.Fatalf("query picker: gateway=%d imageRequests=%d sent=%d, want 0/0/1", len(h.reqs), h.client.imageCalls, len(h.sent))
 	}
 }
 
@@ -449,25 +453,21 @@ func TestCarigambarUnknownSource(t *testing.T) {
 		t.Fatal("unknown source must not reach the gateway")
 		return 0, ""
 	})
-	_, err := runCg(t, h, "danbooru miku")
+	_, err := runCg(t, h, "miku -danbooru")
 	cgRequireUsage(t, err, false)
 	if len(h.reqs) != 0 {
 		t.Fatal("unknown source produced a gateway call")
 	}
 }
 
-// CP2: a native picker row tap stores the SOURCE ALONE as RawArgs (never
-// "carigambar <source>", which would double the command). The tap goes through
-// the guarded executor to a source-only invocation, and a source-only handler
-// call answers guidance with no fetch (free).
-func TestCarigambarPickerRowTapIsSourceOnly(t *testing.T) {
+// A tap on a source row runs the search for the typed query.
+func TestCarigambarPickerRowTapSearches(t *testing.T) {
 	h := newCgHarness(t, func(url.Values) (int, string) {
-		t.Fatal("picker row tap must not call the gateway")
+		t.Fatal("building the list must not call the gateway")
 		return 0, ""
 	})
 	picker := NewRhinAPIPicker(h.deps)
 	h.deps.RhinAPIPicker = picker
-
 	reg := dispatch.NewRegistry()
 	if err := RegisterRhinAPIImageSearchCommands(reg, h.deps, h.client); err != nil {
 		t.Fatalf("register: %v", err)
@@ -476,24 +476,22 @@ func TestCarigambarPickerRowTapIsSourceOnly(t *testing.T) {
 		t.Fatalf("register picker: %v", err)
 	}
 	router := reg.Freeze()
-
 	route, ok := router.Lookup(carigambarRoute)
 	if !ok {
 		t.Fatal("carigambar not registered")
 	}
-	env := ingest.Envelope{MessageID: "m-pick", ChatJID: userJID, SenderJID: userJID, Command: carigambarRoute, Prefix: ".", Kind: ingest.KindMessage}
+	env := ingest.Envelope{MessageID: "m-pick", ChatJID: userJID, SenderJID: userJID, Command: carigambarRoute, Prefix: ".", RawArgs: "kucing lucu --geser 2", Kind: ingest.KindMessage}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: h.media}
 	if err := route.Spec.Handler(context.Background(), cc); err == nil {
-		t.Fatal("no-arg picker must return the empty usage refund")
+		t.Fatal("the picker must return the empty usage refund")
 	}
 	if len(h.sent) != 1 {
 		t.Fatalf("picker sends = %d, want 1", len(h.sent))
 	}
 	rows := nativeListRowIDs(t, h.sent[0])
-	if len(rows) != len(carigambarSources) {
-		t.Fatalf("picker rows = %d, want %d", len(rows), len(carigambarSources))
+	if len(rows) != len(carigambarOffered) {
+		t.Fatalf("picker rows = %d, want %d", len(rows), len(carigambarOffered))
 	}
-
 	var got dispatch.NestedInvocation
 	picker.SetExecutor(func(_ context.Context, inv dispatch.NestedInvocation) error {
 		got = inv
@@ -502,16 +500,23 @@ func TestCarigambarPickerRowTapIsSourceOnly(t *testing.T) {
 	if _, err := pickerTap(t, router, h.media, env, rows[0]); err != nil {
 		t.Fatalf("picker tap: %v", err)
 	}
-	if got.Command != "" || len(h.media.replies) != 1 || !strings.Contains(h.media.replies[0], carigambarRoute+" "+carigambarSources[0]+" pemandangan") {
-		t.Fatal("expected source-specific guidance, not nested execution")
+	if got.Command != carigambarRoute || got.RawArgs != "kucing lucu --geser 2 -bing" {
+		t.Fatalf("tap invoked %q %q", got.Command, got.RawArgs)
 	}
+}
 
-	// Source-only args (no query) answer usage guidance and never fetch.
-	if _, err := runCg(t, h, carigambarSources[0]); err == nil {
-		t.Fatal("source-only args must return usage guidance")
-	}
-	if len(h.reqs) != 0 || h.client.imageCalls != 0 {
-		t.Fatalf("source-only args fetched: gateway=%d image=%d", len(h.reqs), h.client.imageCalls)
+// Both spellings search directly, without offering a list.
+func TestCarigambarNamedSourceSearchesDirectly(t *testing.T) {
+	for _, raw := range []string{"kucing lucu -bing", "bing kucing lucu"} {
+		h := newCgHarness(t, func(url.Values) (int, string) {
+			return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "g") + `]`)
+		})
+		if _, err := runCg(t, h, raw); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if len(h.reqs) != 1 || h.reqs[0].Get("source") != "bing" || h.reqs[0].Get("q") != "kucing lucu" {
+			t.Fatalf("%s: requests = %v", raw, h.reqs)
+		}
 	}
 }
 

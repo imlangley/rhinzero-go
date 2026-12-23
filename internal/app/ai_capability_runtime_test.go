@@ -266,7 +266,7 @@ func TestCapabilityGuideLiveRouterTutorialsAndCoverage(t *testing.T) {
 	}{
 		{"bikin audiosticker dari video", []string{".soundsticker", ".audiosticker", "maksimal 10 detik"}},
 		{"cara remind 1m minum obat", []string{".remind", "Buat dan atur pengingat", ".remind 1m tes"}},
-		{"cuaca Yogyakarta", []string{".cuaca", "Prakiraan cuaca", ".cuaca <nama lokasi>", ".cuaca Yogyakarta"}},
+		{"cuaca Yogyakarta", []string{".cuaca", "Prakiraan cuaca", ".cuaca <kota atau kabupaten>", ".cuaca Yogyakarta"}},
 		{"stalk tiktok", []string{".cektiktok", "Cek profil publik TikTok", ".cektiktok <username>"}},
 		{"cekmlbb", []string{".cekmlbb", ".cekmlbb <id> <server>"}},
 		{"help", []string{".menu", ".help", "Buka menu utama"}},

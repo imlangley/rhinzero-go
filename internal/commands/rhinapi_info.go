@@ -286,8 +286,9 @@ func (i *rhinapiInfo) fetchAndRender(ctx context.Context, cc *dispatch.CommandCo
 	if rhinapiInfoEmpty(data) {
 		return &dispatch.UsageError{Message: "ga ada hasil buat permintaan ini nih, coba yang lain ya."}
 	}
+	// The gateway resolves the name to a region code; this catches a stale one.
 	if spec.name == "cuaca" && flags["q"] != "" && rhinapiInfoWeatherMismatch(flags["q"], data) {
-		return &dispatch.UsageError{Message: "prakiraan yang ketemu buat lokasi lain, jadi ga gua pakai. coba tulis lebih lengkap, misalnya " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"cuaca Kuta, Badung") + " ya."}
+		return &dispatch.UsageError{Message: "sumber cuacanya lagi ngasih data daerah lain, jadi ga gua pakai. coba lagi sebentar ya."}
 	}
 	if spec.name == "random" {
 		return i.renderRandom(ctx, cc, spec, data, meta)
@@ -303,6 +304,9 @@ func rhinapiInfoFetchError(spec rhinapiInfoSpec, err error) error {
 	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "not_found") {
 		if spec.name == "berita" {
 			return &dispatch.UsageError{Message: "beritanya belum bisa gua ambil. coba kanal lain atau ulangi nanti ya."}
+		}
+		if spec.name == "cuaca" {
+			return &dispatch.UsageError{Message: "daerah itu belum gua kenal. pakai nama kota atau kabupatennya ya, desa sama kecamatan belum bisa."}
 		}
 		return &dispatch.UsageError{Message: personaNotFoundNote}
 	}
@@ -666,7 +670,8 @@ func rhinapiInfoWeatherMismatch(query string, data rhinapiInfoData) bool {
 		if len(parts) == 0 {
 			continue
 		}
-		if rhinapiInfoLocationMatches(requested, parts) {
+		// Spacing differs between spellings ("pare pare", "Parepare").
+		if rhinapiInfoLocationMatches(requested, parts) || strings.Contains(strings.Join(parts, ""), strings.Join(requested, "")) {
 			return false
 		}
 	}
@@ -680,7 +685,7 @@ func rhinapiInfoLocationParts(value string) []string {
 	out := make([]string, 0, len(words))
 	for _, word := range words {
 		switch word {
-		case "kota", "kabupaten", "kab", "adm", "kecamatan", "kec", "kelurahan", "kel", "desa", "provinsi":
+		case "kota", "kabupaten", "kab", "adm", "administrasi", "kecamatan", "kec", "kelurahan", "kel", "desa", "provinsi":
 			continue
 		case "jogja", "jogjakarta", "yogya":
 			word = "yogyakarta"
@@ -915,7 +920,7 @@ func rhinapiInfoCell(value string, max int) string {
 // rhinapiInfoSpecs declares every information command.
 func rhinapiInfoSpecs() []rhinapiInfoSpec {
 	return []rhinapiInfoSpec{
-		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: func(map[string]string) []string { return []string{"q"} }, menu: []string{"{c}cuaca <nama lokasi>", "{c}cuaca Yogyakarta"}},
+		{name: "cuaca", capability: "info.weather", route: "/v1/info/weather", category: "info", descr: "Prakiraan cuaca", flags: []rhinapiInfoFlag{{name: "adm4", maxLen: 16, pattern: `^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`}, {name: "q", maxLen: 100}}, positional: func(map[string]string) []string { return []string{"q"} }, menu: []string{"{c}cuaca <kota atau kabupaten>", "{c}cuaca Yogyakarta"}},
 		{name: "gempa", capability: "info.earthquake", route: "/v1/info/earthquake", category: "info", descr: "Info gempa terbaru", noMenu: true},
 		{name: "libur", capability: "info.holiday", route: "/v1/info/holiday", category: "info", descr: "Kalender hari libur", flags: []rhinapiInfoFlag{{name: "date", maxLen: 10, pattern: `^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$`}}, positional: fixedInfoPositional("date"), menu: []string{"{c}libur 2026", "{c}libur 2026-12", "{c}libur 16-12-2026"}},
 		{name: "krl", capability: "info.krl", route: "/v1/info/krl", category: "info", descr: "Jadwal kereta KRL", flags: []rhinapiInfoFlag{{name: "from", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "to", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}, {name: "station", maxLen: 64, pattern: `^[A-Za-z0-9 ._-]{1,64}$`}}, positional: fixedInfoPositional("from", "to", "station"), menu: []string{"{c}krl <stasiun>", "{c}krl <stasiun asal> ke <stasiun tujuan>"}},
