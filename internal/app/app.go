@@ -548,6 +548,13 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 				a.Logger.Warn("group_schedule_dispatch_failed", "err", err)
 			}
 		})
+		jan.Register("bot_labels", func(jctx context.Context) {
+			lctx, cancel := context.WithTimeout(jctx, time.Minute)
+			defer cancel()
+			if err := a.pending.cmdDeps.BotLabels.Tick(lctx, time.Now()); err != nil {
+				a.Logger.Warn("bot_label_update_failed", "err", err.Error())
+			}
+		})
 		jan.Register("groups_archive_prune", func(jctx context.Context) {
 			// Bound the whole sweep: one IQ per candidate can otherwise hold the
 			// single janitor goroutine (and every other cleanup) for minutes.

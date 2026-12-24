@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 233
+const localExpectedRouteCount = 235
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1088,7 +1088,7 @@ func localRouteCoverage(name string) (string, bool) {
 		return "separate VPS media dataset: sticker-static|sticker-animated|sound-sticker; WebP fast path and ladder revisions documented separately; WA send boundary", true
 	case "triggered":
 		return "BenchmarkLocalImageTransforms covers local pixels; ffmpeg/provider media encode is boundary", false
-	case "cekapikey", "update", "reloadevents", "getcmd", "setpp", "addowner", "delowner", "statistic", "offline", "online", "addlinkgc", "listlinkgc", "masuk", "reaction", "rch":
+	case "cekapikey", "update", "reloadevents", "getcmd", "setpp", "setabout", "tagbot", "addowner", "delowner", "statistic", "offline", "online", "addlinkgc", "listlinkgc", "masuk", "reaction", "rch":
 		return "provider/network/host-tool boundary; operator host/WA action not invoked", true
 	case "aidiag":
 		return "unmeasured: owner-only private diagnostic handler covered by the focused TestAIDiag* suite; WA send boundary", true

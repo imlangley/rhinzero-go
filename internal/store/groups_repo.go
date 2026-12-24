@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // GroupSettings mirrors one group_settings row (booleans map 0/1).
@@ -116,6 +117,11 @@ func (db *DB) FlushGroupMemberStats(ctx context.Context, stats []GroupMemberStat
 			if _, err := stmt.Exec(s.GroupJID, s.MemberJID, s.MsgCount, s.Commands, s.Stickers, s.LastSeenAt); err != nil {
 				return fmt.Errorf("store: flush stat %s/%s: %w", s.GroupJID, s.MemberJID, err)
 			}
+			if _, err := tx.Exec(`INSERT INTO group_daily_members (group_jid, day, member_jid, msg_count) VALUES (?, ?, ?, ?)
+				ON CONFLICT(group_jid, day, member_jid) DO UPDATE SET msg_count = msg_count + excluded.msg_count`,
+				s.GroupJID, WIBDay(time.UnixMilli(s.LastSeenAt)), s.MemberJID, s.MsgCount); err != nil {
+				return fmt.Errorf("store: flush daily stat: %w", err)
+			}
 		}
 		return nil
 	})
@@ -129,6 +135,8 @@ func (db *DB) ForgetChat(ctx context.Context, jid string) error {
 		for _, q := range []string{
 			`DELETE FROM group_settings WHERE group_jid = ?`,
 			`DELETE FROM group_member_stats WHERE group_jid = ?`,
+			`DELETE FROM group_daily_members WHERE group_jid = ?`,
+			`DELETE FROM bot_labels WHERE scope = ?`,
 			`DELETE FROM ai_messages WHERE chat_jid = ?`,
 			`DELETE FROM ai_chat_state WHERE chat_jid = ?`,
 		} {

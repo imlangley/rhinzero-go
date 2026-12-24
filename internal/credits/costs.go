@@ -25,7 +25,7 @@ var zeroCostCommands = map[string]struct{}{
 	"bancmd": {}, "unbancmd": {}, "inviteinfo": {}, "infogc": {}, "getpp": {},
 	"getppgc": {}, "set": {}, "setdata": {}, "getdata": {}, "deldata": {},
 	"reloadevents": {}, "listuser": {}, "cekapikey": {}, "online": {},
-	"offline": {}, "jawab": {}, "batalkuis": {},
+	"offline": {}, "setabout": {}, "tagbot": {}, "jawab": {}, "batalkuis": {},
 	"memory":       {}, // private self-service fact inspection/deletion
 	"ai_choice":    {}, // opaque control click; the nested action bills itself
 	"rhinapi_pick": {}, // cached navigation is free; the nested action bills itself

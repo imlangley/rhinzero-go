@@ -317,6 +317,8 @@ func TestOperatorExtraCostContract(t *testing.T) {
 		{"reloadevents", 0, "reloadevents is zero-cost"},
 		{"offline", 0, "offline is zero-cost"},
 		{"online", 0, "online is zero-cost"},
+		{"setabout", 0, "owner setting"},
+		{"tagbot", 0, "owner setting"},
 		{"getchid", 0, "getchid is zero-cost"},
 		// No table entry and not zero-cost ⇒ v1 fallback 1.
 		{"getcmd", 1, "getcmd is NOT zero-cost (fallback 1)"},

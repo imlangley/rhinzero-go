@@ -20,6 +20,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
+	"github.com/imlangley/rhinzero-go/internal/botlabel"
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -48,6 +49,8 @@ type Deps struct {
 	Credits *credits.Service
 	DB      *store.DB // shared app-data store (custom commands, audio data)
 	Config  *config.Manager
+	// BotLabels owns the bot's About and group tags; nil without WhatsApp.
+	BotLabels *botlabel.Service
 	// Env carries the typed environment (provider keys: XTERM_API_KEY,
 	// TENOR_API_KEY) for the utility commands.
 	Env *config.Env

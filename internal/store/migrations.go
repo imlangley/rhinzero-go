@@ -385,6 +385,11 @@ ALTER TABLE user_profiles ADD COLUMN pc_stickers INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE user_profiles ADD COLUMN pc_media INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE user_profiles ADD COLUMN pc_last_seen_at INTEGER NOT NULL DEFAULT 0;`,
 	},
+	{
+		version: 17,
+		name:    "bot About and per-group bot tag",
+		sql:     BotLabelSchemaSQL,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the
