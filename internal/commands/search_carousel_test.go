@@ -950,22 +950,26 @@ func TestSearchCarouselPinPagination(t *testing.T) {
 	}
 }
 
-func TestSearchCarouselWaifuNextKeepsNSFWFlags(t *testing.T) {
-	t.Setenv("RHINZERO_BATCH_STYLE", "")
+// RhinAPI refuses tags and adult results for waifu, so the command says so
+// before any provider call; the plain word and an empty query stay random.
+func TestWaifuIsRandomAndSafeOnly(t *testing.T) {
 	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
 	media := &carouselMedia{fakeMedia: &fakeMedia{}}
 	reg, deps := newSearchHarness(t, client, media)
 	var sent []*waE2E.Message
 	withPagerSender(deps, &sent, nil)
-
-	if _, err := runSearch(t, reg, media, "waifu", "waifu --nsfw", pagerOpts); err != nil {
-		t.Fatalf("waifu: %v", err)
+	for args, want := range map[string]string{"--nsfw": "cuma ada yang aman", "maid": ".safebooru maid"} {
+		_, err := runSearch(t, reg, media, "waifu", args, pagerOpts)
+		var usage *dispatch.UsageError
+		if !errors.As(err, &usage) || !strings.Contains(usage.Message, want) {
+			t.Errorf("waifu %s = %v, want %q", args, err, want)
+		}
 	}
-	if len(sent) != 1 {
-		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
+	if len(sent) != 0 {
+		t.Fatalf("refused searches sent %d messages", len(sent))
 	}
-	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw") {
-		t.Fatalf("Next id = %q, want the NSFW flag preserved", got)
+	if _, err := runSearch(t, reg, media, "waifu", "waifu", pagerOpts); err != nil || len(sent) != 1 {
+		t.Fatalf("plain waifu: %v, sends %d", err, len(sent))
 	}
 }
 

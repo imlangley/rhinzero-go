@@ -20,7 +20,7 @@ func imageSearchAction() Descriptor {
 		"wallpaper (phone and desktop backgrounds). " +
 		"Anime art: safebooru (safe fanart), danbooru (tagged fanart, can be adult), pixiv (Japanese illustrators, can be adult), " +
 		"yande (high-resolution illustrations, can be adult), konachan (anime wallpapers), " +
-		"waifu (random waifu; query is empty or waifu, maid, uniform), neko (random anime catgirl; not real cats). " +
+		"waifu (one random waifu; leave query empty, it cannot search), neko (random anime catgirl; not real cats). " +
 		"Query: natural keywords; lowercase_underscore tags for safebooru, danbooru, yande, konachan; " +
 		"character and franchise names for pixiv. In a group, adult-capable sources wait for a group admin to approve."
 	d := action("image_search", "carigambar", description, always, imageSearchArgs,
@@ -45,7 +45,9 @@ func imageSearchArgs(v map[string]any) (string, string, string, error) {
 		return "", "", "", errors.New("--confirm requires an explicit user confirmation, not a model argument")
 	case source == "neko":
 		return query, "", "", nil
-	case query == "" && source != "waifu":
+	case source == "waifu":
+		return "-waifu", "", "", nil
+	case query == "":
 		return "", "", "", errors.New("query must not be empty")
 	}
 	return strings.TrimSpace("-" + source + " " + query), "", "", nil

@@ -282,7 +282,7 @@ func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
 		{"pinterestvideo", `{"query":"cat"}`, "pinvid", "cat"},
 		{"image_search", `{"source":"safebooru","query":"miku"}`, "carigambar", "-safebooru miku"},
 		{"image_search", `{"source":"danbooru","query":"miku"}`, "carigambar", "-danbooru miku"},
-		{"image_search", `{"source":"waifu","query":"maid"}`, "carigambar", "-waifu maid"},
+		{"image_search", `{"source":"waifu","query":"maid"}`, "carigambar", "-waifu"},
 		{"image_search", `{"source":"neko","query":"cat"}`, "neko", "cat"},
 		{"image_search", `{"source":"neko"}`, "neko", ""},
 		{"image_search", `{"source":"neko","amount":5}`, "neko", ""},

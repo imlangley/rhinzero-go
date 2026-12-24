@@ -447,7 +447,7 @@ func TestRandomProviderPagerStopsRepeating(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(deps, &sent, nil)
 
-	if _, err := runSearch(t, reg, media, "waifu", "kucing", pagerOpts); err != nil {
+	if _, err := runSearch(t, reg, media, "waifu", "", pagerOpts); err != nil {
 		t.Fatalf("first page: %v", err)
 	}
 	first := append([][]byte(nil), media.images...)

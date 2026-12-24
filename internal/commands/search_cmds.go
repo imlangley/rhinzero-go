@@ -1599,19 +1599,18 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
-		// waifu.im answers either safe or adult results, so adult stays opt-in.
-		allowNSFW := q.NSFW
-		if allowNSFW {
-			if ok, err := sc.allowRisky(ctx, cc, q.Text, q.Page); !ok {
-				return err
-			}
+		// The one source with tags and adult results (waifu.im) is gone, and
+		// RhinAPI refuses both, so say so before charging or asking an admin.
+		prefix := menuPrefix(cc.Envelope.Prefix)
+		if q.NSFW {
+			return &dispatch.UsageError{Message: uiCommand(prefix+"waifu") + " sekarang cuma ada yang aman."}
 		}
-		extra := ""
-		if allowNSFW {
-			extra = "--nsfw"
+		if q.Text != "" && !strings.EqualFold(q.Text, "waifu") {
+			return &dispatch.UsageError{Message: uiCommand(prefix+"waifu") + " sekarang cuma bisa acak. kalau mau cari yang spesifik, pakai " + uiCommand(prefix+"safebooru "+q.Text) + " ya."}
 		}
-		return sc.randomResults(ctx, cc, "Waifu.im", q, extra, func(ctx context.Context, args search.Args) ([]search.Result, error) {
-			return sc.client.WaifuIm(ctx, args, allowNSFW)
+		q.Text = ""
+		return sc.randomResults(ctx, cc, "Waifu", q, "", func(ctx context.Context, args search.Args) ([]search.Result, error) {
+			return sc.client.WaifuIm(ctx, args, false)
 		})
 	}
 }

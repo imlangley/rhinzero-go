@@ -187,6 +187,9 @@ func (sc *searchCmds) carigambarPicker(ctx context.Context, cc *dispatch.Command
 	}
 	choices := make([]RhinAPIChoice, 0, len(imageSources))
 	for _, s := range imageSources {
+		if s.name == "waifu" { // random only, it cannot use the query
+			continue
+		}
 		label := labelFor(imageSourceLabels, s.name)
 		choices = append(choices, RhinAPIChoice{
 			Title:       label.title,

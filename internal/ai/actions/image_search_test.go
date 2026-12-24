@@ -31,6 +31,9 @@ func TestOneImageSearchAction(t *testing.T) {
 		if source == "neko" {
 			command, args = "neko", "blue sky"
 		}
+		if source == "waifu" { // random only: RhinAPI refuses tags
+			args = "-waifu"
+		}
 		if err != nil || req.Command != command || req.RawArgs != args {
 			t.Errorf("%s = %q %q %v, want %q %q", source, req.Command, req.RawArgs, err, command, args)
 		}

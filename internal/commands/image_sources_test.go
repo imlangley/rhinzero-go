@@ -211,7 +211,11 @@ func TestCarigambarMatchesDirectCommand(t *testing.T) {
 	for _, s := range imageSources {
 		h := newImgHarness(t)
 		before := h.balance(t)
-		h.send(userJID, userJID, "carigambar", "sakura -"+s.name, nil)
+		query := "sakura -" + s.name
+		if s.name == "waifu" { // random only
+			query = "-waifu"
+		}
+		h.send(userJID, userJID, "carigambar", query, nil)
 		if !slices.Contains(h.client.calls, provider[s.name]) {
 			t.Errorf("%s: calls = %v, want %s", s.name, h.client.calls, provider[s.name])
 		}

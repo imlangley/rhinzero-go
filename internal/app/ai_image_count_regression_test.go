@@ -442,7 +442,7 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 		{"danbooru", "action_image_search", `{"source":"danbooru","query":"sakura","amount":10}`, 10, -1,
 			"source=danbooru", "limit", "10", "source=danbooru", "q", "sakura"},
 		{"waifu", "action_image_search", `{"source":"waifu","query":"sakura","amount":10}`, 10, -1,
-			"source=waifu", "count", "10", "source=waifu", "tags", "sakura"},
+			"source=waifu", "count", "10", "source=waifu", "tags", ""},
 		{"neko", "action_image_search", `{"source":"neko","query":"sakura","amount":10}`, 10, -1,
 			"source=neko", "count", "10", "", "", ""},
 		{"pinterest", "action_image_search", `{"source":"pinterest","query":"sakura","amount":10}`, 10, -1,
