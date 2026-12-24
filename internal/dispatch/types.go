@@ -140,8 +140,11 @@ func (e *FailureNote) Unwrap() error {
 
 // RouteSpec is the declarative registration for one command.
 type RouteSpec struct {
-	Name        string // canonical command word, e.g. "menu"
-	Aliases     []string
+	Name    string // canonical command word, e.g. "menu"
+	Aliases []string
+	// Synonyms are the aliases that run exactly as Name: the handler and guards
+	// see Name, never the typed word. Added with Registry.AddAliases.
+	Synonyms    []string
 	Category    string
 	Description string
 

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -67,6 +68,7 @@ func (rg *Registry) Register(spec RouteSpec) error {
 // mutable metadata with a caller's RouteSpec literal.
 func cloneRouteSpec(spec RouteSpec) RouteSpec {
 	spec.Aliases = append([]string(nil), spec.Aliases...)
+	spec.Synonyms = append([]string(nil), spec.Synonyms...)
 	spec.FreeMenuArgs = append([]string(nil), spec.FreeMenuArgs...)
 	spec.Usage = append([]string(nil), spec.Usage...)
 	return spec
@@ -80,6 +82,28 @@ func (rg *Registry) claim(key, owner, displayName string) error {
 			return fmt.Errorf("dispatch: duplicate command %q (already registered as %q)", displayName, existing.Spec.Name)
 		}
 		return fmt.Errorf("dispatch: alias %q of %q collides with command %q", key, displayName, existing.Spec.Name)
+	}
+	return nil
+}
+
+// AddAliases gives a registered command more names that behave exactly like its
+// canonical one, whatever the handler does with Command. Runs before Freeze;
+// an unknown command or a taken name is an error.
+func (rg *Registry) AddAliases(name string, aliases ...string) error {
+	if rg.frozen {
+		return fmt.Errorf("dispatch: registry frozen, cannot add aliases to %q", name)
+	}
+	route, ok := rg.byCmd[name]
+	if !ok || !strings.EqualFold(route.Spec.Name, name) {
+		return fmt.Errorf("dispatch: command %q is not registered", name)
+	}
+	for _, a := range aliases {
+		if err := rg.claim(a, name, name); err != nil {
+			return err
+		}
+		rg.byCmd[a] = route
+		route.Spec.Aliases = append(route.Spec.Aliases, a)
+		route.Spec.Synonyms = append(route.Spec.Synonyms, a)
 	}
 	return nil
 }
@@ -109,6 +133,17 @@ type Router struct {
 	routes  []CompiledRoute
 	byCmd   map[string]*CompiledRoute
 	catalog []CatalogEntry // sorted by category, then name
+}
+
+// Canonical turns a synonym into its command name and leaves any other word.
+func (r *Router) Canonical(cmd string) string {
+	if r == nil {
+		return cmd
+	}
+	if route, ok := r.Lookup(cmd); ok && slices.Contains(route.Spec.Synonyms, cmd) {
+		return route.Spec.Name
+	}
+	return cmd
 }
 
 // Freeze compiles the registry into a Router. After Freeze the registry

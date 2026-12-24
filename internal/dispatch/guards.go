@@ -138,6 +138,7 @@ func (d *Dispatcher) dispatchAdmitted(ctx context.Context, env ingest.Envelope, 
 }
 
 func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelope, now time.Time, opts dispatchOptions) Result {
+	env.Command = d.Router.Canonical(env.Command)
 	if opts.suppressFailureFeedback {
 		ctx = SuppressFailureFeedback(ctx)
 	}

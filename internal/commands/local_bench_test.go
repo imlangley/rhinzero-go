@@ -204,6 +204,9 @@ func localFullRegistry(tb testing.TB, deps *Deps, packStore *pack.Store, verifie
 	if err := NewPayloadRelay().Register(reg); err != nil {
 		tb.Fatalf("PayloadRelay.Register: %v", err)
 	}
+	if err := RegisterExtraAliases(reg); err != nil {
+		tb.Fatalf("RegisterExtraAliases: %v", err)
+	}
 	return reg.Freeze()
 }
 

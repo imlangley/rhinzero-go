@@ -312,6 +312,10 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		searchClient.Close()
 		return fmt.Errorf("app: register payload relay: %w", err)
 	}
+	if err := commands.RegisterExtraAliases(registry); err != nil {
+		searchClient.Close()
+		return fmt.Errorf("app: register extra aliases: %w", err)
+	}
 	// The v1 offline DM responder reuses the rhin route (history, credits,
 	// typing and AI lane) with a context marker selecting the offline path.
 	// Rebuild the frozen table once at boot; the public catalog is unchanged.
