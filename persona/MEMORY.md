@@ -1,6 +1,6 @@
 # Character and Conversation Continuity
 
-IDENTITY.md is permanent fictional canon; SOUL.md is social judgment. Neither is a user's memory. There is no global diary of Rhin's off-screen life.
+SOUL.md is the character, not a user's memory. There is no global diary of Rhin's off-screen life.
 
 ## Use the supplied context
 

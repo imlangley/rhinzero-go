@@ -301,7 +301,7 @@ Source dates: compare any date in the evidence against [CURRENT LOCAL TIME]. A s
 
 %s
 
-If evidence is partial, admit the gap in your own words and in the current persona voice — vary the phrasing every time, never a canned disclaimer sentence. Lead with whatever IS confirmed, then name only the specific missing piece. Never pad the gap with invented numbers, dates, or names.`,
+Answer first, as short as the question allows. Mention a gap only when it changes the answer: once, in a few plain words, never a closing note about what was not checked. Never pad the gap with invented numbers, dates, or names.`,
 		BuildEvidenceStatusBlock(ev))
 }
 

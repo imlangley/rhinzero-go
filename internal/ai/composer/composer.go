@@ -202,15 +202,11 @@ func (in ComposeInput) now() time.Time {
 	return time.Now()
 }
 
-// composeFullPersona joins AGENTS + IDENTITY + SOUL + CAPABILITIES + MEMORY,
-// matching v1 composePromptProfile (full mode) plus the worktree's MEMORY.md.
-// IDENTITY.md is read raw exactly once, so its Runtime Capsule and expanded
-// background both ride the full path without a second copy.
+// composeFullPersona joins AGENTS + SOUL + CAPABILITIES + MEMORY.
 func composeFullPersona(c *PersonaCache, bot, nick, owner string) string {
 	tokens := baseTokens(bot, nick, owner)
 	sections := nonEmpty([]string{
 		RenderTokens(c.Section(fileAgents), tokens),
-		RenderTokens(c.Section(fileIdentity), tokens),
 		RenderTokens(c.Section(fileSoul), tokens),
 		RenderTokens(c.Section(fileCapabilities), tokens),
 		RenderTokens(c.Section(fileMemory), tokens),
@@ -271,27 +267,14 @@ func offlineMode(c *PersonaCache, in ComposeInput, owner string) string {
 	})
 }
 
-// toolsIdentityBlock is the token-light identity lead for tool-planning
-// rounds (v1 getToolsIdentityBlock): exact runtime lead + the curated
-// IDENTITY.md Runtime Capsule + canonical SOUL.md Core + compact voice samples,
-// plus the AGENTS.md Runtime Constraints. The expanded identity background and
-// the rest of AGENTS/SOUL stay on the full-persona path, so planning loads only
-// the bounded canon it needs.
+// toolsIdentityBlock is the token-light persona for tool-planning rounds: the
+// identity lead, SOUL.md background, Core and samples, and the AGENTS.md
+// Runtime Constraints.
 func toolsIdentityBlock(c *PersonaCache, bot, nick, owner string) string {
 	tokens := baseTokens(bot, nick, owner)
-	capsule := c.IdentityCapsule()
-	var parts []string
-	if capsule != "" {
-		// The capsule carries its own truthful identity wording; keep the lead
-		// short so the planning prompt does not explain it twice.
-		parts = append(parts, runtimeLead(bot, nick, owner))
-		parts = append(parts, "- Identity (canonical fictional identity — never contradict):\n"+RenderTokens(capsule, tokens))
-	} else {
-		parts = append(parts, fallbackIdentity(bot, nick, owner))
-		if lore := RenderTokens(c.SelfLore(true), tokens); lore != "" {
-			// Older deployments without an IDENTITY.md capsule keep SOUL lore.
-			parts = append(parts, "- Self-lore (canonical background — never contradict it):\n"+lore)
-		}
+	parts := []string{fallbackIdentity(bot, nick, owner)}
+	if lore := RenderTokens(c.SelfLore(), tokens); lore != "" {
+		parts = append(parts, "- Character background:\n"+lore)
 	}
 	if ops := RenderTokens(c.OperatingCore(), tokens); ops != "" {
 		parts = append(parts, "- Operational constraints (canonical):\n"+ops)
@@ -299,8 +282,8 @@ func toolsIdentityBlock(c *PersonaCache, bot, nick, owner string) string {
 	if core := c.Core(); core != "" {
 		parts = append(parts, "- Voice, tone, language, and formatting rules (canonical SOUL core):\n"+core)
 	}
-	if voice := c.VoiceSamples(true); voice != "" {
-		parts = append(parts, "- Voice samples (pattern-match the rhythm, don't copy verbatim):\n"+voice)
+	if voice := c.VoiceSamples(); voice != "" {
+		parts = append(parts, "- Voice samples (match the length and rhythm, never copy):\n"+voice)
 	}
 	return strings.Join(parts, "\n")
 }

@@ -516,7 +516,7 @@ func TestDocAskPersistsOneUserAndAssistantRow(t *testing.T) {
 	if rows[0].Role != string(ai.RoleUser) || !strings.Contains(rows[0].Content, "[DOCUMENT CONTEXT]") {
 		t.Errorf("user row = %+v", rows[0])
 	}
-	if rows[1].Role != string(ai.RoleAssistant) || rows[1].Content != provider.reply {
+	if rows[1].Role != string(ai.RoleAssistant) || rows[1].Content != strings.TrimSuffix(provider.reply, ".") {
 		t.Errorf("assistant row = %+v", rows[1])
 	}
 }

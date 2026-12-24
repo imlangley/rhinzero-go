@@ -17,38 +17,23 @@ const (
 	// MaxSectionChars matches v1 MAX_SECTION_CHARS: any persona section larger
 	// is hard-capped so a runaway file can never bust the prompt budget.
 	MaxSectionChars = 40_000
-	// CoreHeading marks the canonical social-voice contract, now authored in
-	// persona/SOUL.md (it moved out of AGENTS.md so every path reads one source).
-	CoreHeading = "## Core — 100% human legit"
-	// coreCapChars matches v1 extractCoreSection's 1850-char slice cap.
-	coreCapChars = 1850
-	// Compact caps for the token-light tools identity block (v1 compact mode).
-	// Compact voice samples keep four exchanges (a playful/factual pair and a
-	// same-words/different-context pair) inside the hard byte cap.
-	loreCompactChars  = 400
-	voiceCompactChars = 1300
-	loreFullChars     = 1400
-	voiceFullChars    = 1300
+	// CoreHeading marks the social-voice contract in persona/SOUL.md. Planning
+	// rounds, which write most replies, see only this section and the samples.
+	CoreHeading  = "## Core"
+	coreCapChars = 3200
+	loreCapChars = 400
+	// voiceCapChars bounds the sample exchanges.
+	voiceCapChars = 2000
 
-	// identityCapsuleHeading marks the curated canon anchors in IDENTITY.md.
-	// Planning rounds render only this section; full composition reads the raw
-	// file once (capsule + expanded background), so the capsule is never a
-	// second copy on the full path.
-	identityCapsuleHeading = "## Runtime Capsule"
 	// operatingCoreHeading marks the runtime constraints in AGENTS.md. Only
 	// planning extracts it; full composition already carries the raw AGENTS.
 	operatingCoreHeading = "## Runtime Constraints"
-	// Safety byte caps (not token estimates) for the progressively loaded
-	// sections. Authored content is expected well under these (~1600 identity,
-	// ~1100 ops); the caps only stop a runaway section.
-	identityCapsuleBytes = 2600
 	operatingCoreBytes   = 2000
 )
 
 // Section file names, relative to the persona root (os.Root confined).
 const (
 	fileAgents       = "AGENTS.md"
-	fileIdentity     = "IDENTITY.md"
 	fileSoul         = "SOUL.md"
 	fileCapabilities = "CAPABILITIES.md"
 	fileMemory       = "MEMORY.md"
@@ -60,7 +45,6 @@ const (
 var (
 	placeholderRe = regexp.MustCompile(`\{\{([a-zA-Z0-9_]+)\}\}`)
 	selfLoreHead  = regexp.MustCompile(`(?i)background\s*\(self-lore[^)]*\)\s*:`)
-	selfLoreStop  = regexp.MustCompile(`\n[a-z#>-][^\n]*:\s*(?:\n|$)`)
 	voiceHead     = regexp.MustCompile(`(?i)contoh suara[^\n]*\n`)
 	markdownHead  = regexp.MustCompile(`^#{1,4}\s`)
 )
@@ -72,7 +56,6 @@ type personaFile struct {
 	size      int64
 	core      string // SOUL.md only
 	voice     string // compact samples for tool planning
-	capsule   string // IDENTITY.md only: bounded Runtime Capsule
 	operating string // AGENTS.md only: bounded Runtime Constraints
 }
 
@@ -183,17 +166,6 @@ func (c *PersonaCache) Core() string {
 	return ""
 }
 
-// IdentityCapsule returns the cached, bounded "## Runtime Capsule" section of
-// IDENTITY.md ("" when the heading is absent). Callers render it with
-// RenderTokens; planning is the only path that loads it separately because the
-// full path already carries the raw IDENTITY.md once.
-func (c *PersonaCache) IdentityCapsule() string {
-	if pf := c.load(fileIdentity); pf != nil {
-		return pf.capsule
-	}
-	return ""
-}
-
 // OperatingCore returns the cached, bounded "## Runtime Constraints" section of
 // AGENTS.md ("" when absent). Planning loads it separately; full composition
 // already carries the raw AGENTS.md.
@@ -204,41 +176,18 @@ func (c *PersonaCache) OperatingCore() string {
 	return ""
 }
 
-// SelfLore returns the canonical identity background in compact or full form.
-// IDENTITY.md is authoritative when present: compact yields its Runtime Capsule
-// and full yields the whole identity. Older deployments without IDENTITY.md keep
-// the historical SOUL.md self-lore extraction. A present IDENTITY.md without a
-// capsule never falls back to SOUL lore; it warns and keeps a bounded full
-// identity so the planner still has truthful canon.
-func (c *PersonaCache) SelfLore(compact bool) string {
-	if pf := c.load(fileIdentity); pf != nil {
-		if pf.capsule != "" {
-			if compact {
-				return pf.capsule
-			}
-			return pf.content
-		}
-		if pf.content != "" {
-			c.warnf("persona IDENTITY.md missing %q; using bounded full identity", identityCapsuleHeading)
-			return cutBytes(pf.content, identityCapsuleBytes)
-		}
-		c.warnf("persona IDENTITY.md is empty; no identity background")
-		return ""
-	}
+// SelfLore returns the short character background from SOUL.md.
+func (c *PersonaCache) SelfLore() string {
 	if pf := c.load(fileSoul); pf != nil {
-		return extractSelfLoreSection(pf.content, compact)
+		return extractSelfLoreSection(pf.content)
 	}
 	return ""
 }
 
-// VoiceSamples returns the SOUL.md voice-sample exchanges in compact or full
-// form.
-func (c *PersonaCache) VoiceSamples(compact bool) string {
+// VoiceSamples returns the cached SOUL.md sample exchanges.
+func (c *PersonaCache) VoiceSamples() string {
 	if pf := c.load(fileSoul); pf != nil {
-		if compact {
-			return pf.voice
-		}
-		return extractVoiceSamplesSection(pf.content, false)
+		return pf.voice
 	}
 	return ""
 }
@@ -260,16 +209,15 @@ func RenderTokens(template string, tokens map[string]string) string {
 }
 
 // ExtractCoreSection extracts the compact voice contract under
-// "## Core — 100% human legit" from SOUL.md: collapsed to single newlines and
-// capped at 1850 bytes, exactly like v1 extractCoreSection.
+// "## Core" from SOUL.md: collapsed to single newlines and capped.
 func ExtractCoreSection(soul string) string {
 	return extractMarkdownSection(soul, CoreHeading, coreCapChars)
 }
 
 // extractMarkdownSection returns the body under heading, stopping at the next
 // "## " heading, collapsed to single newlines and capped at maxBytes on a rune
-// boundary. It is the shared mechanic behind the Core, identity capsule and
-// operating core so each keeps the same bounded extraction.
+// boundary. It is the shared mechanic behind the Core and operating
+// core so each keeps the same bounded extraction.
 func extractMarkdownSection(doc, heading string, maxBytes int) string {
 	start := strings.Index(doc, heading)
 	if start == -1 {
@@ -284,59 +232,33 @@ func extractMarkdownSection(doc, heading string, maxBytes int) string {
 	return strings.TrimSpace(after)
 }
 
-// extractSelfLoreSection ports v1 extractSelfLoreSection: the bullet list
-// under "background (self-lore…):" until the next "key:" line or heading.
-func extractSelfLoreSection(soul string, compact bool) string {
+// extractSelfLoreSection returns the first two bullets under
+// "background (self-lore):".
+func extractSelfLoreSection(soul string) string {
 	loc := selfLoreHead.FindStringIndex(soul)
 	if loc == nil {
 		return ""
 	}
-	after := soul[loc[1]:]
-	if stop := selfLoreStop.FindStringIndex(after); stop != nil {
-		after = after[:stop[0]]
-	}
-	lines := nonEmptyTrimmedLines(after)
-	if compact {
-		lines = lines[:min(2, len(lines))]
-	}
-	out := cutBytes(strings.Join(lines, "\n"), capFor(compact, loreCompactChars, loreFullChars))
-	return strings.TrimSpace(out)
+	lines := nonEmptyTrimmedLines(soul[loc[1]:])
+	return strings.TrimSpace(cutBytes(strings.Join(lines[:min(2, len(lines))], "\n"), loreCapChars))
 }
 
-// extractVoiceSamplesSection ports v1 extractVoiceSamplesSection: the example
-// exchanges under "contoh suara …", bounded at the next markdown heading (the
-// category labels inside the section are not section boundaries). Compact mode
-// keeps the first four exchanges — SOUL.md front-loads a playful/factual pair
-// and a same-words/different-context pair — then applies the hard byte cap.
-func extractVoiceSamplesSection(soul string, compact bool) string {
+// extractVoiceSamplesSection returns the example exchanges under
+// "contoh suara …" up to the next markdown heading. Blank lines stay: inside a
+// reply they show where one chat bubble ends and the next begins.
+func extractVoiceSamplesSection(soul string) string {
 	loc := voiceHead.FindStringIndex(soul)
 	if loc == nil {
 		return ""
 	}
 	var kept []string
-	exchanges := 0
 	for _, line := range strings.Split(soul[loc[1]:], "\n") {
-		trimmed := strings.TrimSpace(line)
-		if markdownHead.MatchString(trimmed) {
+		if markdownHead.MatchString(strings.TrimSpace(line)) {
 			break
-		}
-		if compact && strings.HasPrefix(trimmed, "user:") {
-			if exchanges == 4 {
-				break
-			}
-			exchanges++
 		}
 		kept = append(kept, line)
 	}
-	body := collapseBlankLines(strings.Join(kept, "\n"))
-	return strings.TrimSpace(cutBytes(body, capFor(compact, voiceCompactChars, voiceFullChars)))
-}
-
-func capFor(compact bool, compactCap, fullCap int) int {
-	if compact {
-		return compactCap
-	}
-	return fullCap
+	return strings.TrimSpace(cutBytes(strings.TrimSpace(strings.Join(kept, "\n")), voiceCapChars))
 }
 
 // collapseBlankLines trims each line and joins non-empty ones with "\n".
@@ -372,7 +294,7 @@ func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // parsePersona builds a personaFile from raw bytes: strips a BOM, trims,
 // applies the hard char cap, and pre-extracts the bounded sections each path
-// needs (SOUL Core, IDENTITY capsule, AGENTS operating core) once per file
+// needs (SOUL Core and samples, AGENTS operating core) once per file
 // version so hot turns never re-split.
 func parsePersona(name, raw string) *personaFile {
 	content := strings.TrimPrefix(raw, "\uFEFF")
@@ -388,9 +310,7 @@ func parsePersona(name, raw string) *personaFile {
 	switch name {
 	case fileSoul:
 		pf.core = ExtractCoreSection(content)
-		pf.voice = extractVoiceSamplesSection(content, true)
-	case fileIdentity:
-		pf.capsule = extractMarkdownSection(content, identityCapsuleHeading, identityCapsuleBytes)
+		pf.voice = extractVoiceSamplesSection(content)
 	case fileAgents:
 		pf.operating = extractMarkdownSection(content, operatingCoreHeading, operatingCoreBytes)
 	}

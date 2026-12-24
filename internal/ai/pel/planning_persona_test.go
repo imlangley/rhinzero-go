@@ -48,17 +48,16 @@ func TestPlanningTurnCarriesCanonicalPersona(t *testing.T) {
 	for _, want := range []string{
 		"[AVAILABLE TOOL CAPABILITIES]",
 		"- test_availability_probe:",
-		"Identity (canonical fictional identity",
+		"Character background",
 		"Operational constraints (canonical)",
 		"canonical SOUL core",
-		"Social intent first", "playful premise", "real danger",
-		"sarcasm, irony, roasting, hyperbole", "CAPS", "no quotas",
-		"Never expose internals", "did not confirm", "verdict on them", "halu",
+		"Social intent first", "real danger", "roasting", "CAPS",
+		"Never expose internals", "ga nemu, itu soal bukti lu", "halu",
 		"Voice samples",
 		"bulan bisa dicicil ga sih",
 		"serius, bulan itu satelit alami kan?",
-		"lu yang bilang ambil aja, jangan mundur sekarang",
-		"iya, tadi gua malah nyepelein. cerita lu beneran, gua dengerin",
+		"lu yang bilang ambil aja",
+		"iya maaf, tadi gua nyepelein. terus gimana jadinya",
 	} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("planning system prompt missing %q", want)

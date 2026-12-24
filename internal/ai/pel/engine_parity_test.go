@@ -202,7 +202,7 @@ func TestAIParitySanitizerKeepsCodeAndDropsThinking(t *testing.T) {
 func TestAIParitySanitizerThinkingAcrossCodeAndToolProtocols(t *testing.T) {
 	for _, envelope := range [][2]string{{"<think>", "</think>"}, {"<|analysis|>", "<|end|>"}} {
 		input := envelope[0] + "private before\n```text\nprivate inside code\n```\nprivate after" + envelope[1] + "\nJawaban publik."
-		if got := SanitizeFinalReply(input); got != "Jawaban publik." {
+		if got := SanitizeFinalReply(input); got != "Jawaban publik" {
 			t.Fatalf("thinking envelope leaked: %q", got)
 		}
 	}

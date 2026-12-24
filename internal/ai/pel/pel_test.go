@@ -279,7 +279,7 @@ func TestPELSearchFetchSynthesisAndFormatting(t *testing.T) {
 	if synthesisEvidence == "" || !strings.Contains(synthesisEvidence, "confirmed evidence") || strings.Contains(synthesisEvidence, "secret()") {
 		t.Fatalf("grounded evidence packet missing page text: %q", synthesisEvidence)
 	}
-	if result.Text != "*confirmed* from the page." {
+	if result.Text != "*confirmed* from the page" {
 		t.Fatalf("WhatsApp format: %q", result.Text)
 	}
 	if got := composer.Level(result.Evidence.Runs); got != composer.EvidencePageRead {
@@ -384,7 +384,24 @@ func TestLeakedToolJSONCaughtInLoop(t *testing.T) {
 	if strings.Contains(result.Text, "tool_calls") || strings.Contains(result.Text, `"name"`) {
 		t.Fatalf("raw tool JSON reached the user: %q", result.Text)
 	}
-	if result.Text != "maaf, jawabannya ya." {
+	if result.Text != "maaf, jawabannya ya" {
 		t.Fatalf("recovery reply: %q", result.Text)
+	}
+}
+
+// Dashes and a closing period give the bot away; code and links stay intact.
+func TestSanitizeFinalReplyTypesLikeChat(t *testing.T) {
+	for in, want := range map[string]string{
+		"aman kok—gas aja.":                "aman kok, gas aja",
+		"item – putih cepet kotor":         "item, putih cepet kotor",
+		"sekitar 30–60 menit":              "sekitar 30-60 menit",
+		"pilih:\n— a\n— b":                 "pilih:\n- a\n- b",
+		"bentar...":                        "bentar...",
+		"ketik `a — b.` terus\nenter — ya": "ketik `a — b.` terus\nenter, ya",
+		"cek https://x.test/a-b.":          "cek https://x.test/a-b",
+	} {
+		if got := SanitizeFinalReply(in); got != want {
+			t.Errorf("%q = %q, want %q", in, got, want)
+		}
 	}
 }

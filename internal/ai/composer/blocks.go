@@ -116,7 +116,7 @@ func BuildAffinityBlock(tier, label string, xp int, isOwner bool) string {
 	if isOwner {
 		ownerLine = "\n- ini owner lu. prioritas tertinggi, access penuh, tetap pakai gaya rhin."
 	}
-	return fmt.Sprintf("[RELASI — HARD]\n- tier: %s (%s)%s\n- gaya bicara: %s\n- ini level kedekatan user ini dengan kamu; sesuaikan kadar akrabnya, TAPI jangan berubah jadi orang lain: tetap lowercase, santai Jakarta, ciri khas rhin.\n- jangan sebut nama tier ini ke user, jangan pamer XP/level. cukup tercermin di cara ngomong.%s",
+	return fmt.Sprintf("[RELASI — HARD]\n- tier: %s (%s)%s\n- gaya bicara: %s\n- ini level kedekatan user ini dengan kamu; sesuaikan kadar akrabnya, TAPI jangan berubah jadi orang lain: awal kalimat tetap huruf kecil, santai Jakarta, ciri khas rhin.\n- jangan sebut nama tier ini ke user, jangan pamer XP/level. cukup tercermin di cara ngomong.%s",
 		name, tier, xpLine, personality, ownerLine)
 }
 

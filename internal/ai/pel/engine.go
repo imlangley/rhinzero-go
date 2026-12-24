@@ -1586,6 +1586,10 @@ var (
 	spaceLinesRe   = regexp.MustCompile(`\n{3,}`)
 	codeSpanRe     = regexp.MustCompile("(?s)```[^`]*```|`[^`\n]*`")
 	thinkingRe     = regexp.MustCompile(`(?is)<\s*(?:think|thinking|reasoning|analysis|scratchpad)\s*>[\s\S]*?<\s*/\s*(?:think|thinking|reasoning|analysis|scratchpad)\s*>|<\|\s*(?:reasoning|thinking|analysis|scratchpad)\b[^|]*\|>[\s\S]*?<\|\s*end[^|]*\|>`)
+	dashRe         = regexp.MustCompile(`[ \t]*—[ \t]*|[ \t]+–[ \t]+`)
+	lineDashRe     = regexp.MustCompile(`(?m)^([ \t]*)[—–][ \t]*`)
+	rangeDashRe    = regexp.MustCompile(`–`)
+	lastPeriodRe   = regexp.MustCompile(`([^.\s])\.\s*$`)
 	headingRe      = regexp.MustCompile(`(?m)^#{1,6}\s+`)
 	boldRe         = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
 	htmlBlockRe    = regexp.MustCompile(`(?i)</?(?:table|thead|tbody|tfoot|tr|td|th|figure|figcaption|div|span|p|br|hr|ul|ol|li|section|article|main|header|footer|nav|aside)\b[^>]*>`)
@@ -1610,10 +1614,13 @@ func SanitizeFinalReply(text string) string {
 			last = index[1]
 		}
 		out.WriteString(sanitizeFinalProse(text[last:]))
-		return strings.TrimSpace(spaceLinesRe.ReplaceAllString(out.String(), "\n\n"))
+		return typeLikeChat(strings.TrimSpace(spaceLinesRe.ReplaceAllString(out.String(), "\n\n")))
 	}
-	return strings.TrimSpace(sanitizeFinalProse(text))
+	return typeLikeChat(strings.TrimSpace(sanitizeFinalProse(text)))
 }
+
+// typeLikeChat drops the closing period, which reads cold in a chat.
+func typeLikeChat(text string) string { return lastPeriodRe.ReplaceAllString(text, "$1") }
 
 func fencedToolHandoff(block string) bool {
 	if !strings.HasPrefix(block, "```") {
@@ -1639,6 +1646,10 @@ func sanitizeFinalProse(text string) string {
 	text = html.UnescapeString(text)
 	text = headingRe.ReplaceAllString(text, "")
 	text = boldRe.ReplaceAllString(text, "*$1*")
+	// Models keep writing dashes whatever the prompt says; nobody types them here.
+	text = lineDashRe.ReplaceAllString(text, "$1- ")
+	text = dashRe.ReplaceAllString(text, ", ")
+	text = rangeDashRe.ReplaceAllString(text, "-")
 	text = spaceLinesRe.ReplaceAllString(text, "\n\n")
 	return text
 }
