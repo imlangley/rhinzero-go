@@ -28,11 +28,13 @@ keanggotaan, pemetaan PN/LID, kunci data, atau dasar penagihan.
   sumber sebelum membuang konteks; jangan menyalin daftar itu ke tujuan. Nama
   yang tersedia boleh dipakai melalui `Label`; jangan cetak LID atau menyamarkan
   nomor sebagai tag. Angka biasa, email, URL dan contoh kode bukan sasaran.
-- `wa.QuoteContextInfo` menyertakan ID dan participant kutipan. Pada **salinan**
-  saja, hapus konteks lama termasuk status dan mention, netralkan teks/caption
-  dan label interaktif, pisahkan metadata antar-kartu, pertahankan ID aksi.
+- `wa.QuoteContextInfo` menyertakan ID dan participant kutipan. **Teks kutipan
+  tetap persis seperti aslinya**; jangan diganti `anggota`. Pada **salinan**
+  saja, konteks lama (status, kutipan bersarang) dihapus, lalu hanya mention yang
+  terlihat di teks kartu itu sendiri yang disimpan di `ContextInfo` kutipan agar
+  klien menggambar `@nama`. Mention tersembunyi (hidetag) tidak ikut, dan
+  `MentionedJID` pesan keluar tetap kosong kecuali pemanggil mengisinya.
   Jika kedalaman tidak aman gunakan placeholder kosong. Participant bukan tag.
-  Jangan menyalin konteks lama untuk memperbaiki nama di preview.
 
 ## Audit jalur keluar
 

@@ -152,12 +152,12 @@ type ReplyKey struct {
 // replyContextInfo builds the quote envelope (v1 messageBuilders.js
 // buildContextInfo: stanzaId + participant + quotedMessage; WhatsApp renders
 // an empty quote bubble when participant is missing). The embedded leaf is a
-// sanitized copy: every ContextInfo/MessageContextInfo is removed so the quote
-// cannot inherit the original's mention or status context. That inheritance is a
-// local defect that may re-notify members or skew attribution on some clients;
-// the exact on-device notification cause is unverified. The inbound proto is
-// never mutated, and the outgoing mention list stays empty unless a caller sets
-// it explicitly (SendMentions builds its own ContextInfo).
+// sanitized copy: its text is the original's, word for word, and its context is
+// cut down to the mentions that text shows, which the client needs to draw
+// "@name" instead of raw digits. Everything else (status origin, nested quote,
+// hidden mentions) is removed. The inbound proto is never mutated, and the
+// outgoing mention list stays empty unless a caller sets it explicitly
+// (SendMentions builds its own ContextInfo).
 func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 	participant := reply.Participant
 	if participant == "" {
@@ -187,17 +187,17 @@ func replyContextInfo(reply ReplyKey) *waE2E.ContextInfo {
 const maxQuotedContextDepth = 8
 
 // contextInfoDesc and messageContextInfoDesc identify the two context carriers
-// a quote must never inherit, by descriptor instead of a generated type table.
+// a quote must never inherit whole, by descriptor instead of a generated type table.
 var (
 	contextInfoDesc        = (&waE2E.ContextInfo{}).ProtoReflect().Descriptor()
 	messageContextInfoDesc = (&waE2E.MessageContextInfo{}).ProtoReflect().Descriptor()
 )
 
-// quotedLeafWithoutContext returns a copy of leaf with every ContextInfo and
-// MessageContextInfo removed, or nil when the tree is too deep to sanitize.
+// quotedLeafWithoutContext returns a copy of leaf whose only remaining context
+// is the mentions its own text shows, or nil when the tree is too deep to sanitize.
 func quotedLeafWithoutContext(leaf *waE2E.Message) *waE2E.Message {
 	out := proto.Clone(leaf).(*waE2E.Message)
-	if !stripQuotedContext(out.ProtoReflect(), 0, nil) {
+	if !stripQuotedContext(out.ProtoReflect(), 0, &strings.Builder{}) {
 		return nil
 	}
 	return out
@@ -212,36 +212,31 @@ type quotedContextInfoCarrier interface {
 
 // stripQuotedContext clears every ContextInfo/MessageContextInfo field in msg's
 // tree by descriptor, so no generated leaf or wrapper type — present or future —
-// carries the original's mention/status context into a quote. Unknown fields are
-// dropped for the same reason: a future wrapper this build cannot inspect must
-// not smuggle context through. A leaf's own mention list is read once, before
-// the field is cleared, and passed down to its nested text only; siblings never
-// inherit it. Text and captions are additionally made passive: a mention token
-// becomes a neutral label, because a quote is not a mention permission and
-// carries no verified name. It reports false past maxQuotedContextDepth, and the
-// caller then drops the quote instead of shipping it unsanitized.
-func stripQuotedContext(msg protoreflect.Message, depth int, inherited []string) bool {
+// carries the original's status or quote context into a quote. Unknown fields
+// are dropped for the same reason: a future wrapper this build cannot inspect
+// must not smuggle context through. A leaf that mentions someone gets back a
+// fresh ContextInfo holding only the mentions visible in its own text, so a
+// hidden tag-everyone list never travels with the quote. The text it visits is
+// appended to text for the enclosing leaf. It reports false past
+// maxQuotedContextDepth, and the caller then drops the quote instead of
+// shipping it unsanitized.
+func stripQuotedContext(msg protoreflect.Message, depth int, text *strings.Builder) bool {
 	if depth > maxQuotedContextDepth {
 		return false
 	}
 	msg.SetUnknown(nil)
+	var mentioned []string
 	if carrier, ok := msg.Interface().(quotedContextInfoCarrier); ok {
-		if jids := carrier.GetContextInfo().GetMentionedJID(); len(jids) > 0 {
-			merged := make([]string, 0, len(inherited)+len(jids))
-			merged = append(merged, inherited...)
-			merged = append(merged, jids...)
-			inherited = merged
-		}
+		mentioned = carrier.GetContextInfo().GetMentionedJID()
 	}
+	own := &strings.Builder{}
+	var contextField protoreflect.FieldDescriptor
 	fields := msg.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		if fd.Kind() == protoreflect.StringKind && !fd.IsList() && !fd.IsMap() && isQuotedPassiveField(fd.Name()) {
-			if s := msg.Get(fd).String(); strings.ContainsRune(s, '@') {
-				if p := mention.Passive(s, inherited); p != s {
-					msg.Set(fd, protoreflect.ValueOfString(p))
-				}
-			}
+		if fd.Kind() == protoreflect.StringKind && !fd.IsList() && !fd.IsMap() && isQuotedTextField(fd.Name()) {
+			own.WriteString(msg.Get(fd).String())
+			own.WriteByte('\n')
 			continue
 		}
 		if fd.Message() == nil {
@@ -249,13 +244,16 @@ func stripQuotedContext(msg protoreflect.Message, depth int, inherited []string)
 		}
 		if fd.Message() == contextInfoDesc || fd.Message() == messageContextInfoDesc {
 			msg.Clear(fd)
+			if fd.Message() == contextInfoDesc {
+				contextField = fd
+			}
 			continue
 		}
 		switch {
 		case fd.IsList():
 			list := msg.Get(fd).List()
 			for j := 0; j < list.Len(); j++ {
-				if !stripQuotedContext(list.Get(j).Message(), depth+1, inherited) {
+				if !stripQuotedContext(list.Get(j).Message(), depth+1, own) {
 					return false
 				}
 			}
@@ -264,19 +262,22 @@ func stripQuotedContext(msg protoreflect.Message, depth int, inherited []string)
 				return false // waE2E has no map fields; never send an uninspected one
 			}
 		case msg.Has(fd):
-			if !stripQuotedContext(msg.Get(fd).Message(), depth+1, inherited) {
+			if !stripQuotedContext(msg.Get(fd).Message(), depth+1, own) {
 				return false
 			}
 		}
 	}
+	if visible := mention.Visible(own.String(), mentioned); len(visible) > 0 && contextField != nil {
+		msg.Set(contextField, protoreflect.ValueOfMessage((&waE2E.ContextInfo{MentionedJID: visible}).ProtoReflect()))
+	}
+	text.WriteString(own.String())
 	return true
 }
 
-// isQuotedPassiveField reports the free-text fields a passive quote may carry:
+// isQuotedTextField reports the free-text fields where a mention can show:
 // plain/extended/interactive text, media captions, and the legacy
-// buttons/template/list labels. "title" is deliberately absent: it also names
-// documents, so rewriting it could change a file name.
-func isQuotedPassiveField(name protoreflect.Name) bool {
+// buttons/template/list labels.
+func isQuotedTextField(name protoreflect.Name) bool {
 	switch name {
 	case "conversation", "text", "caption",
 		"contentText", "footerText", "buttonText",

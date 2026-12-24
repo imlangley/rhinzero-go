@@ -586,28 +586,33 @@ func TestWALoggerOmitsRawNodeContents(t *testing.T) {
 	}
 }
 
-// TestReplyContextInfoNeutralizesQuotedMentions pins the one mention standard on
-// a quote: a mention token in plain or extended text becomes a neutral label,
-// the outgoing mention list stays empty (a quote is not mention permission),
-// and the inbound leaf is never mutated.
-func TestReplyContextInfoNeutralizesQuotedMentions(t *testing.T) {
+// TestReplyContextInfoKeepsQuotedText pins that a quote shows what the person
+// wrote: the text is verbatim and keeps its own visible mentions so the client
+// can draw names, the outgoing mention list stays empty (a quote is not mention
+// permission), and the inbound leaf is never mutated.
+func TestReplyContextInfoKeepsQuotedText(t *testing.T) {
 	plain := &waE2E.Message{Conversation: proto.String("@628111@s.whatsapp.net halo")}
 	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MQ-1", Quoted: plain})
-	if got := ci.GetQuotedMessage().GetConversation(); got != "anggota halo" {
-		t.Fatalf("plain quote = %q, want neutral label", got)
+	if got := ci.GetQuotedMessage().GetConversation(); got != "@628111@s.whatsapp.net halo" {
+		t.Fatalf("plain quote = %q, want it verbatim", got)
 	}
 	if plain.GetConversation() != "@628111@s.whatsapp.net halo" {
 		t.Fatal("inbound plain leaf was mutated")
 	}
 
 	leaf := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text:        proto.String("hai @628111@s.whatsapp.net dan @628111"),
-		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111@s.whatsapp.net"}},
+		Text:        proto.String("hai @628111 dan @12345"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111@s.whatsapp.net", "12345@lid", "628999@s.whatsapp.net"}},
 	}}
 	before := proto.Clone(leaf)
 	ci = replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MQ-2", Quoted: leaf})
-	if got := ci.GetQuotedMessage().GetExtendedTextMessage().GetText(); got != "hai anggota dan anggota" {
-		t.Fatalf("extended quote = %q, want both tokens neutralized", got)
+	q := ci.GetQuotedMessage().GetExtendedTextMessage()
+	if q.GetText() != "hai @628111 dan @12345" {
+		t.Fatalf("extended quote = %q, want it verbatim", q.GetText())
+	}
+	// 628999 is tagged without being visible (hidetag): it must not travel.
+	if got := strings.Join(q.GetContextInfo().GetMentionedJID(), ","); got != "628111@s.whatsapp.net,12345@lid" {
+		t.Fatalf("quoted mentions = %q, want only the visible ones", got)
 	}
 	if got := ci.GetMentionedJID(); len(got) != 0 {
 		t.Fatalf("outgoing mentions = %v, want empty", got)
@@ -617,24 +622,23 @@ func TestReplyContextInfoNeutralizesQuotedMentions(t *testing.T) {
 	}
 }
 
-// TestReplyContextInfoNeutralizesWrappedCaptionAndInteractiveText covers a
-// wrapper caption and interactive body text, including a raw long LID with no
-// metadata: no quote may re-notify or expose the identity.
-func TestReplyContextInfoNeutralizesWrappedCaptionAndInteractiveText(t *testing.T) {
+// TestReplyContextInfoKeepsWrappedCaptionAndInteractiveText covers a wrapper
+// caption and interactive body text.
+func TestReplyContextInfoKeepsWrappedCaptionAndInteractiveText(t *testing.T) {
 	image := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
 		ImageMessage: &waE2E.ImageMessage{Caption: proto.String("foto @628111:2@s.whatsapp.net")},
 	}}}
 	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MQ-3", Quoted: image})
-	if got := ci.GetQuotedMessage().GetEphemeralMessage().GetMessage().GetImageMessage().GetCaption(); got != "foto anggota" {
-		t.Fatalf("wrapped caption = %q, want neutral label", got)
+	if got := ci.GetQuotedMessage().GetEphemeralMessage().GetMessage().GetImageMessage().GetCaption(); got != "foto @628111:2@s.whatsapp.net" {
+		t.Fatalf("wrapped caption = %q, want it verbatim", got)
 	}
 
 	interactive := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
 		Body: &waE2E.InteractiveMessage_Body{Text: proto.String("@30168034869324 pilih")},
 	}}
 	ci = replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MQ-4", Quoted: interactive})
-	if got := ci.GetQuotedMessage().GetInteractiveMessage().GetBody().GetText(); got != "anggota pilih" {
-		t.Fatalf("interactive text = %q, want neutral label", got)
+	if got := ci.GetQuotedMessage().GetInteractiveMessage().GetBody().GetText(); got != "@30168034869324 pilih" {
+		t.Fatalf("interactive text = %q, want it verbatim", got)
 	}
 }
 
@@ -678,29 +682,27 @@ func TestReplyContextInfoStripsParticipantDevice(t *testing.T) {
 	}
 }
 
-// TestReplyContextInfoNeutralizesNestedShortLID proves a leaf's own ContextInfo
-// feeds its text without a second tree walk: a short opaque @abc123 is only
-// neutralized because the mention list sits on the same node.
-func TestReplyContextInfoNeutralizesNestedShortLID(t *testing.T) {
+// TestReplyContextInfoKeepsNestedShortLID proves a leaf's mention list is
+// matched against text nested below it, and only the mention list survives.
+func TestReplyContextInfoKeepsNestedShortLID(t *testing.T) {
 	leaf := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
 		InteractiveMessage: &waE2E.InteractiveMessage{
 			Body:        &waE2E.InteractiveMessage_Body{Text: proto.String("halo @abc123")},
-			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"abc123@lid"}},
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"abc123@lid"}, RemoteJID: proto.String("status@broadcast")},
 		},
 	}}}
 	ci := replyContextInfo(ReplyKey{RemoteJID: "120363021212121212@g.us", ID: "MQ-8", Quoted: leaf})
 	im := ci.GetQuotedMessage().GetEphemeralMessage().GetMessage().GetInteractiveMessage()
-	if im == nil || im.GetBody().GetText() != "halo anggota" {
-		t.Fatalf("nested short LID = %v, want neutral label", im)
+	if im == nil || im.GetBody().GetText() != "halo @abc123" {
+		t.Fatalf("nested short LID = %v, want it verbatim", im)
 	}
-	if im.GetContextInfo() != nil {
-		t.Fatal("nested ContextInfo not stripped")
+	if want := (&waE2E.ContextInfo{MentionedJID: []string{"abc123@lid"}}); !proto.Equal(im.GetContextInfo(), want) {
+		t.Fatalf("nested context = %v, want only the visible mention", im.GetContextInfo())
 	}
 }
 
 // TestReplyContextInfoMentionMetadataDoesNotCrossSiblings proves one card's
-// mention list never neutralizes a sibling card's short bare token: metadata is
-// inherited downward only.
+// mention list never reaches a sibling card.
 func TestReplyContextInfoMentionMetadataDoesNotCrossSiblings(t *testing.T) {
 	leaf := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
 		InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
@@ -720,19 +722,22 @@ func TestReplyContextInfoMentionMetadataDoesNotCrossSiblings(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("cards = %d, want 2", len(cards))
 	}
-	if got := cards[0].GetBody().GetText(); got != "kartu anggota" {
-		t.Fatalf("first card = %q, want neutral label", got)
+	if got := cards[0].GetBody().GetText(); got != "kartu @6281" {
+		t.Fatalf("first card = %q, want it verbatim", got)
+	}
+	if a, b := cards[0].GetContextInfo().GetMentionedJID(), cards[1].GetContextInfo(); len(a) != 1 || b != nil {
+		t.Fatalf("card mentions = %v / %v, want the first card only", a, b)
 	}
 	if got := cards[1].GetBody().GetText(); got != "lain @6281" {
 		t.Fatalf("second card = %q, want the sibling untouched", got)
 	}
 }
 
-// TestReplyContextInfoNeutralizesLegacyTextFields covers buttons/template/list
+// TestReplyContextInfoKeepsLegacyTextFields covers buttons/template/list
 // labels while their ids and structural fields stay intact.
-func TestReplyContextInfoNeutralizesLegacyTextFields(t *testing.T) {
+func TestReplyContextInfoKeepsLegacyTextFields(t *testing.T) {
 	buttons := &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{
-		ContentText: proto.String("halo @628111@s.whatsapp.net"),
+		ContentText: proto.String("halo @628111"),
 		FooterText:  proto.String("kaki @628111"),
 		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{"628111@s.whatsapp.net"}},
 		Buttons: []*waE2E.ButtonsMessage_Button{{
@@ -745,14 +750,14 @@ func TestReplyContextInfoNeutralizesLegacyTextFields(t *testing.T) {
 	if bm == nil {
 		t.Fatal("quoted buttons message missing")
 	}
-	if bm.GetContentText() != "halo anggota" || bm.GetFooterText() != "kaki anggota" {
-		t.Fatalf("buttons text = %q/%q, want neutral", bm.GetContentText(), bm.GetFooterText())
+	if bm.GetContentText() != "halo @628111" || bm.GetFooterText() != "kaki @628111" {
+		t.Fatalf("buttons text = %q/%q, want it verbatim", bm.GetContentText(), bm.GetFooterText())
 	}
-	if b := bm.GetButtons(); len(b) != 1 || b[0].GetButtonID() != "btn-1" || b[0].GetButtonText().GetDisplayText() != "buka anggota" {
-		t.Fatalf("button = %v, want id kept and label neutral", b)
+	if b := bm.GetButtons(); len(b) != 1 || b[0].GetButtonID() != "btn-1" || b[0].GetButtonText().GetDisplayText() != "buka @628111" {
+		t.Fatalf("button = %v, want id and label kept", b)
 	}
-	if bm.GetContextInfo() != nil {
-		t.Fatal("buttons ContextInfo not stripped")
+	if got := bm.GetContextInfo().GetMentionedJID(); len(got) != 1 {
+		t.Fatalf("buttons mentions = %v, want the visible one", got)
 	}
 
 	list := &waE2E.Message{ListMessage: &waE2E.ListMessage{
@@ -771,11 +776,11 @@ func TestReplyContextInfoNeutralizesLegacyTextFields(t *testing.T) {
 	if lm == nil {
 		t.Fatal("quoted list message missing")
 	}
-	if lm.GetTitle() != "judul" || lm.GetDescription() != "deskripsi anggota" || lm.GetButtonText() != "pilih anggota" || lm.GetFooterText() != "kaki anggota" {
+	if lm.GetTitle() != "judul" || lm.GetDescription() != "deskripsi @628111" || lm.GetButtonText() != "pilih @628111" || lm.GetFooterText() != "kaki @628111" {
 		t.Fatalf("list text = %q/%q/%q/%q", lm.GetTitle(), lm.GetDescription(), lm.GetButtonText(), lm.GetFooterText())
 	}
-	if row := lm.GetSections()[0].GetRows()[0]; row.GetRowID() != "row-1" || row.GetTitle() != "baris" || row.GetDescription() != "baris anggota" {
-		t.Fatalf("list row = %v, want id/title kept and description neutral", row)
+	if row := lm.GetSections()[0].GetRows()[0]; row.GetRowID() != "row-1" || row.GetTitle() != "baris" || row.GetDescription() != "baris @628111" {
+		t.Fatalf("list row = %v, want it kept", row)
 	}
 
 	tpl := &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{
@@ -795,7 +800,7 @@ func TestReplyContextInfoNeutralizesLegacyTextFields(t *testing.T) {
 		t.Fatalf("template = %v, want id kept", tm)
 	}
 	ht := tm.GetHydratedTemplate()
-	if ht.GetHydratedContentText() != "isi anggota" || ht.GetHydratedFooterText() != "kaki anggota" || ht.GetHydratedTitleText() != "judul anggota" {
+	if ht.GetHydratedContentText() != "isi @628111" || ht.GetHydratedFooterText() != "kaki @628111" || ht.GetHydratedTitleText() != "judul @628111" {
 		t.Fatalf("template text = %q/%q/%q", ht.GetHydratedContentText(), ht.GetHydratedFooterText(), ht.GetHydratedTitleText())
 	}
 }

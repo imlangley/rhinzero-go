@@ -737,7 +737,7 @@ func TestSendMentionsMatchesVisibleOrExplicitHidetag(t *testing.T) {
 				t.Errorf("mentions = %q, want %q", got, tc.want)
 			}
 			q := ci.GetQuotedMessage().GetExtendedTextMessage()
-			if q.GetText() != "anggota bangun" || q.GetContextInfo() != nil || ci.GetParticipant() != "12346@lid" {
+			if q.GetText() != "@12345 bangun" || strings.Join(q.GetContextInfo().GetMentionedJID(), ",") != "12345@lid" || ci.GetParticipant() != "12346@lid" {
 				t.Errorf("quote text=%q participant=%q", q.GetText(), ci.GetParticipant())
 			}
 		})

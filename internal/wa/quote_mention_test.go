@@ -23,10 +23,11 @@ func TestReplyAndStickerQuoteDoNotRetagLID(t *testing.T) {
 		"sticker": sticker.GetStickerMessage().GetContextInfo(),
 	} {
 		q := ci.GetQuotedMessage().GetExtendedTextMessage()
-		if ci.GetStanzaID() != key.ID || ci.GetParticipant() != "777888999@lid" || q.GetText() != "anggota bangun" {
+		if ci.GetStanzaID() != key.ID || ci.GetParticipant() != "777888999@lid" || q.GetText() != "@111222333444555 bangun" {
 			t.Errorf("%s: incorrect quote: %v", name, ci)
 		}
-		if len(ci.GetMentionedJID()) != 0 || ci.GetRemoteJID() != "" || q.GetContextInfo() != nil {
+		if len(ci.GetMentionedJID()) != 0 || ci.GetRemoteJID() != "" ||
+			!proto.Equal(q.GetContextInfo(), &waE2E.ContextInfo{MentionedJID: []string{"111222333444555@lid"}}) {
 			t.Errorf("%s: inherited mention or status context", name)
 		}
 	}
