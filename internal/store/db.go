@@ -68,6 +68,8 @@ type DB struct {
 	affinityTiers atomic.Pointer[map[string]int]
 
 	whatsmeow *sqlstore.Container
+	// whatsmeowSQL is the container's own handle, for the retry buffer cleanup.
+	whatsmeowSQL *sql.DB
 }
 
 // openSQLite opens one database/sql handle over path with the shared pragmas.
@@ -137,12 +139,12 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 
 	if opts.WhatsmeowPath != "" {
-		container, err := OpenWhatsmeowContainer(ctx, opts.WhatsmeowPath, nil)
+		container, handle, err := openWhatsmeow(ctx, opts.WhatsmeowPath, nil)
 		if err != nil {
 			db.Close()
 			return nil, err
 		}
-		db.whatsmeow = container
+		db.whatsmeow, db.whatsmeowSQL = container, handle
 	}
 	return db, nil
 }
@@ -154,26 +156,31 @@ func (db *DB) Whatsmeow() *sqlstore.Container { return db.whatsmeow }
 // SQLite file. ADR-0003 proved the modernc "sqlite" dialect works with
 // sqlstore's dbutil dialect parser (prefix match on "sqlite").
 func OpenWhatsmeowContainer(ctx context.Context, path string, log waLog.Logger) (*sqlstore.Container, error) {
+	container, _, err := openWhatsmeow(ctx, path, log)
+	return container, err
+}
+
+func openWhatsmeow(ctx context.Context, path string, log waLog.Logger) (*sqlstore.Container, *sql.DB, error) {
 	if path == "" {
-		return nil, fmt.Errorf("store: whatsmeow path is required")
+		return nil, nil, fmt.Errorf("store: whatsmeow path is required")
 	}
 	if dir := filepath.Dir(path); dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("store: create whatsmeow db dir: %w", err)
+			return nil, nil, fmt.Errorf("store: create whatsmeow db dir: %w", err)
 		}
 	}
 	sqlDB, err := sql.Open("sqlite", path+"?"+dsnPragmas)
 	if err != nil {
-		return nil, fmt.Errorf("store: open whatsmeow db: %w", err)
+		return nil, nil, fmt.Errorf("store: open whatsmeow db: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(8)
 	sqlDB.SetMaxIdleConns(8)
 	container := sqlstore.NewWithDB(sqlDB, "sqlite", log)
 	if err := container.Upgrade(ctx); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("store: upgrade whatsmeow store: %w", err)
+		return nil, nil, fmt.Errorf("store: upgrade whatsmeow store: %w", err)
 	}
-	return container, nil
+	return container, sqlDB, nil
 }
 
 // Ping checks both handles; used by /readyz.

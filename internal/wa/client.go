@@ -350,7 +350,11 @@ func (s *Service) Boot(ctx context.Context) error {
 	// unpaired and the pairing path must be installed before the first QR.
 	unpaired := needsPairing(device)
 
+	if !unpaired {
+		device.EventBuffer = s.opts.Store.RetryBuffer(device.EventBuffer, *device.ID)
+	}
 	client := whatsmeow.NewClient(device, &waLogger{s.opts.Logger})
+	client.UseRetryMessageStore = true
 	if strings.EqualFold(s.opts.Env.DeviceBrowser, "smb_android") {
 		// Baileys #2782 pairs SMB Android using a Chrome-typed QR.
 		client.QRClientType = whatsmeow.PairClientChrome
