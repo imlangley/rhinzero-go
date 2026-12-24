@@ -26,12 +26,7 @@ func newBotLabels(db *store.DB, cfg *config.Manager, engine *pel.Engine, svc *wa
 	s := &botlabel.Service{
 		DB: db,
 		SetAbout: func(ctx context.Context, text string) error {
-			client := svc.Client()
-			if client == nil {
-				return whatsmeow.ErrNotConnected
-			}
-			// No WhatsApp-side duration: the service tracks expiry itself.
-			return client.SetStatusMessage(ctx, types.SetStatusInput{Text: &text})
+			return wa.SetAbout(ctx, svc.Client(), text)
 		},
 		SetTag: func(ctx context.Context, groupJID, text string) error {
 			jid, err := types.ParseJID(groupJID)
