@@ -336,32 +336,25 @@ func TestSymlinkEscapeRejected(t *testing.T) {
 	}
 }
 
-// ── retention cap ──────────────────────────────────────────────────────────
+// ── no retention cap ───────────────────────────────────────────────────────
 
-func TestActiveCapEvictsOldest(t *testing.T) {
+// The pool keeps every sticker, and listing it again does not re-read them all.
+func TestPoolKeepsEveryStickerAndListsStayCheap(t *testing.T) {
+	const total = 510
 	s := newStore(t)
 	ctx := context.Background()
-	total := ActiveEntryCap + 10
-	base := time.Now().Add(-time.Duration(total) * time.Minute)
-	for i := 0; i < total; i++ {
+	base := time.Now().Add(-total * time.Minute)
+	for i := range total {
 		captureAt(t, s, chatA, variantSticker(t, i), base.Add(time.Duration(i)*time.Minute))
 	}
-	stats, err := s.Stats(ctx, chatA)
-	if err != nil {
-		t.Fatalf("stats: %v", err)
-	}
-	if stats.Total != ActiveEntryCap {
-		t.Fatalf("total = %d, want cap %d", stats.Total, ActiveEntryCap)
-	}
-	// The oldest blobs are gone from disk; the newest remain.
-	scope := scopeKey(chatA)
-	for _, i := range []int{0, 5, 9} {
-		if _, err := s.root.Stat(blobName(scope, sha256Hex(variantSticker(t, i)))); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("evicted blob %d still present: %v", i, err)
+	for range 2 {
+		packs, skipped, err := s.Sendable(ctx, chatA)
+		if err != nil || skipped != 0 || len(packs) != 9 || packs[8].Total != total-8*StickersPerPack {
+			t.Fatalf("packs = %d (skipped %d), %v; want all %d stickers", len(packs), skipped, err, total)
 		}
 	}
-	if _, err := s.root.Stat(blobName(scope, sha256Hex(variantSticker(t, total-1)))); err != nil {
-		t.Errorf("newest blob missing: %v", err)
+	if _, err := s.root.Stat(blobName(scopeKey(chatA), sha256Hex(variantSticker(t, 0)))); err != nil {
+		t.Errorf("oldest sticker is gone: %v", err)
 	}
 }
 

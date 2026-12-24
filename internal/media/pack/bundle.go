@@ -81,7 +81,11 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 // later pages come from the shared pool. Each sticker is read from the scope
 // that actually backs it.
 func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) (*Bundle, error) {
-	return s.buildBundle(ctx, chatID, packNumber, false)
+	refs, err := s.packRefs(ctx, chatID, packNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildBundle(ctx, scopeKey(chatID), refs, packNumber, false)
 }
 
 // Sendable checks the same immutable blobs, including legacy imports, as a
@@ -91,9 +95,16 @@ func (s *Store) Sendable(ctx context.Context, chatID string) ([]PackInfo, int, e
 	if err != nil {
 		return nil, 0, err
 	}
+	pages, err := s.refPages(ctx, chatID)
+	if err != nil {
+		return nil, 0, err
+	}
 	out := packs[:0]
 	for _, p := range packs {
-		b, err := s.buildBundle(ctx, chatID, p.Number, true)
+		if p.Number > len(pages) {
+			continue
+		}
+		b, err := s.buildBundle(ctx, scopeKey(chatID), pages[p.Number-1], p.Number, true)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, ctx.Err()
@@ -112,12 +123,7 @@ func (s *Store) Sendable(ctx context.Context, chatID string) ([]PackInfo, int, e
 
 var errPackIneligible = errors.New("pack: invalid outbound content")
 
-func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, checkOnly bool) (*Bundle, error) {
-	scope := scopeKey(chatID)
-	refs, err := s.packRefs(ctx, chatID, packNumber)
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) buildBundle(ctx context.Context, scope string, refs []StickerRef, packNumber int, checkOnly bool) (*Bundle, error) {
 	meta, err := s.Meta(ctx)
 	if err != nil {
 		return nil, err
@@ -186,6 +192,15 @@ func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, 
 		if refScope == "" {
 			refScope = scope
 		}
+		// A listing re-reads only what the cover needs: the first sticker, and the
+		// first still one when that is animated.
+		if known, ok := s.checked.Load(ref.Hash); ok && checkOnly && i > 0 && (known.(bool) || !coverAnimated) {
+			ref.Animated = ref.Animated || known.(bool)
+			if ref.Animated {
+				bundle.AnimatedCount++
+			}
+			continue
+		}
 		raw, err := s.readBlob(refScope, ref.Hash)
 		if err != nil {
 			cleanup()
@@ -216,6 +231,7 @@ func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, 
 				return nil, err
 			}
 		}
+		s.checked.Store(ref.Hash, animated)
 		bundle.backing[ref.Hash] = refScope
 		ref.Animated = ref.Animated || animated
 		if ref.Animated {

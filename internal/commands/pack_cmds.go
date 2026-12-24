@@ -20,7 +20,7 @@
 // guarded `.pack send <n>` command using the INVOKING prefix (v1 hardcoded ".",
 // which broke prefix-changing users). Typed commands remain fully supported.
 // Every pack in the chat is in ONE scrollable native list (no pages or
-// navigation rows; the pool is bounded by pack.ActiveEntryCap). Pack
+// navigation rows; the pool has no size limit). Pack
 // delivery goes through the injectable PackTransport; the same live object also
 // implements SendInteractive, so the picker needs no extra runtime wiring.
 package commands

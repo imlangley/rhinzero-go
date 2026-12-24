@@ -30,6 +30,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,9 +42,6 @@ import (
 )
 
 const (
-	// ActiveEntryCap bounds the shared pool. Beyond the cap the oldest stickers
-	// (by mtime) and their files are evicted — never the v1 legacy collection.
-	ActiveEntryCap = 500
 	// StickersPerPack is v1 STICKERS_PER_PACK: packs are consecutive slices of
 	// the ordered scope, never duplicated.
 	StickersPerPack = 60
@@ -81,6 +79,11 @@ type Store struct {
 	// Shrink re-encodes a still sticker under the WhatsApp size limit. Old
 	// captures can exceed it; the stored file is never changed.
 	Shrink func(ctx context.Context, webp []byte) ([]byte, error)
+
+	// Stored files never change, so what was read from one is remembered: the
+	// pool has no size limit and re-reading it for every reply would not scale.
+	checked  sync.Map // sticker hash -> animated bool, once it passed the send checks
+	soundFor sync.Map // sound key -> hash of the sticker it belongs to
 }
 
 // Open opens (creating if needed) the pack cache at dir.
@@ -192,10 +195,7 @@ func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *
 			return err
 		}
 	}
-	if err := s.enforceCap(scope); err != nil {
-		return err
-	}
-	return s.enforceSoundCap(scope)
+	return nil
 }
 
 // encodeSoundBlob serializes the paired WebP+audio payload. Audio bytes are part
@@ -295,7 +295,7 @@ func readSoundBlob(root *os.Root, scope, key string) ([]byte, SoundSticker, erro
 // SoundFor returns the sound payload captured with the stored WebP whose
 // content hash is webpHash, in this chat's own scope. Sidecars are keyed by
 // WebP+audio (SoundKey), not by the WebP hash, so this walks the scope's
-// sidecars (bounded by ActiveEntryCap) and compares each paired WebP's hash.
+// sidecars and compares each paired WebP's hash.
 // Corrupt sidecars are skipped. ok=false means this chat never captured a sound
 // for that sticker — the caller falls back to a plain forward.
 func (s *Store) SoundFor(ctx context.Context, chatID, webpHash string) (SoundSticker, bool, error) {
@@ -306,12 +306,11 @@ func (s *Store) SoundFor(ctx context.Context, chatID, webpHash string) (SoundSti
 		return SoundSticker{}, false, errors.New("pack: bad sticker hash")
 	}
 	scope := scopeKey(chatID)
-	for _, key := range s.followUpSoundKeys(ctx, scope, ActiveEntryCap) {
-		webp, sound, err := readSoundBlob(s.root, scope, key)
-		if err != nil {
+	for _, key := range s.followUpSoundKeys(ctx, scope) {
+		if s.soundSticker(scope, key) != webpHash {
 			continue
 		}
-		if sha256Hex(webp) == webpHash {
+		if _, sound, err := readSoundBlob(s.root, scope, key); err == nil {
 			return sound, true, nil
 		}
 	}
@@ -571,56 +570,45 @@ type StickerRef struct {
 // pages follow unchanged. It returns ErrPackEmpty when the chat has nothing and
 // ErrPackNotFound when the number is past the end.
 func (s *Store) packRefs(ctx context.Context, chatID string, packNumber int) ([]StickerRef, error) {
-	if packNumber < 1 {
-		return nil, ErrPackNotFound
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	legacy, err := s.loadLegacy(ctx)
+	pages, err := s.refPages(ctx, chatID)
 	if err != nil {
 		return nil, err
 	}
-	if legacy != nil && packNumber <= legacy.pages {
-		return legacy.refs(packNumber), nil
+	if packNumber >= 1 && len(pages) == 0 {
+		return nil, ErrPackEmpty
 	}
-	if legacy != nil {
-		packNumber -= legacy.pages
+	if packNumber < 1 || packNumber > len(pages) {
+		return nil, ErrPackNotFound
+	}
+	return pages[packNumber-1], nil
+}
+
+// refPages lists every pack's stickers in pack order: legacy pages first, then
+// the pool.
+func (s *Store) refPages(ctx context.Context, chatID string) ([][]StickerRef, error) {
+	legacy, err := s.loadLegacy(ctx)
+	if err != nil {
+		return nil, err
 	}
 	entries, err := s.listScope(scopeKey(chatID), false)
 	if err != nil {
 		return nil, err
 	}
-	entries = legacy.filterKnown(entries)
-	if len(entries) == 0 {
-		// Requesting a page past an existing legacy collection is "not found",
-		// not "nothing captured": this chat may have no private pages yet.
-		if legacy != nil && legacy.pages > 0 {
-			return nil, ErrPackNotFound
+	var pages [][]StickerRef
+	if legacy != nil {
+		for n := 1; n <= legacy.pages; n++ {
+			pages = append(pages, legacy.refs(n))
 		}
-		return nil, ErrPackEmpty
 	}
-	// Bound the pack number against the real pack count BEFORE multiplying:
-	// (packNumber-1)*StickersPerPack can overflow to a negative index for a
-	// user-supplied number that is merely very large.
-	packs := (len(entries) + StickersPerPack - 1) / StickersPerPack
-	if packNumber > packs {
-		return nil, ErrPackNotFound
+	for chunk := range slices.Chunk(legacy.filterKnown(entries), StickersPerPack) {
+		refs := make([]StickerRef, 0, len(chunk))
+		for _, e := range chunk {
+			refs = append(refs, StickerRef{Hash: e.hash, FileName: e.hash + blobSuffix, Emojis: []string{defaultEmoji}})
+		}
+		pages = append(pages, refs)
 	}
-	start := (packNumber - 1) * StickersPerPack
-	chunk := entries[start:min(start+StickersPerPack, len(entries))]
-	refs := make([]StickerRef, 0, len(chunk))
-	for _, e := range chunk {
-		refs = append(refs, StickerRef{
-			Hash:     e.hash,
-			FileName: e.hash + blobSuffix,
-			Emojis:   []string{defaultEmoji},
-		})
-	}
-	return refs, nil
+	return pages, nil
 }
-
-// ── filesystem ─────────────────────────────────────────────────────────────
 
 // scopeEntry is one sticker file in a scope: its content hash, mtime (the
 // ordering key), and — when probed — whether the bytes carry an animation chunk.
@@ -677,62 +665,20 @@ func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
 	return entries, nil
 }
 
-// enforceCap evicts the oldest stickers above ActiveEntryCap. Caller holds s.mu.
-// Only content-addressed blob names are ever removed, so operator/unknown files
-// in a scope are preserved. A removal failure is returned, never swallowed: a
-// cache that cannot be bounded must not silently grow forever.
 func soundName(scope, hash string) string { return scope + "/" + hash + soundSuffix }
 
-func (s *Store) enforceSoundCap(scope string) error {
-	f, err := s.root.Open(scope)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// soundSticker names the sticker a sound belongs to, "" when it is unreadable.
+func (s *Store) soundSticker(scope, key string) string {
+	if hash, ok := s.soundFor.Load(key); ok {
+		return hash.(string)
 	}
+	webp, _, err := readSoundBlob(s.root, scope, key)
 	if err != nil {
-		return err
+		return ""
 	}
-	defer f.Close()
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	type entry struct {
-		name string
-		mod  time.Time
-	}
-	var sounds []entry
-	for _, de := range entries {
-		if !de.IsDir() && strings.HasSuffix(de.Name(), soundSuffix) && isHash(strings.TrimSuffix(de.Name(), soundSuffix)) {
-			info, err := de.Info()
-			if err != nil {
-				return err
-			}
-			sounds = append(sounds, entry{de.Name(), info.ModTime()})
-		}
-	}
-	sort.Slice(sounds, func(i, j int) bool { return sounds[i].mod.Before(sounds[j].mod) })
-	for _, old := range sounds[:max(0, len(sounds)-ActiveEntryCap)] {
-		if err := s.root.Remove(scope + "/" + old.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) enforceCap(scope string) error {
-	entries, err := s.listScope(scope, false)
-	if err != nil {
-		return err
-	}
-	if len(entries) <= ActiveEntryCap {
-		return nil
-	}
-	for _, e := range entries[:len(entries)-ActiveEntryCap] {
-		if err := s.root.Remove(blobName(scope, e.hash)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("pack: evict %s: %w", e.hash, err)
-		}
-	}
-	return nil
+	hash := sha256Hex(webp)
+	s.soundFor.Store(key, hash)
+	return hash
 }
 
 // readBlob reads one cached sticker's bytes through an open handle, so a file

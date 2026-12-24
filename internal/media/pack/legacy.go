@@ -34,6 +34,7 @@ const (
 	legacyManifestMax  = 512 << 10
 	legacyMaxTextLen   = 120
 	legacyMaxIDLen     = 128
+	legacyMaxItems     = 500
 )
 
 // legacyItem is one ordered entry. It carries no chat id, sender, source URL or
@@ -272,8 +273,8 @@ func validateLegacyManifest(m *legacyManifest) error {
 	if !legacyTextOK(m.Name) || !legacyTextOK(m.Publisher) {
 		return errors.New("pack: legacy manifest has invalid name/publisher")
 	}
-	if len(m.Items) > ActiveEntryCap {
-		return fmt.Errorf("pack: legacy manifest has %d items, cap is %d", len(m.Items), ActiveEntryCap)
+	if len(m.Items) > legacyMaxItems {
+		return fmt.Errorf("pack: legacy manifest has %d items, cap is %d", len(m.Items), legacyMaxItems)
 	}
 	seen := make(map[string]struct{}, len(m.Items))
 	for i := range m.Items {

@@ -60,7 +60,7 @@ func (f *followUpStoreFake) FollowUpCandidates(_ context.Context, chatID string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.chats = append(f.chats, chatID)
-	if max > pack.ActiveEntryCap {
+	if max > stickerFollowUpCandidateLimit {
 		return nil, errors.New("unbounded follow-up candidate request")
 	}
 	if f.candidateErr != nil {

@@ -62,24 +62,20 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 	if len(picked) == 0 {
 		return pool, nil
 	}
-	for _, key := range s.followUpSoundKeys(ctx, scope, ActiveEntryCap) {
+	for _, key := range s.followUpSoundKeys(ctx, scope) {
 		if legacy != nil && legacy.isDisabledSound(key) {
 			continue
 		}
-		webp, _, err := readSoundBlob(s.root, scope, key)
-		if err != nil {
-			continue
-		}
-		if i, ok := picked[sha256Hex(webp)]; ok {
+		if i, ok := picked[s.soundSticker(scope, key)]; ok {
 			pool[i].SoundKey = key
 		}
 	}
 	return pool, nil
 }
 
-// followUpSoundKeys lists at most max sound sidecars in one scope, sorted so a
-// capped scan is deterministic. A missing scope is an empty scope.
-func (s *Store) followUpSoundKeys(ctx context.Context, scope string, max int) []string {
+// followUpSoundKeys lists the sound sidecars in one scope, sorted. A missing
+// scope is an empty scope.
+func (s *Store) followUpSoundKeys(ctx context.Context, scope string) []string {
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
@@ -107,9 +103,6 @@ func (s *Store) followUpSoundKeys(ctx context.Context, scope string, max int) []
 		}
 	}
 	sort.Strings(keys)
-	if len(keys) > max {
-		keys = keys[:max]
-	}
 	return keys
 }
 
