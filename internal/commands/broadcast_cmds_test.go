@@ -657,7 +657,7 @@ func TestBroadcastTextPreservesMultilineAndStripsOnlyFlags(t *testing.T) {
 }
 
 // TestBroadcastTextMessageShape proves the chat-mode text payload carries the
-// multiline body plus the owner footer and mention.
+// multiline body plus the role footer, with no name and no tag.
 func TestBroadcastTextMessageShape(t *testing.T) {
 	h := newBroadcastHarness(t)
 	h.seedGroups(1)
@@ -677,12 +677,11 @@ func TestBroadcastTextMessageShape(t *testing.T) {
 	if !strings.HasPrefix(text, "baris satu\nbaris dua") {
 		t.Fatalf("multiline body lost:\n%s", text)
 	}
-	if !strings.Contains(text, "*Pengumuman dari* @628999999999") {
+	if !strings.Contains(text, "*Pengumuman dari* Owner") || strings.Contains(text, "@") {
 		t.Fatalf("footer missing:\n%s", text)
 	}
-	mentions := msg.GetContextInfo().GetMentionedJID()
-	if len(mentions) != 1 || mentions[0] != broadcastTestOwner() {
-		t.Fatalf("mentions = %v", mentions)
+	if mentions := msg.GetContextInfo().GetMentionedJID(); len(mentions) != 0 {
+		t.Fatalf("mentions = %v, want none", mentions)
 	}
 }
 
@@ -739,9 +738,8 @@ func TestBroadcastForwardedMediaRedactsForeignContext(t *testing.T) {
 	if ci.GetStanzaID() != "" || ci.GetParticipant() != "" || ci.GetQuotedMessage() != nil {
 		t.Fatalf("foreign quoted context leaked: %+v", ci)
 	}
-	mentions := ci.GetMentionedJID()
-	if len(mentions) != 1 || mentions[0] != broadcastTestOwner() {
-		t.Fatalf("mentions = %v, want only the owner", mentions)
+	if mentions := ci.GetMentionedJID(); len(mentions) != 0 {
+		t.Fatalf("mentions = %v, want none", mentions)
 	}
 	if ci.GetForwardingScore() != 5 || !ci.GetIsForwarded() {
 		t.Fatalf("forward markers missing: score=%d forwarded=%v", ci.GetForwardingScore(), ci.GetIsForwarded())

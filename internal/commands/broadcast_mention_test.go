@@ -1,6 +1,6 @@
 // broadcast_mention_test.go — the shared mention standard applied to the
-// broadcast family: a MentionedJID is emitted only when its @token is visible in
-// the text that goes out, and passive source text never carries a live token.
+// broadcast family: a broadcast never emits a MentionedJID, and passive source
+// text never carries a live token.
 package commands
 
 import (
@@ -73,7 +73,7 @@ func TestBroadcastCaptionlessLeavesCarryNoHiddenMention(t *testing.T) {
 }
 
 // TestBroadcastTextNeutralizesCopiedMention proves a quoted @number becomes
-// passive text, while the owner footer keeps its own native mention. A short
+// passive text and the broadcast tags nobody. A short
 // opaque token is caught through the quote's own ContextInfo metadata.
 func TestBroadcastTextNeutralizesCopiedMention(t *testing.T) {
 	h := newBroadcastHarness(t)
@@ -113,9 +113,8 @@ func TestBroadcastTextNeutralizesCopiedMention(t *testing.T) {
 	if !strings.Contains(ext.GetText(), "anggota") {
 		t.Fatalf("copied mention not neutralized: %q", ext.GetText())
 	}
-	mentions := ext.GetContextInfo().GetMentionedJID()
-	if len(mentions) != 1 || mentions[0] != broadcastTestOwner() {
-		t.Fatalf("mentions = %v, want only the owner", mentions)
+	if mentions := ext.GetContextInfo().GetMentionedJID(); len(mentions) != 0 {
+		t.Fatalf("mentions = %v, want none", mentions)
 	}
 }
 
@@ -158,9 +157,8 @@ func TestBroadcastMediaCaptionNeutralizesCopiedMention(t *testing.T) {
 	if strings.Contains(caption, "@628123456789") || strings.Contains(caption, "@628777777777") {
 		t.Fatalf("raw mention in caption: %q", caption)
 	}
-	mentions := leaf.GetContextInfo().GetMentionedJID()
-	if len(mentions) != 1 || mentions[0] != broadcastTestOwner() {
-		t.Fatalf("mentions = %v, want only the owner", mentions)
+	if mentions := leaf.GetContextInfo().GetMentionedJID(); len(mentions) != 0 {
+		t.Fatalf("mentions = %v, want none", mentions)
 	}
 }
 
@@ -211,27 +209,5 @@ func TestBroadcastPreviewCarriesNoNativeToken(t *testing.T) {
 	owner := broadcastOwnerLabel(broadcastSession{mode: broadcastModeChat, ownerJID: "301234@lid"})
 	if strings.Contains(owner, "301234") || strings.Contains(owner, "@") {
 		t.Fatalf("LID owner label = %q, want no digits or token", owner)
-	}
-}
-
-// TestBroadcastMentionTargetsAreExactAndPNOwnly proves the owner mention needs a
-// whole token match and an explicit PN: a longer number that merely starts with
-// the owner digits is not tagged, and a bare/LID value never becomes a phone.
-func TestBroadcastMentionTargetsAreExactAndPNOwnly(t *testing.T) {
-	owner := broadcastTestOwner()
-	if got := broadcastMentionTargets(owner, "halo @6289999999991"); len(got) != 0 {
-		t.Fatalf("prefix matched the owner: %v", got)
-	}
-	if got := broadcastMentionTargets(owner, "halo @628999999999"); len(got) != 1 || got[0] != owner {
-		t.Fatalf("exact token = %v, want [%s]", got, owner)
-	}
-	if got := broadcastOwnerMention("301234@lid"); got != "" {
-		t.Fatalf("LID owner accepted: %q", got)
-	}
-	if got := broadcastOwnerMention("628999999999"); got != "" {
-		t.Fatalf("bare digits became a phone JID: %q", got)
-	}
-	if got := broadcastOwnerMention("628999999999:4@s.whatsapp.net"); got != owner {
-		t.Fatalf("device-suffixed PN = %q, want %s", got, owner)
 	}
 }

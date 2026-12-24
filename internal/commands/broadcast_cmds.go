@@ -1565,12 +1565,9 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 		if !ok {
 			return errors.New("broadcast: group status sender not wired")
 		}
-		// Same owner footer as chat mode (v1 buildBroadcastFooter), never a raw
-		// foreign caption. SWGC footer carries no mention: a group status has no
-		// mention surface, so only the owner label is rendered.
+		// Same footer as chat mode, never a raw foreign caption.
 		// shortcut: a sound sticker published as a group status still drops its
 		// audio track; upgrade when status sound stickers are requested.
-		footer, _ := broadcastFooter(sess.ownerJID, sess.ownerName, broadcastModeSWGC)
 		body := sess.draft.caption
 		if sess.draft.kind == broadcastDraftText {
 			body = sess.draft.text
@@ -1579,7 +1576,7 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 			MediaKind:       sess.draft.mediaKind,
 			Media:           sess.mediaData,
 			MimeType:        sess.mediaMime,
-			Caption:         joinBroadcastCaption(mention.Passive(body, nil), footer),
+			Caption:         joinBroadcastCaption(mention.Passive(body, nil), broadcastFooter),
 			DurationSeconds: sess.draft.media.Seconds,
 			Preview:         sess.draft.preview,
 		}); err != nil {
@@ -1590,7 +1587,7 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 		}
 		return nil
 	}
-	msg := buildBroadcastChatMessage(sess.draft, sess.ownerJID, sess.ownerName)
+	msg := buildBroadcastChatMessage(sess.draft)
 	if msg == nil {
 		return errors.New("broadcast: empty message")
 	}
@@ -1640,37 +1637,20 @@ func broadcastSoundSticker(ctx context.Context, deps *Deps, chatJID string, draf
 
 // buildBroadcastChatMessage builds one chat-mode broadcast payload
 // (v1 buildChatMessage + buildForwardedContent, broadcastService.js:355-430).
-func buildBroadcastChatMessage(draft broadcastDraft, ownerJID, ownerName string) *waE2E.Message {
-	footer, ownerMention := broadcastFooter(ownerJID, ownerName, broadcastModeChat)
+func buildBroadcastChatMessage(draft broadcastDraft) *waE2E.Message {
 	if draft.kind == broadcastDraftText {
-		// The draft text is passive: a copied @number is never a tag, so it is
-		// neutralized unless the owner footer token is the one in view.
-		text := joinBroadcastCaption(mention.Passive(draft.text, nil), footer)
-		msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: proto.String(text),
+		// A copied @number is neutralized: a broadcast never tags anyone.
+		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(joinBroadcastCaption(mention.Passive(draft.text, nil), broadcastFooter)),
 		}}
-		if targets := broadcastMentionTargets(ownerMention, text); len(targets) > 0 {
-			msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{MentionedJID: targets}
-		}
-		return msg
 	}
-	return buildForwardedLeaf(draft, footer, ownerMention)
-}
-
-// broadcastMentionTargets keeps the owner mention ONLY when its @token is
-// visible in the text that actually goes out (exact token, not a prefix). A
-// footer dropped by an audio/sticker leaf therefore leaves no hidden mention.
-func broadcastMentionTargets(jid, text string) []string {
-	if jid == "" {
-		return nil
-	}
-	return mention.Visible(text, []string{jid})
+	return buildForwardedLeaf(draft)
 }
 
 // buildForwardedLeaf deep-copies the source leaf, strips every foreign
 // context/mention, marks it forwarded (v1 forwardingScore +5) and appends the
-// owner footer. The original proto is never mutated.
-func buildForwardedLeaf(draft broadcastDraft, footer, ownerMention string) *waE2E.Message {
+// footer. The original proto is never mutated.
+func buildForwardedLeaf(draft broadcastDraft) *waE2E.Message {
 	if draft.leaf == nil {
 		return nil
 	}
@@ -1687,30 +1667,26 @@ func buildForwardedLeaf(draft broadcastDraft, footer, ownerMention string) *waE2
 	switch {
 	case cloned.GetImageMessage() != nil:
 		caption := joinBroadcastCaption(mention.Passive(
-			pickRicherBroadcastCaption(cloned.ImageMessage.GetCaption(), draft.caption), nil), footer)
-		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
+			pickRicherBroadcastCaption(cloned.ImageMessage.GetCaption(), draft.caption), nil), broadcastFooter)
 		cloned.ImageMessage.ContextInfo = ci
 		cloned.ImageMessage.Caption = proto.String(caption)
 		cloned.ImageMessage.ViewOnce = nil
 	case cloned.GetVideoMessage() != nil:
 		caption := joinBroadcastCaption(mention.Passive(
-			pickRicherBroadcastCaption(cloned.VideoMessage.GetCaption(), draft.caption), nil), footer)
-		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
+			pickRicherBroadcastCaption(cloned.VideoMessage.GetCaption(), draft.caption), nil), broadcastFooter)
 		cloned.VideoMessage.ContextInfo = ci
 		cloned.VideoMessage.Caption = proto.String(caption)
 		cloned.VideoMessage.ViewOnce = nil
 	case cloned.GetAudioMessage() != nil:
 		// audioMessage carries no caption field, so the footer text is dropped
-		// exactly like v1's `if (caption) message.caption = caption`. Without a
-		// visible token the owner mention is dropped with it.
+		// exactly like v1's `if (caption) message.caption = caption`.
 		cloned.AudioMessage.ContextInfo = ci
 		cloned.AudioMessage.ViewOnce = nil
 	case cloned.GetStickerMessage() != nil:
 		cloned.StickerMessage.ContextInfo = ci
 	case cloned.GetDocumentMessage() != nil:
 		caption := joinBroadcastCaption(mention.Passive(
-			pickRicherBroadcastCaption(cloned.DocumentMessage.GetCaption(), draft.caption), nil), footer)
-		ci.MentionedJID = broadcastMentionTargets(ownerMention, caption)
+			pickRicherBroadcastCaption(cloned.DocumentMessage.GetCaption(), draft.caption), nil), broadcastFooter)
 		cloned.DocumentMessage.ContextInfo = ci
 		cloned.DocumentMessage.Caption = proto.String(caption)
 	default:
@@ -1739,43 +1715,12 @@ func broadcastCaptionScore(s string) int {
 	return strings.Count(s, "\n")*1000 + len(s)
 }
 
-// broadcastFooter mirrors v1 buildBroadcastFooter. The chat footer carries the
-// owner mention only for a real phone identity: an @lid is opaque and is never
-// rendered as digits. A group status has no mention surface, so SWGC renders the
-// safe owner label only (never an @token, never LID digits).
-func broadcastFooter(ownerJID, ownerName string, mode broadcastMode) (string, string) {
-	if mode == broadcastModeSWGC {
-		return "\n\n> *Pengumuman dari* " + mention.Label(ownerJID, ownerName), ""
-	}
-	// v1 chat mode returns no footer at all without a phone number, so an
-	// opaque @lid owner never renders a digits-looking mention.
-	ownerMention := broadcastOwnerMention(ownerJID)
-	if ownerMention == "" {
-		return "", ""
-	}
-	token := mention.Token(ownerMention)
-	if token == "" {
-		return "", ""
-	}
-	return "\n\n> *Pengumuman dari* " + token, ownerMention
-}
-
-// broadcastOwnerMention is the PN-only owner identity behind the footer mention.
-// mention.Canonical is explicit-namespace only: a bare value or LID never
-// becomes a phone number here.
-func broadcastOwnerMention(ownerJID string) string {
-	canonical := mention.Canonical(ownerJID)
-	if !strings.HasSuffix(canonical, "@s.whatsapp.net") {
-		return ""
-	}
-	return canonical
-}
+// broadcastFooter names the role only: .bc is owner-only, and a name or @token
+// would expose or tag someone in every group.
+const broadcastFooter = "\n\n> *Pengumuman dari* Owner"
 
 // joinBroadcastCaption is v1 joinCaptionWithFooter.
 func joinBroadcastCaption(caption, footer string) string {
-	if footer == "" {
-		return caption
-	}
 	if strings.TrimSpace(caption) == "" {
 		return strings.TrimLeft(footer, "\n")
 	}
