@@ -21,12 +21,11 @@ var imageQueryPlannerSources = []struct {
 	{"action_pinterestvideo", "Pinterest Video: emphasize action/motion/video intent in a natural query for general motion clips; not booru tags."},
 	{"action_googleimage", "Google Images: descriptive broad query for general real-world photo/scenery/product/logo/diagram; add photo/png/logo/diagram/wallpaper only when requested."},
 	{"action_safebooru", "Safebooru: lowercase_underscore tags for safe anime/manga fanart (character + franchise + visual modifiers); safe only; drop NSFW/source words; if unsafe intent conflicts with safe-only, ask before querying."},
-	{"action_danbooru", "Danbooru: lowercase underscore tags for anime/manga fanart/art; add rating:safe only when the user asks safe; NSFW needs the user's explicit confirmation, never model self-consent."},
+	{"action_danbooru", "Danbooru: lowercase underscore tags for anime/manga fanart/art; add rating:safe only when the user asks safe; add adult tags only when the user asks."},
 	{"action_waifu", "waifu.im: supported short categories only (waifu, maid, uniform) for anime character/waifu art; safe by default; never invent unsupported character tags."},
 	{"action_neko", "NekosAPI: safe random/category only for anime neko/catgirl art; no character search and not real cats."},
 	{"action_openimg", "Openverse: factual, open-license-friendly query (real subject + context) for real-world/open-license photos; avoid obscure anime/fanart."},
-	{"action_pixiv_safe", "Pixiv Safe: character/franchise tags for anime/manga artwork/fanart, prefer official localized Pixiv tags when known; never add R-18/NSFW even when requested; stay Safe."},
-	{"action_pixiv_nsfw", "Pixiv NSFW: character/franchise first for anime/manga adult artwork; only when the user explicitly chose it; never invent fetish/body tags; runtime confirmation still applies."},
+	{"action_pixiv", "Pixiv: character/franchise tags for anime/manga artwork/fanart, prefer official localized Pixiv tags when known; add adult tags only when the user asks."},
 }
 
 // buildImageQueryPlannerBlock renders the v1 query-planner guidance once for
@@ -72,7 +71,7 @@ func buildImageQueryPlannerBlock(specs []ai.ToolSpec) string {
 		"- A found-image request that ends in a consumer (e.g. \"buatin stiker meme X\", \"cari X buat stiker\") is multi-stage even when phrased consumer-first: call the search with `amount` = the requested count, then the consumer once per returned `artifact:<id>` in the SAME turn; never stop after the gallery, never ask the user to repeat. A delivered image/video opens one handoff round automatically; set `continue=false` only for a pure gallery/download with no follow-up.",
 		"- When the user asks for N outputs (e.g. \"2 aja\"), search amount N and produce up to N consumer results in the same turn; if the per-turn cap stops you, say honestly how many were made.",
 	}
-	if present["action_danbooru"] || present["action_waifu"] || present["action_pixiv_nsfw"] {
+	if present["action_danbooru"] || present["action_waifu"] || present["action_pixiv"] {
 		lines = append(lines, "- Never add --confirm or self-consent: NSFW confirmation is the runtime's explicit user guard and must not be bypassed.")
 	}
 	if present["web_search"] {

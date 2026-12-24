@@ -57,7 +57,7 @@ func TestRhinAPIActionsBuildFixedCommandArgsAndURL(t *testing.T) {
 		{"rhinapi_cari", `{"msg":"m","source":"spotify","query":"song"}`, "cari", "spotify song", ""},
 		{"rhinapi_carivideo", `{"msg":"m","source":"youtube","query":"music"}`, "carivideo", "youtube music", ""},
 		{"rhinapi_kbbi", `{"msg":"m","query":"kata"}`, "kbbi", "kata", ""},
-		{"rhinapi_carigambar", `{"msg":"m","source":"bing","query":"mountain","count":"2"}`, "carigambar", "bing mountain --geser 2", ""},
+		{"rhinapi_carigambar", `{"msg":"m","source":"google","query":"mountain","count":"2"}`, "carigambar", "google mountain --geser 2", ""},
 		{"rhinapi_catalog_anime", `{"msg":"m","op":"search","q":"frieren"}`, "anime", "search --q frieren", ""},
 		{"rhinapi_mlbbapi", `{"msg":"m","mode":"build","query":"hero"}`, "mlbb", "build hero", ""},
 		{"rhinapi_gameapi", `{"msg":"m","source":"pokemon","query":"pika","platform":"pc"}`, "kataloggame", "pokemon pika --platform pc", ""},

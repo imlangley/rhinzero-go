@@ -55,6 +55,8 @@ type Deps struct {
 	// RHINAPI_BASE_URL/RHINAPI_API_KEY. nil ⇒ lyrics is unconfigured; there is
 	// no fallback to the old Termai/xterm credentials.
 	RhinAPI *rhinapi.Client
+	// searchMem is the image search cursor shared by every search route.
+	searchMem *searchMemory
 	// RhinAPIPicker is the shared opaque picker for cached RhinAPI menus.
 	// Constructed and registered by the boot shell; nil keeps domain offers
 	// fail-closed rather than inventing a second picker.

@@ -35,6 +35,10 @@ type NestedInvocation struct {
 	// runtime already resolved, for commands that read their target from them.
 	// A confirm tap carries no mention and quotes the bot's own question.
 	MentionedJIDs []string
+	// As runs the child as the member who asked, from the admitted envelope
+	// stored at offer time: their guards, rate limit and credits apply while
+	// someone else in the same chat tapped. It must be a frame of that chat.
+	As *ingest.Envelope
 }
 
 // NestedResult is the truthful child outcome for the parent terminal tool.
@@ -118,6 +122,12 @@ func (d *Dispatcher) ExecuteNested(ctx context.Context, inv NestedInvocation, no
 	}
 	if parentEnv.ChatJID == "" || parentEnv.SenderJID == "" || parentEnv.MessageID == "" {
 		return NestedResult{Result: ResultFailed, Err: errors.New("dispatch: nested dispatch requires a complete parent frame")}
+	}
+	if inv.As != nil {
+		if inv.As.ChatJID != parentEnv.ChatJID || inv.As.SenderJID == "" || inv.As.MessageID == "" {
+			return NestedResult{Result: ResultFailed, Err: errors.New("dispatch: nested asker is not from this chat")}
+		}
+		parentEnv = *inv.As
 	}
 	env, err := nestedEnvelope(parentEnv, inv)
 	if err != nil {

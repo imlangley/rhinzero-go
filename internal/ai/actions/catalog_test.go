@@ -48,7 +48,7 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		"remind", "checklist", "memory_save", "long_answer_delivery",
 		"image_source_chooser", "pinterest", "pinterestvideo", "pinterestdl",
 		"googleimage", "safebooru", "danbooru", "waifu", "neko", "openimg",
-		"pixiv_safe", "pixiv_nsfw", "sticker", "soundsticker", "smeme",
+		"pixiv", "sticker", "soundsticker", "smeme",
 		"convert_media", "ytdlp", "lyrics", "menu", "opengroup", "closegroup",
 		"kick", "promote", "demote", "grouplink", "setdesc", "setname",
 		"hidetag", "add", "toggle", "resetlink",
@@ -63,8 +63,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		want = append(want, source)
 	}
 
-	if len(All()) != 93+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest size = %d, want 93 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	if len(All()) != 92+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest size = %d, want 92 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 	for source, command := range rhinapiExpectedCommands {
 		d, ok := lookupDescriptor(source)
@@ -72,7 +72,7 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 			t.Errorf("RhinAPI action %q = (%v, command %q), want fixed command %q", source, ok, d.Command, command)
 		}
 	}
-	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 39 || len(special) != 3 || len(interactive) != 2 {
+	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 38 || len(special) != 3 || len(interactive) != 2 {
 		t.Fatalf("source family counts changed: %d/%d/%d/%d/%d", len(urlTools), len(runtimeTools), len(staticTools), len(special), len(interactive))
 	}
 	seen := map[string]bool{}
@@ -151,7 +151,7 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 }
 
 func TestImageSearchAllowsTwoChainStages(t *testing.T) {
-	for _, source := range []string{"googleimage", "pinterest", "danbooru", "pixiv_nsfw"} {
+	for _, source := range []string{"googleimage", "pinterest", "danbooru", "pixiv"} {
 		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 2 {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 2", source, got)
 		}
@@ -190,8 +190,7 @@ func TestAIParityActionBuildFamilies(t *testing.T) {
 		{"docinfo", `{}`, "docinfo", "", "", "", false},
 		{"pinterest", `{"query":"raiden shogun"}`, "pin", "raiden shogun", "", "", false},
 		{"googleimage", `{"query":"mount fuji"}`, "gis", "mount fuji", "", "", false},
-		{"pixiv_safe", `{"query":"hatsune miku"}`, "pixiv", "hatsune miku", "", "", false},
-		{"pixiv_nsfw", `{"query":"hatsune miku"}`, "pixiv_nsfw", "hatsune miku", "", "", false},
+		{"pixiv", `{"query":"hatsune miku"}`, "pixiv", "hatsune miku", "", "", false},
 		{"pinterestdl", `{"url":"https://pin.it/abc"}`, "pinterestdl", "https://pin.it/abc", "", "https://pin.it/abc", false},
 		{"lyrics", `{"query":"lagu a"}`, "lyrics", "lagu a", "", "", false},
 		{"remind", `{"action":"add","duration":"10 menit","text":"minum obat"}`, "remind", "add 10 menit|minum obat", "", "", false},
@@ -333,7 +332,7 @@ func TestAIParityActionRejectsUnsafeJSON(t *testing.T) {
 		{"missing required", "remind", `{"action":"add","duration":"10 menit"}`, "missing required"},
 		{"empty required", "pinterest", `{"query":"   "}`, "empty"},
 		{"sticker text", "sticker", `{"text":"meme"}`, "smeme"},
-		{"nsfw confirm", "pixiv_nsfw", `{"query":"miku --confirm"}`, "explicit user confirmation"},
+		{"nsfw confirm", "pixiv", `{"query":"miku --confirm"}`, "explicit user confirmation"},
 		{"nsfw confirm danbooru", "danbooru", `{"query":"miku --confirm"}`, "explicit user confirmation"},
 		{"unsafe path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"../secret","content":"x"}]}}`, "delivery root"},
 		{"absolute path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"C:/secret","content":"x"}]}}`, "relative"},
@@ -444,7 +443,7 @@ func TestAIParityActionURLIsHintOnly(t *testing.T) {
 func TestAIParityActionRejectsModelConfirmForEveryQuery(t *testing.T) {
 	// Safe providers are included: their parsers can still interpret the token.
 	for _, source := range []string{
-		"pixiv_nsfw", "danbooru", "waifu", "pixiv_safe", "safebooru",
+		"pixiv", "danbooru", "waifu", "safebooru",
 		"pinterest", "pinterestvideo", "googleimage", "neko", "openimg", "lyrics",
 	} {
 		req := mustBuild(t, source, `{"query":"miku"}`)
@@ -503,7 +502,7 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 func TestAIParityImageSearchAmountField(t *testing.T) {
 	sources := []string{
 		"image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
-		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw",
+		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv",
 	}
 	for _, source := range sources {
 		var schema struct {

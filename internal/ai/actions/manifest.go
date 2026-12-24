@@ -147,15 +147,13 @@ func buildCatalog() []Descriptor {
 			msgField(), queryField(true), amountField()),
 		action("danbooru", "danbooru", "Search Danbooru anime/manga fanart/art; NSFW needs explicit user confirmation.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
-		action("waifu", "waifu", "Search waifu.im anime character/waifu art; NSFW needs explicit user confirmation.", always, queryArgs(),
+		action("waifu", "waifu", "Search waifu.im anime character/waifu art; add --nsfw only when the user asks for adult art.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
 		action("neko", "neko", "Search safe anime neko/catgirl art on NekosAPI; not real cats (use googleimage or openimg for real animals).", always, nekoArgs(),
 			msgField(), queryField(false), amountField()),
 		action("openimg", "openimg", "Search open-license real-world images on Openverse.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
-		action("pixiv_safe", "pixiv", "Search safe Pixiv anime/manga artwork.", always, queryArgs(),
-			msgField(), queryField(true), amountField()),
-		action("pixiv_nsfw", "pixiv_nsfw", "Search Pixiv NSFW adult artwork; requires explicit user confirmation.", always, queryArgs(),
+		action("pixiv", "pixiv", "Search Pixiv anime/manga artwork; may include adult content, so a group admin approves it in groups.", always, queryArgs(),
 			msgField(), queryField(true), amountField()),
 		action("sticker", "s", "Create a plain sticker from attached/quoted media.", mediaKind("image", "sticker", "video"), stickerArgs(),
 			msgField(), boundedText("text", "must stay empty; meme text uses smeme", false, 4096)),
@@ -435,8 +433,7 @@ var actionRefSpecs = map[string]actionRefSpec{
 	"waifu":          {produces: []string{"image"}},
 	"neko":           {produces: []string{"image"}},
 	"openimg":        {produces: []string{"image"}},
-	"pixiv_safe":     {produces: []string{"image"}},
-	"pixiv_nsfw":     {produces: []string{"image"}},
+	"pixiv":          {produces: []string{"image"}},
 }
 
 type actionRefSpec struct {

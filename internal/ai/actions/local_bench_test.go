@@ -57,8 +57,7 @@ func localBenchActionFixtures() map[string]string {
 		"waifu":                          `{"query":"maid"}`,
 		"neko":                           `{}`,
 		"openimg":                        `{"query":"fuji"}`,
-		"pixiv_safe":                     `{"query":"hatsune miku"}`,
-		"pixiv_nsfw":                     `{"query":"hatsune miku"}`,
+		"pixiv":                          `{"query":"hatsune miku"}`,
 		"sticker":                        `{}`,
 		"soundsticker":                   `{}`,
 		"smeme":                          `{"text":"atas|bawah"}`,
@@ -69,7 +68,7 @@ func localBenchActionFixtures() map[string]string {
 		"rhinapi_cari":                   `{"msg":"m","source":"spotify","query":"frieren"}`,
 		"rhinapi_carivideo":              `{"msg":"m","source":"youtube","query":"music"}`,
 		"rhinapi_kbbi":                   `{"msg":"m","query":"kata"}`,
-		"rhinapi_carigambar":             `{"msg":"m","source":"bing","query":"mountain","count":"1"}`,
+		"rhinapi_carigambar":             `{"msg":"m","source":"google","query":"mountain","count":"1"}`,
 		"rhinapi_catalog_anime":          `{"msg":"m","op":"search","q":"frieren"}`,
 		"rhinapi_catalog_komik":          `{"msg":"m","op":"search","q":"comic"}`,
 		"rhinapi_catalog_film":           `{"msg":"m","op":"search","q":"film"}`,
@@ -197,8 +196,8 @@ func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 			legacyOffered++
 		}
 	}
-	if legacyOffered != 92 {
-		t.Fatalf("offered bot descriptors = %d, want 92", legacyOffered)
+	if legacyOffered != 91 {
+		t.Fatalf("offered bot descriptors = %d, want 91", legacyOffered)
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))
@@ -253,7 +252,7 @@ func BenchmarkLocalActionBuildRejects(b *testing.B) {
 	}{
 		{"text2img", `{"args":null}`},
 		{"pinterest", `{"query":"x","jid":"628111111111@s.whatsapp.net"}`},
-		{"pixiv_nsfw", `{"query":"miku --confirm"}`},
+		{"pixiv", `{"query":"miku --confirm"}`},
 		{"send_button", `{"msg":"x","buttons":[]}`},
 		{"ytdlp", `{"url":"file:///bench"}`},
 		{"text2img", fmt.Sprintf(`{"args":%q}`, make([]byte, MaxPayloadBytes+1))},

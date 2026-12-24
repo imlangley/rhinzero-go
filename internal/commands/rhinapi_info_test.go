@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -150,28 +149,6 @@ func assertNoProviderAttribution(t *testing.T, reply string) {
 		if strings.Contains(lower, banned) {
 			t.Errorf("reply leaked attribution %q: %s", banned, reply)
 		}
-	}
-}
-
-func TestCarigambarOmitsSafetyForUnratedSources(t *testing.T) {
-	for _, source := range []string{"bing", "wallpaper"} {
-		t.Run(source, func(t *testing.T) {
-			h := newCgHarness(t, func(url.Values) (int, string) {
-				return http.StatusOK, cgEnvelope(`[` + cgOKItem(t, 1, "g") + `]`)
-			})
-			if _, err := runCg(t, h, source+" cat"); err != nil {
-				t.Fatalf("handler: %v", err)
-			}
-			if len(h.reqs) != 1 {
-				t.Fatalf("gateway requests = %d, want 1", len(h.reqs))
-			}
-			if h.reqs[0].Has("safety") {
-				t.Fatalf("%s request forced safety=%q; unrated source must not send it", source, h.reqs[0].Get("safety"))
-			}
-			if h.client.imageCalls != 1 {
-				t.Fatalf("imageRequests = %d, want 1", h.client.imageCalls)
-			}
-		})
 	}
 }
 

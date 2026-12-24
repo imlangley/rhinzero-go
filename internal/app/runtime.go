@@ -269,7 +269,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	if err := commands.RegisterOwnerCommands(registry, cmdDeps, ownerCheck); err != nil {
 		return fmt.Errorf("app: register owner commands: %w", err)
 	}
-	searchOpts := search.ClientOptions{RhinAPI: rhinClient, PixivRefreshToken: a.Env.PixivRefreshToken}
+	searchOpts := search.ClientOptions{RhinAPI: rhinClient}
 	searchClient := search.NewClient(searchOpts)
 	if err := commands.RegisterSearchCommands(registry, cmdDeps, searchClient); err != nil {
 		searchClient.Close()

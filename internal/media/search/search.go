@@ -20,16 +20,12 @@ package search
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
@@ -85,16 +81,12 @@ const (
 	// frame is ~64 MiB, inside the process's 150 MB / GOMEMLIMIT 120 MiB
 	// budget, whereas the previous 8192 would have allowed a ~256 MiB frame.
 	maxImageDimension = 4096
-
-	// pixivSearchPageSize / pixivMaxBackfillBatches are v1 pixiv.js:10-11.
-	pixivSearchPageSize     = 30
-	pixivMaxBackfillBatches = 4
 )
 
 // Provider/transport errors. Callers translate these into user text.
 var (
 	// ErrProviderUnavailable means the provider is not configured (no RhinAPI
-	// client, no Pixiv refresh token). Callers must fail truthfully instead of
+	// client). Callers must fail truthfully instead of
 	// reporting an empty result set.
 	ErrProviderUnavailable = errors.New("search: provider not configured")
 	// ErrUnsupportedMedia means a downloaded body is not an image/video the
@@ -215,12 +207,8 @@ type ClientOptions struct {
 	// GET via ai/tools.SafeFetch and POST via postGuarded, plus pixiv's
 	// fixed-host header-bearing calls. nil uses the stdlib default (still
 	// guarded by ai/tools.ValidatePublicURL in the fetch wrappers).
-	PublicHTTPClient  *http.Client
-	RhinAPI           *rhinapi.Client
-	PixivRefreshToken string
-	PixivAPIBase      string
-	PixivAuthURL      string
-	Now               func() time.Time
+	PublicHTTPClient *http.Client
+	RhinAPI          *rhinapi.Client
 }
 
 // Client is the shared outbound surface for every provider. Build one with
@@ -233,14 +221,8 @@ type Client struct {
 	// unconfigured instead of falling back to a direct Termai call.
 	RhinAPI *rhinapi.Client
 
-	// PixivRefreshToken is PIXIV_REFRESH_TOKEN. It is never hardcoded.
-	PixivRefreshToken string
-	// PixivAPIBase / PixivAuthURL default to the real v1 endpoints
-	// (pixiv.js:225-226) and are overridable for tests.
-	PixivAPIBase string
-	PixivAuthURL string
-	// httpClient serves pixiv only: token refresh is a signed POST and
-	// search/image reads need Authorization/Referer headers. Every pixiv URL is
+	// httpClient serves pixiv only: the image download needs a Referer
+	// header. Every pixiv URL is
 	// a fixed allowlisted host, so no user-controlled URL reaches it. It is the
 	// parent's PublicHTTPClient when supplied, otherwise a client derived from
 	// the shared secured factory (ownedHTTP then true).
@@ -249,40 +231,20 @@ type Client struct {
 	// shared client), so Close may release its idle pool.
 	ownedHTTP bool
 
-	// Now is the clock (tests). nil → time.Now.
-	Now func() time.Time
-
 	// pixivHosts restricts the fixed-host pixiv client (see pixiv.go). nil
 	// uses the production allowlist; tests point it at an httptest server.
 	pixivHosts map[string]bool
-
-	tokenMu     sync.Mutex
-	token       string
-	tokenExpiry time.Time
 }
 
 // NewClient fills the documented defaults.
 func NewClient(opts ClientOptions) *Client {
 	c := &Client{
-		RhinAPI:           opts.RhinAPI,
-		PixivRefreshToken: opts.PixivRefreshToken,
-		PixivAPIBase:      opts.PixivAPIBase,
-		PixivAuthURL:      opts.PixivAuthURL,
-		httpClient:        opts.PublicHTTPClient,
-		Now:               opts.Now,
+		RhinAPI:    opts.RhinAPI,
+		httpClient: opts.PublicHTTPClient,
 	}
 	c.Fetch = opts.Fetch
 	if c.Fetch == nil {
 		c.Fetch = defaultFetch(opts)
-	}
-	if c.Now == nil {
-		c.Now = time.Now
-	}
-	if c.PixivAPIBase == "" {
-		c.PixivAPIBase = "https://app-api.pixiv.net"
-	}
-	if c.PixivAuthURL == "" {
-		c.PixivAuthURL = "https://oauth.secure.pixiv.net/auth/token"
 	}
 	if c.httpClient == nil {
 		// No parent client supplied: derive one from the shared secured
@@ -293,13 +255,6 @@ func NewClient(opts ClientOptions) *Client {
 		c.ownedHTTP = true
 	}
 	return c
-}
-
-func (c *Client) now() time.Time {
-	if c.Now == nil {
-		return time.Now()
-	}
-	return c.Now()
 }
 
 // Close releases the idle pool of a client this package created. It is a no-op
@@ -318,7 +273,7 @@ func (c *Client) get(ctx context.Context, rawURL string, maxBytes int) ([]byte, 
 	}
 	body, err := c.Fetch(ctx, Request{URL: rawURL, MaxBytes: maxBytes})
 	if err != nil {
-		return nil, c.redact(err)
+		return nil, err
 	}
 	return body, nil
 }
@@ -332,37 +287,6 @@ func (c *Client) Image(ctx context.Context, rawURL string) ([]byte, error) {
 // still run ValidateVideoInput before forwarding it.
 func (c *Client) Video(ctx context.Context, rawURL string) ([]byte, error) {
 	return c.get(ctx, rawURL, MaxVideoBytes)
-}
-
-// redact strips configured secrets out of an error message. Provider errors
-// are surfaced to users, so a refresh token must never survive.
-//
-// The immutable config secrets (PixivRefreshToken) are safe to read without the
-// mutex. The CACHED access token is deliberately NOT inspected: accessToken
-// holds tokenMu while calling pixivDo → redact, so locking here would deadlock,
-// and the token only ever rides an Authorization header that a transport
-// *url.Error* never echoes (the URL itself is sanitized before this).
-func (c *Client) redact(err error) error {
-	if err == nil {
-		return nil
-	}
-	for _, sentinel := range []error{ErrProviderUnavailable, ErrUnsupportedMedia} {
-		if errors.Is(err, sentinel) {
-			return err
-		}
-	}
-	msg := err.Error()
-	changed := false
-	for _, secret := range []string{c.PixivRefreshToken} {
-		if len(secret) >= 6 && strings.Contains(msg, secret) {
-			msg = strings.ReplaceAll(msg, secret, "[redacted]")
-			changed = true
-		}
-	}
-	if !changed {
-		return err
-	}
-	return errors.New(msg)
 }
 
 // ── pixiv fixed-host HTTP (see pixiv.go) ───────────────────────────────────
@@ -413,12 +337,12 @@ func (c *Client) pixivDo(ctx context.Context, method, rawURL string, headers map
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, c.redact(fmt.Errorf("search: pixiv transport: %w", aitools.SanitizeURLError(err)))
+		return nil, 0, fmt.Errorf("search: pixiv transport: %w", aitools.SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
-		return nil, resp.StatusCode, c.redact(fmt.Errorf("search: pixiv read: %w", err))
+		return nil, resp.StatusCode, fmt.Errorf("search: pixiv read: %w", err)
 	}
 	if len(data) > maxBytes {
 		// Capped read: only a floor is known, never the real object size.
@@ -500,109 +424,11 @@ func (c *Client) realTransport() bool {
 
 func pixivHostAllowed(host string) bool {
 	switch strings.ToLower(host) {
-	case "oauth.secure.pixiv.net", "app-api.pixiv.net", "i.pximg.net":
+	case "i.pximg.net":
 		return true
 	default:
 		return false
 	}
-}
-
-// pixivSign returns the md5(clientTime + hashSecret) pair pixiv's iOS app
-// requires on auth calls (v1 pixiv.js:236-246).
-func pixivSign(now time.Time) (clientTime, clientHash string) {
-	clientTime = now.UTC().Format("2006-01-02T15:04:05+00:00")
-	sum := md5.Sum([]byte(clientTime + pixivHashSecret))
-	return clientTime, hex.EncodeToString(sum[:])
-}
-
-// accessToken returns a cached pixiv access token, refreshing at most once
-// under the mutex so concurrent commands never stampede the auth endpoint.
-func (c *Client) accessToken(ctx context.Context, force bool) (string, error) {
-	if strings.TrimSpace(c.PixivRefreshToken) == "" {
-		return "", fmt.Errorf("%w: PIXIV_REFRESH_TOKEN kosong", ErrProviderUnavailable)
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	if !force && c.token != "" && c.now().Before(c.tokenExpiry) {
-		return c.token, nil
-	}
-	clientTime, clientHash := pixivSign(c.now())
-	form := url.Values{
-		"client_id":      {pixivClientID},
-		"client_secret":  {pixivClientSecret},
-		"get_secure_url": {"1"},
-		"grant_type":     {"refresh_token"},
-		"refresh_token":  {c.PixivRefreshToken},
-	}
-	headers := map[string]string{
-		"x-client-time":  clientTime,
-		"x-client-hash":  clientHash,
-		"app-os":         "ios",
-		"app-os-version": "16.4.1",
-		"user-agent":     pixivUserAgent,
-		"Content-Type":   "application/x-www-form-urlencoded",
-	}
-	data, status, err := c.pixivDo(ctx, http.MethodPost, c.PixivAuthURL, headers, strings.NewReader(form.Encode()), maxJSONBytes)
-	if err != nil {
-		return "", err
-	}
-	if status < 200 || status >= 300 {
-		return "", fmt.Errorf("search: pixiv token refresh gagal (HTTP %d)", status)
-	}
-	var parsed struct {
-		Response struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int    `json:"expires_in"`
-		} `json:"response"`
-	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", fmt.Errorf("search: pixiv token response tidak valid: %w", err)
-	}
-	if parsed.Response.AccessToken == "" {
-		return "", errors.New("search: pixiv token refresh tidak mengembalikan access_token")
-	}
-	ttl := time.Duration(parsed.Response.ExpiresIn) * time.Second
-	if ttl <= 0 {
-		ttl = time.Hour
-	}
-	c.token = parsed.Response.AccessToken
-	// v1 PIXIV_TOKEN_SKEW_MS: refresh 60s before expiry.
-	c.tokenExpiry = c.now().Add(ttl - time.Minute)
-	return c.token, nil
-}
-
-// pixivSearchIllust calls /v1/search/illust, retrying once on 401 with a
-// forced refresh (v1 pixiv.js:283-303).
-func (c *Client) pixivSearchIllust(ctx context.Context, params url.Values) ([]byte, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		token, err := c.accessToken(ctx, attempt > 0)
-		if err != nil {
-			return nil, err
-		}
-		rawURL := strings.TrimRight(c.PixivAPIBase, "/") + "/v1/search/illust?" + params.Encode()
-		headers := map[string]string{
-			"App-OS":          "ios",
-			"App-OS-Version":  "14.6",
-			"User-Agent":      pixivUserAgent,
-			"Accept-Language": "ja",
-			"Authorization":   "Bearer " + token,
-		}
-		data, status, err := c.pixivDo(ctx, http.MethodGet, rawURL, headers, nil, maxJSONBytes)
-		if err != nil {
-			return nil, err
-		}
-		if status == http.StatusUnauthorized && attempt == 0 {
-			c.tokenMu.Lock()
-			c.token = ""
-			c.tokenMu.Unlock()
-			continue
-		}
-		if status < 200 || status >= 300 {
-			return nil, fmt.Errorf("search: pixiv search gagal (HTTP %d)", status)
-		}
-		return data, nil
-	}
-	return nil, errors.New("search: pixiv search gagal (HTTP 401)")
 }
 
 // pixivImage downloads one i.pximg.net image with the Referer v1 requires

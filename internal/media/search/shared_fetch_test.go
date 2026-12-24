@@ -141,7 +141,7 @@ func TestDefaultPOSTRejectsNonPositiveCap(t *testing.T) {
 
 func TestPixivRedirectPolicyRejectsForeignOrigin(t *testing.T) {
 	c := NewClient(ClientOptions{})
-	origin := "app-api.pixiv.net"
+	origin := "i.pximg.net"
 	policy := c.pixivRedirectPolicy(origin)
 
 	req, _ := http.NewRequest(http.MethodGet, "https://evil.example/steal", nil)
@@ -151,12 +151,12 @@ func TestPixivRedirectPolicyRejectsForeignOrigin(t *testing.T) {
 
 	// A different allowlisted host is still a different ORIGIN: refuse it so a
 	// bearer/refresh token can never move between pixiv hosts.
-	cross, _ := http.NewRequest(http.MethodGet, "https://i.pximg.net/img/x.jpg", nil)
+	cross, _ := http.NewRequest(http.MethodGet, "https://other.pximg.example/img/x.jpg", nil)
 	if err := policy(cross, []*http.Request{{}}); err == nil {
 		t.Fatal("allowlisted cross-origin redirect accepted")
 	}
 
-	ok, _ := http.NewRequest(http.MethodGet, "https://app-api.pixiv.net/v1/search/illust", nil)
+	ok, _ := http.NewRequest(http.MethodGet, "https://i.pximg.net/v1/search/illust", nil)
 	if err := policy(ok, []*http.Request{{}}); err != nil {
 		t.Fatalf("same-origin pixiv redirect refused: %v", err)
 	}
@@ -173,10 +173,10 @@ func TestPixivRedirectPolicyRejectsForeignOrigin(t *testing.T) {
 func TestPixivURLGuardRejectsDowngradeUserinfoPort(t *testing.T) {
 	c := NewClient(ClientOptions{})
 	cases := []string{
-		"http://app-api.pixiv.net/v1/search/illust",       // scheme downgrade
-		"https://user:pw@app-api.pixiv.net/v1/search",     // userinfo
-		"https://app-api.pixiv.net:8443/v1/search/illust", // non-default port
-		"https://evil.example/x",                          // not allowlisted
+		"http://i.pximg.net/v1/search/illust",       // scheme downgrade
+		"https://user:pw@i.pximg.net/v1/search",     // userinfo
+		"https://i.pximg.net:8443/v1/search/illust", // non-default port
+		"https://evil.example/x",                    // not allowlisted
 	}
 	for _, raw := range cases {
 		u, err := url.Parse(raw)
@@ -187,7 +187,7 @@ func TestPixivURLGuardRejectsDowngradeUserinfoPort(t *testing.T) {
 			t.Errorf("%q accepted, want reject", raw)
 		}
 	}
-	good, _ := url.Parse("https://app-api.pixiv.net/v1/search/illust")
+	good, _ := url.Parse("https://i.pximg.net/v1/search/illust")
 	if err := c.validatePixivURL(good); err != nil {
 		t.Errorf("valid URL rejected: %v", err)
 	}
@@ -214,7 +214,7 @@ func (c *Client) post(ctx context.Context, rawURL, contentType string, body []by
 		ContentType: contentType, MaxBytes: maxBytes,
 	})
 	if err != nil {
-		return nil, c.redact(err)
+		return nil, err
 	}
 	return out, nil
 }

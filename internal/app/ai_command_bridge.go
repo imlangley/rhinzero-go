@@ -156,25 +156,6 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		return ai.ToolResult{Terminal: true, Content: "draft delivered"}, nil
 	}
 	inv := aiActionInvocation(req)
-	if aiNSFWSearchIntent(req) && env.IsGroup {
-		// NSFW is private-only in code: no consent offer and no provider call in
-		// a group, regardless of who asked.
-		return a.aiActionNoWork(ctx, dispatcher, env, "Pencarian NSFW cuma bisa di private chat, bukan di grup.")
-	}
-	if aiNSFWSearchIntent(req) {
-		if deps.Confirms == nil {
-			return a.aiActionNoWork(ctx, dispatcher, env, "konfirmasi pencarian NSFW"+commands.NotReady)
-		}
-		confirmed := inv
-		confirmed.RawArgs = strings.TrimSpace("--confirm " + confirmed.RawArgs)
-		confirmed.Args = strings.Fields(confirmed.RawArgs)
-		if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiNSFWSearchPrompt(req.Source),
-			"pencarian NSFW jalan setelah lu tap.", "Ya, cari",
-			commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
-			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: confirm nsfw search: %w", err)
-		}
-		return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "confirmation sent"}, nil
-	}
 	if req.Source == "voice" {
 		ctx = commands.AIVoiceContext(ctx)
 	}
@@ -218,6 +199,9 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 			err = errors.New("app: nested action failed")
 		}
 		return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: execute action: %w", err)
+	}
+	if res.Usage && res.EffectDone {
+		return ai.ToolResult{Terminal: true, AwaitingInput: true, Content: "confirmation sent"}, nil
 	}
 	if res.Usage || res.Result == dispatch.ResultGuardRejected || res.Result == dispatch.ResultInsufficientCredits || res.Result == dispatch.ResultUnknownCommand {
 		return ai.ToolResult{Terminal: true, NoWork: true, IsError: true}, nil
@@ -458,7 +442,7 @@ func clampAISearchAmount(amount int64) int {
 func aiImageSearchSource(source string) bool {
 	switch source {
 	case "image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
-		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw":
+		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv":
 		return true
 	}
 	return false
@@ -506,45 +490,6 @@ func aiQueryWithGeser(query string, amount int) string {
 		}
 	}
 	return strings.Join(clean, " ") + " --geser " + strconv.Itoa(amount)
-}
-
-// aiNSFWSearchIntent reports a model-emitted explicit-content search request.
-// pixiv_nsfw is NSFW by definition; danbooru/waifu need the legacy --nsfw flag.
-func aiNSFWSearchIntent(req actions.Request) bool {
-	if req.Output {
-		return false
-	}
-	return aiNSFWQueryIntent(req.Source, req.RawArgs)
-}
-
-// aiNSFWQueryIntent is the shared source+query check for the direct action and
-// the picked-source resume path. Only the two legacy shapes count; a model or
-// user string can never turn into --confirm here.
-func aiNSFWQueryIntent(source, query string) bool {
-	switch source {
-	case "pixiv_nsfw":
-		return true
-	case "danbooru", "waifu":
-		for _, token := range strings.Fields(strings.ToLower(query)) {
-			if token == "--nsfw" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// aiNSFWSearchPrompt names the provider and the explicit nature of the content.
-func aiNSFWSearchPrompt(source string) string {
-	switch source {
-	case "pixiv_nsfw":
-		return "Cari karya Pixiv NSFW (R-18/eksplisit)?"
-	case "danbooru":
-		return "Cari Danbooru mode NSFW (konten eksplisit)?"
-	case "waifu":
-		return "Cari Waifu.im mode NSFW (konten eksplisit)?"
-	}
-	return "Pencarian NSFW?"
 }
 
 // aiNekoRealCatQuery reports a model-emitted `.neko` action for an

@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 229
+const localExpectedRouteCount = 231
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -997,7 +997,7 @@ func localRouteKind(name string) (component, handlerMeasured bool) {
 	switch name {
 	case "menu", "allmenu", "menuall", "about", "profile", "pricing", "affinity", "set", "game", "remind", "checklist", "memory", "listrespon", "delrespon", "setplan", "addcredit", "setaffinity", "resetcredit", "tagall", "listgc", "affinitylist", "listuser", "owner", "banned", "unbanned", "setthumb":
 		return true, true
-	case "hextorgba", "getchid", "textdoc", "smeme", "s", "soundsticker", "swm", "qc", "iqc", "triggered", "broadcast", "colong", "colongplay", "blacklist", "unblacklist", "badword", "pack", "packmeta", "docinfo", "pdftext", "docask", "setcmd", "delcmd", "setdata", "getdata", "deldata", "rhin", "resetaichat", "txt2img", "imageedit", "aipreset", "aiedit", "ai_choice", "ai_continue", "ai_confirm", "pin", "pinstik", "gis", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "pixiv_nsfw":
+	case "hextorgba", "getchid", "textdoc", "smeme", "s", "soundsticker", "swm", "qc", "iqc", "triggered", "broadcast", "colong", "colongplay", "blacklist", "unblacklist", "badword", "pack", "packmeta", "docinfo", "pdftext", "docask", "setcmd", "delcmd", "setdata", "getdata", "deldata", "rhin", "resetaichat", "txt2img", "imageedit", "aipreset", "aiedit", "ai_choice", "ai_continue", "ai_confirm", "pin", "pinstik", "gis", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "yande", "wikimedia", "wallpaper":
 		return true, false
 	}
 	return false, false
@@ -1034,7 +1034,7 @@ func localRouteCoverage(name string) (string, bool) {
 		return "BenchmarkLocalImageTransforms (512px real pixel transforms; ffmpeg encode is boundary)", false
 	case "burik":
 		return "unmeasured: corrected v1 FFmpeg pipeline supersedes old burik-level/burik-512 samples; TestBurikIntegration is functional, not latency evidence", true
-	case "gis", "pin", "pinstik", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "pixiv_nsfw":
+	case "gis", "pin", "pinstik", "pinvid", "animesearch", "safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv", "yande", "wikimedia", "wallpaper":
 		return "BenchmarkLocalSearchMemoryPagination (parser/cache/pagination; provider fetch is network boundary)", false
 	case "blacklist", "unblacklist", "badword":
 		return "BenchmarkLocalCommandParsers/badword-list (local parser/render; group WA mutation is boundary)", false

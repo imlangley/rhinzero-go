@@ -161,7 +161,7 @@ func TestW5RefSchemaAdvertisedButNotOnMenu(t *testing.T) {
 // TestW5RefManifestReconciled keeps the catalog size intact: composition adds a
 // field, never a descriptor.
 func TestW5RefManifestReconciled(t *testing.T) {
-	if len(All()) != 93+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest = %d, want 93 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	if len(All()) != 92+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest = %d, want 92 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 }

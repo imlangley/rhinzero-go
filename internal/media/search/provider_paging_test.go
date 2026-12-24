@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -112,11 +111,11 @@ func TestDanbooruPageStrideKeepsEveryItem(t *testing.T) {
 		})
 		return rhinAPIJSONResponse(r, http.StatusOK, string(body)), nil
 	})})
-	page1, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1}, false)
+	page1, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("page 1: %v", err)
 	}
-	page2, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 2}, false)
+	page2, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 2})
 	if err != nil {
 		t.Fatalf("page 2: %v", err)
 	}
@@ -127,7 +126,7 @@ func TestDanbooruPageStrideKeepsEveryItem(t *testing.T) {
 	if requests[0].Get("page") != "1" || requests[1].Get("page") != "2" {
 		t.Fatalf("page = %q/%q, want 1/2", requests[0].Get("page"), requests[1].Get("page"))
 	}
-	if requests[0].Get("source") != "danbooru" || requests[0].Get("safety") != "sfw" {
+	if requests[0].Get("source") != "danbooru" || requests[0].Get("safety") != "" {
 		t.Fatalf("danbooru options = %v", requests[0])
 	}
 }
@@ -237,117 +236,3 @@ func wantWindow(t *testing.T, label string, page1, page2 []Result, ids []int, am
 }
 
 // ── pixiv: the requested page is a FILTERED window, not a raw offset ────────
-
-// pixivRawFixture is a stable raw order where every 5th illust is R-18, so a
-// raw-offset page 2 lands on a filtered-out item and repeats a kept one (v1's
-// inherited bug).
-func pixivRawFixture() []map[string]any {
-	out := make([]map[string]any, 0, 48)
-	for i := 1; i <= 48; i++ {
-		restrict := 0
-		if i%5 == 0 {
-			restrict = 1
-		}
-		out = append(out, map[string]any{
-			"id":         1000 + i,
-			"type":       "illust",
-			"x_restrict": restrict,
-			"image_urls": map[string]any{"large": fmt.Sprintf("https://i.pximg.net/img/%d_p0.jpg", 1000+i)},
-			"user":       map[string]any{"name": "Artist"},
-			"tags":       []map[string]any{{"name": "hatsune_miku"}},
-		})
-	}
-	return out
-}
-
-func newPixivPagingClient(t *testing.T) *Client {
-	t.Helper()
-	raw := pixivRawFixture()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/auth/token":
-			w.Write([]byte(`{"response":{"access_token":"tok","expires_in":3600}}`)) //nolint:errcheck
-		case "/v1/search/illust":
-			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-			if offset >= len(raw) {
-				w.Write([]byte(`{"illusts":[]}`)) //nolint:errcheck
-				return
-			}
-			end := offset + pixivSearchPageSize
-			if end > len(raw) {
-				end = len(raw)
-			}
-			body, _ := json.Marshal(map[string]any{"illusts": raw[offset:end]})
-			w.Write(body) //nolint:errcheck
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	c := NewClient(ClientOptions{
-		Fetch:             SafeFetch,
-		PixivRefreshToken: "rt",
-		PixivAPIBase:      srv.URL,
-		PixivAuthURL:      srv.URL + "/auth/token",
-	})
-	c.pixivHosts = map[string]bool{srvHost(srv.URL): true}
-	c.httpClient = offlineClient(srv)
-	return c
-}
-
-// pixivIDs projects result titles back to the fixture ids.
-func pixivIDs(results []Result) []string {
-	out := make([]string, 0, len(results))
-	for _, r := range results {
-		out = append(out, strings.TrimPrefix(r.Source, "https://www.pixiv.net/artworks/"))
-	}
-	return out
-}
-
-// TestPixivPageIsFilteredWindow proves page 2 never repeats page 1 when the raw
-// stream has filtered-out items between kept ones, for both safe and nsfw.
-// v1 applied (page-1)*amount to the RAW offset and filtered afterwards, so its
-// page 2 overlapped page 1 (pixiv.js:311-325).
-func TestPixivPageIsFilteredWindow(t *testing.T) {
-	c := newPixivPagingClient(t)
-	for _, tc := range []struct {
-		name string
-		mode PixivMode
-	}{
-		{"safe", PixivSafe},
-		{"nsfw", PixivNSFW},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			page1, err := c.Pixiv(context.Background(), Args{Text: "hatsune miku", Amount: 2, Page: 1}, tc.mode)
-			if err != nil {
-				t.Fatalf("page 1: %v", err)
-			}
-			page2, err := c.Pixiv(context.Background(), Args{Text: "hatsune miku", Amount: 2, Page: 2}, tc.mode)
-			if err != nil {
-				t.Fatalf("page 2: %v", err)
-			}
-			if len(page1) != 2 || len(page2) != 2 {
-				t.Fatalf("pages = %d/%d, want 2/2", len(page1), len(page2))
-			}
-			seen := map[string]bool{}
-			for _, id := range pixivIDs(page1) {
-				seen[id] = true
-			}
-			for _, id := range pixivIDs(page2) {
-				if seen[id] {
-					t.Fatalf("%s page 2 repeats artwork %s: %v then %v", tc.name, id, pixivIDs(page1), pixivIDs(page2))
-				}
-			}
-			if tc.mode == PixivSafe && (pixivIDs(page1)[0] != "1001" || pixivIDs(page2)[0] != "1003") {
-				t.Fatalf("safe windows = %v/%v, want 1001,1002 then 1003,1004", pixivIDs(page1), pixivIDs(page2))
-			}
-			if tc.mode == PixivNSFW && (pixivIDs(page1)[0] != "1005" || pixivIDs(page1)[1] != "1010" || pixivIDs(page2)[0] != "1015" || pixivIDs(page2)[1] != "1020") {
-				t.Fatalf("nsfw windows = %v/%v, want 1005,1010 then 1015,1020", pixivIDs(page1), pixivIDs(page2))
-			}
-		})
-	}
-	// Exhaustion stays honest: a window past the bounded scan is empty.
-	if got, err := c.Pixiv(context.Background(), Args{Text: "hatsune miku", Amount: 2, Page: 100}, PixivSafe); err != nil || len(got) != 0 {
-		t.Fatalf("deep page = %d,%v, want empty (bounded scan)", len(got), err)
-	}
-}

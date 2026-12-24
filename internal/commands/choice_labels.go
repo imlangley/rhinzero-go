@@ -58,13 +58,16 @@ var quizTypeLabels = map[string]choiceLabel{
 }
 
 var imageSourceLabels = map[string]choiceLabel{
-	"bing":      {"Bing", "Gambar umum dari web"},
-	"wallpaper": {"Wallpaper", "Latar layar ponsel dan komputer"},
-	"yande":     {"Yande", "Ilustrasi anime, kata kunci Inggris"},
-	"konachan":  {"Konachan", "Wallpaper bergaya anime"},
-	"google":    {"Google", "Hasil gambar Google"},
 	"pinterest": {"Pinterest", "Ide dan inspirasi visual"},
-	"auto":      {"Otomatis", "Sumber dipilihkan bot"},
+	"google":    {"Google", "Hasil gambar Google"},
+	"pixiv":     {"Pixiv", "Ilustrasi anime dan manga"},
+	"danbooru":  {"Danbooru", "Fanart anime, kata kunci Inggris"},
+	"yande":     {"Yande", "Ilustrasi anime, kata kunci Inggris"},
+	"safebooru": {"Safebooru", "Fanart anime yang aman"},
+	"openverse": {"Openverse", "Foto berlisensi bebas"},
+	"wikimedia": {"Wikimedia", "Foto dan arsip Wikimedia Commons"},
+	"wallpaper": {"Wallpaper", "Latar layar ponsel dan komputer"},
+	"waifu":     {"Waifu", "Gambar waifu acak"},
 }
 
 var canvasStyleLabels = map[string]choiceLabel{

@@ -354,6 +354,11 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		costTrigger = spec.Name
 	}
 	costSpec := credits.CommandCost(spec.Name) // an alias costs what its command costs
+	if spec.PriceAs != nil {
+		if name := spec.PriceAs(env.RawArgs); name != "" {
+			costSpec = credits.CommandCost(name)
+		}
+	}
 	if freeMenuArgsMatch(spec, env.RawArgs, env.Args) {
 		// A code-owned, exact no-fetch menu word. The lease still uses the real
 		// trigger name so the ledger stays honest; its cost is the free

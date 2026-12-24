@@ -18,8 +18,7 @@ var allImageQueryActions = []string{
 	"action_waifu",
 	"action_neko",
 	"action_openimg",
-	"action_pixiv_safe",
-	"action_pixiv_nsfw",
+	"action_pixiv",
 }
 
 func TestImageQueryPlannerRequiresImageAction(t *testing.T) {
@@ -43,7 +42,7 @@ func TestImageQueryPlannerRequiresImageAction(t *testing.T) {
 }
 
 func TestImageQueryPlannerOnlyMentionsOfferedSources(t *testing.T) {
-	offered := []string{"action_image_source_chooser", "action_pinterest", "action_safebooru", "action_pixiv_safe"}
+	offered := []string{"action_image_source_chooser", "action_pinterest", "action_safebooru", "action_pixiv"}
 	block := buildImageQueryPlannerBlock(specsOf(offered...))
 	if block == "" {
 		t.Fatal("planner block empty with offered image actions")
@@ -55,9 +54,9 @@ func TestImageQueryPlannerOnlyMentionsOfferedSources(t *testing.T) {
 	}
 	for _, absent := range []string{
 		"action_pinterestvideo", "action_googleimage", "action_danbooru",
-		"action_waifu", "action_neko", "action_openimg", "action_pixiv_nsfw",
+		"action_waifu", "action_neko", "action_openimg",
 		"Pinterest Video", "Google Images", "Danbooru", "waifu.im",
-		"NekosAPI", "Openverse", "Pixiv NSFW",
+		"NekosAPI", "Openverse",
 	} {
 		if strings.Contains(block, absent) {
 			t.Errorf("block mentions unoffered source %q:\n%s", absent, block)
@@ -105,11 +104,7 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 		"NekosAPI: safe random/category only",
 		"not real cats",
 		"Openverse: factual",
-		"Pixiv Safe: character/franchise",
-		"R-18/NSFW",
-		"Pixiv NSFW: character/franchise",
-		"never invent fetish/body tags",
-		"runtime confirmation",
+		"Pixiv: character/franchise",
 	}
 	for _, want := range wants {
 		if !strings.Contains(block, want) {
@@ -160,7 +155,6 @@ func TestImageQueryPlannerChoosesSourceByPurpose(t *testing.T) {
 		"general meme/photo/scenery",
 		"anime/manga fanart",
 		"real-world/open-license",
-		"anime/manga adult artwork",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("block missing source purpose %q:\n%s", want, all)

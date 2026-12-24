@@ -426,7 +426,7 @@ func TestAIImageSearchConfirmTokens(t *testing.T) {
 			})
 			env := resetEnv(userJID, userJID, "rhin", "", "")
 			err := c.Offer(context.Background(), h.msgr, env, "Danbooru NSFW/eksplisit?", "tap Ya", "Ya",
-				ConfirmPayload{Kind: "image_search", Inv: dispatch.NestedInvocation{Command: "danbooru", RawArgs: "--confirm --geser 10 sakura --nsfw"}})
+				ConfirmPayload{Kind: "group_action", Inv: dispatch.NestedInvocation{Command: "danbooru", RawArgs: "--confirm --geser 10 sakura --nsfw"}})
 			if name == "failed_offer" {
 				if !errors.Is(err, sendErr) {
 					t.Fatalf("offer err=%v", err)

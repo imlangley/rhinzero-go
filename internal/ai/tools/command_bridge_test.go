@@ -35,9 +35,9 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	tools := NewCommandTools(func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
-	// 93 bot actions + 53 approved RhinAPI actions, minus native memory_save.
-	if len(tools) != 145 {
-		t.Fatalf("tools = %d, want 145", len(tools))
+	// 92 bot actions + 53 approved RhinAPI actions, minus native memory_save.
+	if len(tools) != 144 {
+		t.Fatalf("tools = %d, want 144", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
@@ -50,7 +50,7 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		}
 		seen[spec.Name] = true
 		wantMax := 1
-		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv_safe", "action_pixiv_nsfw", "action_sticker", "action_smeme", "action_pinsticker"}, spec.Name) {
+		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv", "action_sticker", "action_smeme", "action_pinsticker"}, spec.Name) {
 			wantMax = 2
 		}
 		if spec.MaxSuccessPerTurn != wantMax {

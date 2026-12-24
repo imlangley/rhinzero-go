@@ -289,7 +289,7 @@ func actionSuccessLimit(source string) int {
 	// can consume both searched artifacts in one turn. Every other action stays 1.
 	switch source {
 	case "googleimage", "pinterest", "pinterestvideo", "safebooru", "danbooru",
-		"waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw", "sticker", "smeme", "pinsticker":
+		"waifu", "neko", "openimg", "pixiv", "sticker", "smeme", "pinsticker":
 		return 2
 	}
 	return 1

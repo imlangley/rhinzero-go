@@ -175,7 +175,7 @@ func TestSafebooruEmptyQueryCallsNoProvider(t *testing.T) {
 
 // ── danbooru: SAFE by default, filtered even when the provider ignores it ───
 
-func TestDanbooruDropsExplicitByDefault(t *testing.T) {
+func TestDanbooruKeepsEveryRating(t *testing.T) {
 	var queries []url.Values
 	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
 		queries = append(queries, r.URL.Query())
@@ -184,12 +184,12 @@ func TestDanbooruDropsExplicitByDefault(t *testing.T) {
 			{"id":"2","title":"explicit one","url":"https://danbooru.donmai.us/posts/2","fields":{"image_url":"https://cdn.example/b.jpg","rating":"e","score":5}}
 		]},"meta":{"provider":"danbooru"}}`), nil
 	})})
-	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, false)
+	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("Danbooru: %v", err)
 	}
-	if len(got) != 1 || got[0].URL != "https://cdn.example/a.jpg" {
-		t.Fatalf("SAFE filter leaked: %+v", got)
+	if len(got) != 2 || got[0].URL != "https://cdn.example/a.jpg" {
+		t.Fatalf("results = %+v, want both ratings", got)
 	}
 	if !strings.Contains(got[0].Body, "- *Konten*: Aman") || !strings.Contains(got[0].Body, "*Skor*: 10") {
 		t.Fatalf("body = %q", got[0].Body)
@@ -198,8 +198,8 @@ func TestDanbooruDropsExplicitByDefault(t *testing.T) {
 		t.Fatal("service not called")
 	}
 	for _, q := range queries {
-		if q.Get("source") != "danbooru" || q.Get("safety") != "sfw" ||
-			!strings.HasPrefix(q.Get("q"), "rating:general ") || q.Get("page") != "1" || q.Get("limit") != "5" {
+		if q.Get("source") != "danbooru" || q.Has("safety") ||
+			strings.Contains(q.Get("q"), "rating:") || q.Get("page") != "1" || q.Get("limit") != "5" {
 			t.Fatalf("safe request = %v", q)
 		}
 	}
@@ -214,7 +214,7 @@ func TestDanbooruExplicitOptInKeepsExplicit(t *testing.T) {
 			{"id":"2","title":"explicit one","url":"https://danbooru.donmai.us/posts/2","fields":{"image_url":"https://cdn.example/b.jpg","rating":"e","score":5}}
 		]},"meta":{"provider":"danbooru"}}`), nil
 	})})
-	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, true)
+	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("Danbooru: %v", err)
 	}
@@ -579,24 +579,6 @@ func TestXTermUnconfiguredFailsTruthfully(t *testing.T) {
 	_, err := c.Pinterest(context.Background(), "anime")
 	if !errors.Is(err, ErrProviderUnavailable) || !errors.Is(err, rhinapi.ErrNotConfigured) {
 		t.Fatalf("want ErrProviderUnavailable + rhinapi.ErrNotConfigured, got %v", err)
-	}
-}
-
-// ── trust boundary: keys never leak through a transport error ──────────────
-
-func TestSecretRedactedFromProviderError(t *testing.T) {
-	c := NewClient(ClientOptions{
-		Fetch: func(context.Context, Request) ([]byte, error) {
-			return nil, errors.New("boom key=secret-key")
-		},
-		PixivRefreshToken: "secret-key",
-	})
-	_, err := c.Image(context.Background(), "https://example.test/x.jpg")
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if strings.Contains(err.Error(), "secret-key") {
-		t.Fatalf("secret leaked: %v", err)
 	}
 }
 

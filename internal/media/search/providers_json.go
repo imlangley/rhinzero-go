@@ -200,21 +200,10 @@ func rhinAPIFieldBool(fields map[string]any, key string) (bool, bool) {
 
 // ── danbooru ────────────────────────────────────────────────────────────────
 
-// danbooruRatingsAllowed is the SAFE default: only general posts leave this
-// provider unless the caller opted in explicitly.
-//
-// Security deviation from v1 (documented, not blind parity): v1 treated
-// Danbooru's single-letter "s" as safe, but modern Danbooru uses "s" for
-// sensitive ("s" is safe only on Safebooru/Moebooru). Keeping "s" here could
-// smuggle sensitive posts into a SAFE request, so it is deliberately excluded.
-// The service currently filters SAFE Danbooru to "g" only; the bot keeps the
-// broader textual general/safe forms while still failing closed.
-var danbooruRatingsAllowed = map[string]bool{"g": true, "general": true, "safe": true}
-
 // Danbooru searches via RhinAPI search.image source=danbooru. Candidate tag
 // forms are query variants (exact user intent), not provider retries; the
 // service owns provider fallback.
-func (c *Client) Danbooru(ctx context.Context, args Args, allowNSFW bool) ([]Result, error) {
+func (c *Client) Danbooru(ctx context.Context, args Args) ([]Result, error) {
 	if strings.TrimSpace(args.Text) == "" {
 		return nil, nil
 	}
@@ -224,18 +213,11 @@ func (c *Client) Danbooru(ctx context.Context, args Args, allowNSFW bool) ([]Res
 	page := max(1, args.Page)
 	var posts []rhinAPICanonicalItem
 	for _, tags := range booruCandidates(args.Text) {
-		q := tags
-		if !allowNSFW {
-			q = "rating:general " + q
-		}
 		params := url.Values{
-			"q":      {q},
+			"q":      {tags},
 			"source": {"danbooru"},
 			"page":   {strconv.Itoa(page)},
 			"limit":  {strconv.Itoa(args.Amount)},
-		}
-		if !allowNSFW {
-			params.Set("safety", "sfw")
 		}
 		var data struct {
 			Items json.RawMessage `json:"items"`
@@ -266,9 +248,6 @@ func (c *Client) Danbooru(ctx context.Context, args Args, allowNSFW bool) ([]Res
 	out := make([]Result, 0, len(posts))
 	for _, post := range posts {
 		rating := rhinAPIFieldString(post.Fields, "rating")
-		if !allowNSFW && !danbooruRatingsAllowed[strings.ToLower(rating)] {
-			continue
-		}
 		imageURL := rhinAPIFieldString(post.Fields, "image_url")
 		if !httpURL(imageURL) {
 			continue

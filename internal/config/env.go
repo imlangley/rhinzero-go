@@ -104,10 +104,9 @@ type Env struct {
 	RhinAPIAPIKey  string // RHINAPI_API_KEY
 
 	// Keys
-	XTermAPIKey       string // XTERM_API_KEY / TERMAI_API_KEY
-	XTermAPIURL       string // XTERM_API_URL / TERMAI_API_URL
-	TenorAPIKey       string // TENOR_API_KEY
-	PixivRefreshToken string // PIXIV_REFRESH_TOKEN
+	XTermAPIKey string // XTERM_API_KEY / TERMAI_API_KEY
+	XTermAPIURL string // XTERM_API_URL / TERMAI_API_URL
+	TenorAPIKey string // TENOR_API_KEY
 
 	// Observability
 	LogLevel                string        // LOG_LEVEL: debug|info|warn|error (default info)
@@ -276,10 +275,9 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		RhinAPIBaseURL: g("RHINAPI_BASE_URL"),
 		RhinAPIAPIKey:  g("RHINAPI_API_KEY"),
 
-		XTermAPIKey:       cmp.Or(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
-		XTermAPIURL:       strings.TrimSpace(cmp.Or(g("XTERM_API_URL"), g("TERMAI_API_URL"))),
-		TenorAPIKey:       g("TENOR_API_KEY"),
-		PixivRefreshToken: g("PIXIV_REFRESH_TOKEN"),
+		XTermAPIKey: cmp.Or(g("XTERM_API_KEY"), g("TERMAI_API_KEY")),
+		XTermAPIURL: strings.TrimSpace(cmp.Or(g("XTERM_API_URL"), g("TERMAI_API_URL"))),
+		TenorAPIKey: g("TENOR_API_KEY"),
 
 		LogLevel:                cmp.Or(strings.ToLower(strings.TrimSpace(g("LOG_LEVEL"))), "info"),
 		HealthReadinessCacheTTL: gd("HEALTH_READINESS_CACHE_MS", 30*time.Second),

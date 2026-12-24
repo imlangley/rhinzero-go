@@ -290,7 +290,7 @@ func TestAIActionSearchAmountBounds(t *testing.T) {
 }
 
 func TestAIActionSearchAmountDefaultsOneForAISearch(t *testing.T) {
-	for _, source := range []string{"googleimage", "pinterest", "neko", "pixiv_safe", "image_source_chooser"} {
+	for _, source := range []string{"googleimage", "pinterest", "neko", "pixiv", "image_source_chooser"} {
 		t.Run(source, func(t *testing.T) {
 			args := `{"query":"sakura"}`
 			if source == "image_source_chooser" {
@@ -319,7 +319,7 @@ func TestAIActionSearchAmountDefaultsOneForAISearch(t *testing.T) {
 func TestAIActionSearchAmountMappedSources(t *testing.T) {
 	sources := []string{
 		"pinterest", "pinterestvideo", "googleimage", "safebooru", "danbooru",
-		"waifu", "neko", "openimg", "pixiv_safe", "pixiv_nsfw",
+		"waifu", "neko", "openimg", "pixiv",
 	}
 	for _, source := range sources {
 		t.Run(source, func(t *testing.T) {
@@ -435,7 +435,7 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 		{"safebooru", "action_safebooru", `{"query":"sakura","amount":10}`, 10, -1,
 			"source=safebooru", "limit", "10", "source=safebooru", "q", "sakura"},
 		{"danbooru", "action_danbooru", `{"query":"sakura","amount":10}`, 10, -1,
-			"source=danbooru", "limit", "10", "source=danbooru", "q", "rating:general sakura"},
+			"source=danbooru", "limit", "10", "source=danbooru", "q", "sakura"},
 		{"waifu", "action_waifu", `{"query":"sakura","amount":10}`, 10, -1,
 			"source=waifu", "count", "10", "source=waifu", "tags", "sakura"},
 		{"neko", "action_neko", `{"query":"sakura","amount":10}`, 10, -1,

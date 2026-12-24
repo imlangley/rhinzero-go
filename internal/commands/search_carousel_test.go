@@ -950,46 +950,6 @@ func TestSearchCarouselPinPagination(t *testing.T) {
 	}
 }
 
-func TestSearchCarouselDanbooruNextKeepsNSFWFlags(t *testing.T) {
-	t.Setenv("RHINZERO_BATCH_STYLE", "")
-	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
-	media := &carouselMedia{fakeMedia: &fakeMedia{}}
-	reg, deps := newSearchHarness(t, client, media)
-	var sent []*waE2E.Message
-	withPagerSender(deps, &sent, nil)
-
-	owner := func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true }
-	if _, err := runSearch(t, reg, media, "danbooru", "miku --nsfw --confirm", pagerOpts, owner); err != nil {
-		t.Fatalf("danbooru: %v", err)
-	}
-	if len(sent) != 1 {
-		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
-	}
-	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw --confirm") {
-		t.Fatalf("Next id = %q, want the NSFW flags preserved", got)
-	}
-}
-
-func TestSearchCarouselPixivNSFWNextKeepsConfirm(t *testing.T) {
-	t.Setenv("RHINZERO_BATCH_STYLE", "")
-	client := &fakeSearchClient{pixivResults: pagerResults(5), imageBytes: tinySearchPNG(t)}
-	media := &carouselMedia{fakeMedia: &fakeMedia{}}
-	reg, deps := newSearchHarness(t, client, media)
-	var sent []*waE2E.Message
-	withPagerSender(deps, &sent, nil)
-
-	if _, err := runConfirmedSearch(t, reg, media, "pixiv_nsfw", "miku --confirm", pagerOpts); err != nil {
-		t.Fatalf("pixiv_nsfw: %v", err)
-	}
-	if len(sent) != 1 {
-		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
-	}
-	got := carouselNextIDOf(t, carouselCards(t, sent[0]))
-	if !strings.Contains(got, "--confirm") || strings.Contains(got, "--nsfw") {
-		t.Fatalf("Next id = %q, want only --confirm", got)
-	}
-}
-
 func TestSearchCarouselWaifuNextKeepsNSFWFlags(t *testing.T) {
 	t.Setenv("RHINZERO_BATCH_STYLE", "")
 	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
@@ -998,14 +958,14 @@ func TestSearchCarouselWaifuNextKeepsNSFWFlags(t *testing.T) {
 	var sent []*waE2E.Message
 	withPagerSender(deps, &sent, nil)
 
-	if _, err := runSearch(t, reg, media, "waifu", "waifu --nsfw --confirm", pagerOpts); err != nil {
+	if _, err := runSearch(t, reg, media, "waifu", "waifu --nsfw", pagerOpts); err != nil {
 		t.Fatalf("waifu: %v", err)
 	}
 	if len(sent) != 1 {
 		t.Fatalf("interactive sends = %d, want the carousel only", len(sent))
 	}
-	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw --confirm") {
-		t.Fatalf("Next id = %q, want the NSFW flags preserved", got)
+	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); !strings.Contains(got, "--nsfw") {
+		t.Fatalf("Next id = %q, want the NSFW flag preserved", got)
 	}
 }
 
@@ -1025,27 +985,6 @@ func TestSearchCarouselNekoSendsCarousel(t *testing.T) {
 	}
 	if got := carouselNextIDOf(t, carouselCards(t, sent[0])); got != ".neko --geser 5 --page 2" {
 		t.Fatalf("Next id = %q", got)
-	}
-}
-
-// TestSearchCarouselNSFWWithoutConfirmBuildsNothing pins the gate order: an
-// unconfirmed NSFW request is refused before any card is prepared.
-func TestSearchCarouselNSFWWithoutConfirmBuildsNothing(t *testing.T) {
-	t.Setenv("RHINZERO_BATCH_STYLE", "")
-	client := &fakeSearchClient{results: pagerResults(5), imageBytes: tinySearchPNG(t)}
-	media := &carouselMedia{fakeMedia: &fakeMedia{}}
-	reg, deps := newSearchHarness(t, client, media)
-	var sent []*waE2E.Message
-	withPagerSender(deps, &sent, nil)
-
-	owner := func(_ *ingest.Envelope, cc *dispatch.CommandContext) { cc.IsOwner = true }
-	_, err := runSearch(t, reg, media, "danbooru", "miku --nsfw", pagerOpts, owner)
-	var ue *dispatch.UsageError
-	if !errors.As(err, &ue) {
-		t.Fatalf("err = %v, want UsageError", err)
-	}
-	if len(sent) != 0 || media.leaves != 0 {
-		t.Fatalf("unconfirmed NSFW sent carousel: sends=%d leaves=%d", len(sent), media.leaves)
 	}
 }
 

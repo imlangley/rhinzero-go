@@ -165,6 +165,9 @@ type RouteSpec struct {
 	// trigger. A charged fetch must never opt in by prefix — list only its
 	// exact no-fetch words. A caller-supplied cost override still wins.
 	FreeMenuArgs []string
+	// PriceAs names the command whose price applies for these args, for a route
+	// that forwards to other commands. Empty keeps this route's price.
+	PriceAs func(rawArgs string) string
 	// Usage lists exact invocation shapes owned by the handler, e.g.
 	// "{c}remind 1m tes". {c} is replaced with the live invoke prefix. It is
 	// display-only metadata for capability tutorials; it never changes dispatch.

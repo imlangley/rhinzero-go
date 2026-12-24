@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -41,11 +42,93 @@ func isConfirmedSearch(ctx context.Context) bool {
 	return confirmed
 }
 
+// confirmGroupImage is an image search a group admin or the owner approves for
+// whoever asked.
+const confirmGroupImage = "group_image"
+
+// grantTTL is how long one approval keeps covering that query's "Lagi".
+const grantTTL = 30 * time.Minute
+
+func (c *Confirms) grant(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.grants == nil {
+		c.grants = make(map[string]time.Time)
+	}
+	now := time.Now()
+	for k, exp := range c.grants {
+		if now.After(exp) {
+			delete(c.grants, k)
+		}
+	}
+	if len(c.grants) < aiConfirmMax {
+		c.grants[key] = now.Add(grantTTL)
+	}
+}
+
+func (c *Confirms) granted(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Before(c.grants[key])
+}
+
+// mayTap checks a group image prompt BEFORE it is consumed: a member without
+// the right to approve must not use it up. The asker may still cancel.
+func (c *Confirms) mayTap(ctx context.Context, cc *dispatch.CommandContext, token string) error {
+	c.mu.Lock()
+	e := c.pending[token]
+	c.mu.Unlock()
+	if e == nil || e.kind != confirmGroupImage || c.deps.actorIsGroupAdmin(ctx, cc) {
+		return nil
+	}
+	if e.action == "cancel" && e.scope == confirmScope(cc.Envelope) {
+		return nil
+	}
+	return &dispatch.UsageError{Message: "cuma admin grup atau owner bot yang bisa nyetujuin ini."}
+}
+
 // ConfirmPayload is the trusted action a Ya tap must run.
 type ConfirmPayload struct {
 	Kind  string // "reset_bulk" | "group_action" | "image_search"
 	Scope string // reset_bulk: "private_all" | "group_all"
 	Inv   dispatch.NestedInvocation
+}
+
+// actorIsGroupAdmin resolves admin state for the CURRENT actor on a route that
+// is not AdminOnly: the dispatcher fills cc.IsGroupAdmin only for AdminOnly
+// routes, so a conditionally-NSFW search route must resolve it here instead of
+// receiving a silently false flag. The check is roster-based on the trusted
+// inbound identity pair (the canonical sender JID this stanza resolved plus the
+// LID WhatsApp paired with it) - never a digit or namespace guess. Owner and
+// metadata failure both stay fail-closed for non-owners.
+func (d *Deps) actorIsGroupAdmin(ctx context.Context, cc *dispatch.CommandContext) bool {
+	if cc.IsOwner || cc.IsGroupAdmin {
+		return true
+	}
+	if d == nil || d.GroupLister == nil || !cc.Envelope.IsGroup || cc.Envelope.ChatJID == "" {
+		return false
+	}
+	detail, err := d.GroupLister.GroupInfo(ctx, cc.Envelope.ChatJID, cc.Envelope.SenderJID)
+	// Same trust bar as the AI reset guard (ai_cmds.go:846): a detail that is
+	// not provably for THIS group fails closed.
+	if err != nil || detail.JID == "" || detail.JID != cc.Envelope.ChatJID {
+		if err != nil {
+			slog.Warn("confirm_group_admin_check_failed", "err", err.Error())
+		}
+		return false
+	}
+	if detail.IsUserAdmin {
+		return true
+	}
+	// Exact identity match only: the canonical sender JID this stanza resolved
+	// and the LID WhatsApp paired with it. Never compare bare digits across the
+	// PN/LID namespaces.
+	for _, admin := range detail.Admins {
+		if admin == cc.Envelope.SenderJID || (cc.Envelope.SenderLID != "" && admin == cc.Envelope.SenderLID) {
+			return true
+		}
+	}
+	return false
 }
 
 // Confirms owns the pending confirmations. Deps is read only; the parent
@@ -56,6 +139,7 @@ type Confirms struct {
 
 	mu      sync.Mutex
 	pending map[string]*confirmEntry
+	grants  map[string]time.Time
 }
 
 type confirmEntry struct {
@@ -84,7 +168,7 @@ func (c *Confirms) SetGroupExecutor(fn func(context.Context, dispatch.NestedInvo
 func (c *Confirms) Register(reg *dispatch.Registry) error {
 	return reg.Register(dispatch.RouteSpec{
 		Name: "ai_confirm", Category: "ai", Hidden: true,
-		Description: "konfirmasi sekali pakai (reset massal / aksi grup / pencarian NSFW)",
+		Description: "konfirmasi sekali pakai (reset massal / aksi grup / pencarian gambar)",
 		Handler:     c.confirmHandler(),
 	})
 }
@@ -119,7 +203,7 @@ func (c *Confirms) Offer(ctx context.Context, _ dispatch.ReplyMessenger, env ing
 	if err != nil {
 		return err
 	}
-	cancelToken, err := c.addEntry(env, group, "cancel", ConfirmPayload{})
+	cancelToken, err := c.addEntry(env, group, "cancel", ConfirmPayload{Kind: payload.Kind})
 	if err != nil {
 		c.drop(group)
 		return err
@@ -184,7 +268,9 @@ func (c *Confirms) takeEntry(env ingest.Envelope, token string) (*confirmEntry, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.pending[token]
-	if !ok || e.scope != scope || !time.Now().Before(e.exp) {
+	// A group image prompt is shared by the chat; mayTap has checked the actor.
+	shared := ok && e.kind == confirmGroupImage && strings.HasPrefix(e.scope, env.ChatJID+":")
+	if !ok || (e.scope != scope && !shared) || !time.Now().Before(e.exp) {
 		return nil, &dispatch.UsageError{Message: "konfirmasinya ga dikenal atau udah kedaluwarsa."}
 	}
 	delete(c.pending, token)
@@ -217,6 +303,9 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 		if len(cc.Envelope.Args) > 0 {
 			arg = strings.TrimSpace(cc.Envelope.Args[0])
 		}
+		if err := c.mayTap(ctx, cc, arg); err != nil {
+			return err
+		}
 		e, err := c.takeEntry(cc.Envelope, arg)
 		if err != nil {
 			return err
@@ -245,13 +334,11 @@ func (c *Confirms) confirmHandler() dispatch.HandlerFunc {
 			}
 			cc.MarkEffect()
 			return nil
-		case "image_search":
-			// The stored invocation already carries --confirm and the resolved
-			// amount; owner/admin/provider guards re-run inside the nested
-			// dispatch on this fresh click frame. The consent marker tells the
-			// child it may run the provider without offering again.
+		case confirmGroupImage:
+			// The stored invocation runs as the asker (inv.As), so their guards
+			// and credits apply. The marker stops it from asking again.
 			if c.executor == nil {
-				return &dispatch.UsageError{Message: "pencarian NSFW belum bisa jalan dari tombol ini."}
+				return &dispatch.UsageError{Message: "pencariannya belum bisa jalan dari tombol ini."}
 			}
 			if err := c.executor(withConfirmedSearch(ctx), e.inv); err != nil {
 				return err

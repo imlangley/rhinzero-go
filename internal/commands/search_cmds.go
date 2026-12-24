@@ -2,7 +2,7 @@
 // .pin/.pinterest/.pinterestsearch, .pinstik family, .gis/.image/.gimage/
 // .googleimage/.gimg/.googleimg, .pinvid family, .animesearch, .safebooru/
 // .booru, .danbooru, .waifu/.waifuim, .neko/.nekos, .openimg/.openverse,
-// .pixiv/.pixiv_safe, .pixiv_nsfw.
+// .pixiv/.pixiv_safe, .yande, .wikimedia, .wallpaper (image_sources.go).
 //
 // Output shape is minimal and text-first: carousel is the default image batch
 // (see search_carousel.go) and the album/sequential path is its fallback. Each
@@ -37,6 +37,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/search"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -53,11 +54,11 @@ type SearchClient interface {
 	PinterestVideoDownload(ctx context.Context, pinURL string) (string, error)
 	GoogleImages(ctx context.Context, text string) ([]string, error)
 	Safebooru(ctx context.Context, args search.Args) ([]search.Result, error)
-	Danbooru(ctx context.Context, args search.Args, allowNSFW bool) ([]search.Result, error)
+	Danbooru(ctx context.Context, args search.Args) ([]search.Result, error)
 	WaifuIm(ctx context.Context, args search.Args, allowNSFW bool) ([]search.Result, error)
 	Neko(ctx context.Context, args search.Args) ([]search.Result, error)
 	Openverse(ctx context.Context, args search.Args) ([]search.Result, error)
-	Pixiv(ctx context.Context, args search.Args, mode search.PixivMode) ([]search.Result, error)
+	ImageSearch(ctx context.Context, args search.Args, source string) ([]search.Result, error)
 	PixivImage(ctx context.Context, rawURL string) ([]byte, error)
 	TraceMoe(ctx context.Context, imageBytes []byte) ([]search.AnimeMatch, error)
 	Image(ctx context.Context, rawURL string) ([]byte, error)
@@ -368,17 +369,18 @@ func (m *searchMemory) dropOldest() bool {
 // A nil client is allowed: every route stays registered and answers the
 // "belum siap" usage hint instead of failing boot.
 func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchClient) error {
-	sc := &searchCmds{deps: deps, client: client, mem: newSearchMemory()}
+	sc := newSearchCmds(deps, client)
+	handlers := sc.sourceHandlers()
 	specs := []dispatch.RouteSpec{
 		{Name: "pin", Aliases: []string{"pinterest", "pinterestsearch"},
 			Category: "search", Description: "Cari gambar Pinterest",
-			Handler: sc.pinterestCmd()},
+			Handler: handlers["pin"]},
 		{Name: "pinstik", Aliases: []string{"pinstick", "pinstiker", "pinsticker"},
 			Category: "search", Description: "Jadikan gambar Pinterest stiker",
 			Handler: sc.pinstikCmd()},
 		{Name: "gis", Aliases: []string{"image", "gimage", "googleimage", "gimg", "googleimg"},
 			Category: "search", Description: "Cari gambar Google",
-			Handler: sc.googleImageCmd()},
+			Handler: handlers["gis"]},
 		{Name: "pinvid", Aliases: []string{"pinterestvid", "pinterestvideo"},
 			Category: "search", Description: "Cari video Pinterest",
 			Handler: sc.pinterestVideoCmd()},
@@ -387,25 +389,31 @@ func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchCli
 			Handler:     sc.animeSearchCmd()},
 		{Name: "safebooru", Aliases: []string{"booru"},
 			Category: "search", Description: "Cari ilustrasi Safebooru",
-			Handler: sc.safebooruCmd()},
+			Handler: handlers["safebooru"]},
 		{Name: "danbooru", Category: "search",
 			Description: "Cari ilustrasi Danbooru",
-			Handler:     sc.danbooruCmd()},
+			Handler:     handlers["danbooru"]},
 		{Name: "waifu", Aliases: []string{"waifuim"},
 			Category: "search", Description: "Gambar waifu acak",
-			Handler: sc.waifuCmd()},
+			Handler: handlers["waifu"]},
 		{Name: "neko", Aliases: []string{"nekos"},
 			Category: "search", Description: "Gambar neko acak",
 			Handler: sc.nekoCmd()},
 		{Name: "openimg", Aliases: []string{"openverse"},
 			Category: "search", Description: "Cari gambar berlisensi bebas",
-			Handler: sc.openverseCmd()},
+			Handler: handlers["openimg"]},
 		{Name: "pixiv", Aliases: []string{"pixiv_safe"},
 			Category: "search", Description: "Cari ilustrasi Pixiv",
-			Handler: sc.pixivCmd(search.PixivSafe)},
-		{Name: "pixiv_nsfw", Category: "search",
-			Description: "Cari ilustrasi dewasa Pixiv",
-			Handler:     sc.pixivCmd(search.PixivNSFW)},
+			Handler: handlers["pixiv"]},
+		{Name: "yande", Category: "search",
+			Description: "Cari ilustrasi Yande",
+			Handler:     handlers["yande"]},
+		{Name: "wikimedia", Category: "search",
+			Description: "Cari gambar Wikimedia Commons",
+			Handler:     handlers["wikimedia"]},
+		{Name: "wallpaper", Category: "search",
+			Description: "Cari wallpaper",
+			Handler:     handlers["wallpaper"]},
 	}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
@@ -438,48 +446,15 @@ func interactiveTap(raw *waE2E.Message) bool {
 		raw.GetListResponseMessage() != nil || raw.GetTemplateButtonReplyMessage() != nil
 }
 
-// actorIsGroupAdmin resolves admin state for the CURRENT actor on a route that
-// is not AdminOnly: the dispatcher fills cc.IsGroupAdmin only for AdminOnly
-// routes, so a conditionally-NSFW search route must resolve it here instead of
-// receiving a silently false flag. The check is roster-based on the trusted
-// inbound identity pair (the canonical sender JID this stanza resolved plus the
-// LID WhatsApp paired with it) - never a digit or namespace guess. Owner and
-// metadata failure both stay fail-closed for non-owners.
-func (sc *searchCmds) actorIsGroupAdmin(ctx context.Context, cc *dispatch.CommandContext) bool {
-	if cc.IsOwner || cc.IsGroupAdmin {
-		return true
-	}
-	if sc.deps == nil || sc.deps.GroupLister == nil || !cc.Envelope.IsGroup || cc.Envelope.ChatJID == "" {
-		return false
-	}
-	detail, err := sc.deps.GroupLister.GroupInfo(ctx, cc.Envelope.ChatJID, cc.Envelope.SenderJID)
-	// Same trust bar as the AI reset guard (ai_cmds.go:846): a detail that is
-	// not provably for THIS group fails closed.
-	if err != nil || detail.JID == "" || detail.JID != cc.Envelope.ChatJID {
-		if err != nil {
-			slog.Warn("search_group_admin_check_failed", "err", err.Error())
-		}
-		return false
-	}
-	if detail.IsUserAdmin {
-		return true
-	}
-	// Exact identity match only: the canonical sender JID this stanza resolved
-	// and the LID WhatsApp paired with it. Never compare bare digits across the
-	// PN/LID namespaces.
-	for _, admin := range detail.Admins {
-		if admin == cc.Envelope.SenderJID || (cc.Envelope.SenderLID != "" && admin == cc.Envelope.SenderLID) {
-			return true
-		}
-	}
-	return false
-}
-
 // failProvider classifies a provider error the same way for every family. A
 // missing provider configuration (ErrProviderUnavailable) is a typed no-work
 // outcome: full refund, one hint, NO MarkMediaFailed. Any other error is a real
 // failure the dispatcher refunds with the media ratio.
 func failProvider(cc *dispatch.CommandContext, label, reason string, err error) error {
+	var apiErr *rhinapi.Error
+	if errors.As(err, &apiErr) && apiErr.Code == "blocked" {
+		return &dispatch.UsageError{Message: "kata kunci itu diblokir, coba yang lain ya."}
+	}
 	if errors.Is(err, search.ErrProviderUnavailable) {
 		return unavailable()
 	}
@@ -1600,61 +1575,13 @@ func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
 
 // ── .danbooru ──────────────────────────────────────────────────────────────
 
-// danbooruCmd ports v1 search.js:945-1032 with the same safety posture: SAFE
-// by default, and R-18 output only after an explicit `--nsfw --confirm` from an
-// owner or group admin. v1 asked for the confirmation interactively; here the
-// flag IS the confirmation, so no pending-state is invented.
 func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("cari gambar anime/fanart dari Danbooru",
-			prefix+"danbooru hatsune miku",
-			prefix+"danbooru hatsune miku --nsfw --confirm (R-18, owner/admin)")
-		if !sc.ready() {
-			return unavailable()
-		}
-		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
-		if q.Text == "" {
-			return &dispatch.UsageError{Message: usageText}
-		}
-		// SAFE by default. R-18 is an explicit opt-in: `--nsfw` AND
-		// owner/admin AND `--confirm`. `--confirm` alone is not an NSFW
-		// request, so a plain safe search never needs it.
-		allowNSFW := false
-		if q.NSFW {
-			// NSFW is private-only in code. A group request is refused before any
-			// roster lookup, consent prompt or provider call, even for an admin.
-			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
-			}
-			// v1 search.js:949 gates private use to owner/admin. The route is not
-			// AdminOnly, so cc.IsGroupAdmin is never filled here; resolve the
-			// trusted roster state instead (re-checked on every tap replay).
-			if !sc.actorIsGroupAdmin(ctx, cc) {
-				return &dispatch.UsageError{Message: "mode R-18 cuma bisa dipakai owner bot atau admin grup."}
-			}
-			if !q.Confirm {
-				return &dispatch.UsageError{Message: "mode ini bisa nunjukin konten NSFW/eksplisit. Tambahin `--confirm` kalau mau lanjut."}
-			}
-			allowNSFW = true
-		}
-		results, err := sc.client.Danbooru(ctx, q.Args(), allowNSFW)
-		if err != nil {
-			return failProvider(cc, "danbooru", "", err)
-		}
-		if len(results) == 0 {
-			return &dispatch.UsageError{Message: "ga nemu gambar yang cocok."}
-		}
-		extra := ""
-		if allowNSFW {
-			extra = "--nsfw --confirm"
-		}
-		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, "Danbooru", "Danbooru", q.Text, results, 0, searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount, 0); err != nil {
-			return fmt.Errorf("danbooru: %w", err)
-		}
-		return nil
+		return sc.imageResults(ctx, cc, "Danbooru", func(prefix string) string {
+			return searchUsage("cari gambar anime/fanart dari Danbooru", prefix+"danbooru hatsune miku", prefix+"danbooru hatsune miku --geser 10")
+		}, func(ctx context.Context, args search.Args) ([]search.Result, error) {
+			return sc.client.Danbooru(ctx, args)
+		})
 	}
 }
 
@@ -1666,23 +1593,16 @@ func (sc *searchCmds) waifuCmd() dispatch.HandlerFunc {
 			return unavailable()
 		}
 		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
-		// v1 warns before NSFW and needs an explicit confirmation
-		// (search.js:1046-1060); --nsfw --confirm is that opt-in.
-		allowNSFW := false
-		if q.NSFW {
-			// NSFW is private-only in code; a group request never reaches the
-			// consent step or the provider.
-			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
+		// waifu.im answers either safe or adult results, so adult stays opt-in.
+		allowNSFW := q.NSFW
+		if allowNSFW {
+			if ok, err := sc.allowRisky(ctx, cc, q.Text, q.Page); !ok {
+				return err
 			}
-			if !q.Confirm {
-				return &dispatch.UsageError{Message: "mode NSFW bisa nunjukin konten eksplisit. tambahin `--confirm` kalau mau lanjut ya."}
-			}
-			allowNSFW = true
 		}
 		extra := ""
 		if allowNSFW {
-			extra = "--nsfw --confirm"
+			extra = "--nsfw"
 		}
 		return sc.randomResults(ctx, cc, "Waifu.im", q, extra, func(ctx context.Context, args search.Args) ([]search.Result, error) {
 			return sc.client.WaifuIm(ctx, args, allowNSFW)
@@ -1717,85 +1637,5 @@ func (sc *searchCmds) openverseCmd() dispatch.HandlerFunc {
 			func(ctx context.Context, args search.Args) ([]search.Result, error) {
 				return sc.client.Openverse(ctx, args)
 			})
-	}
-}
-
-// ── .pixiv / .pixiv_safe / .pixiv_nsfw ─────────────────────────────────────
-
-func (sc *searchCmds) pixivCmd(mode search.PixivMode) dispatch.HandlerFunc {
-	nsfw := mode == search.PixivNSFW
-	description := "cari artwork safe dari Pixiv"
-	title := "Pixiv Safe"
-	if nsfw {
-		description = "cari artwork NSFW dari Pixiv"
-		title = "Pixiv NSFW"
-	}
-	usageText := func(prefix string) string {
-		if nsfw {
-			return searchUsage(description, prefix+"pixiv_nsfw hatsune miku")
-		}
-		return searchUsage(description, prefix+"pixiv_safe hatsune miku", prefix+"pixiv hatsune miku --geser 10")
-	}
-	emptyText := "ga nemu artwork safe yang cocok."
-	if nsfw {
-		emptyText = "ga nemu artwork NSFW yang cocok."
-	}
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		prefix := menuPrefix(cc.Envelope.Prefix)
-		if !sc.ready() {
-			return unavailable()
-		}
-		q := search.ParseArgs(stripBatchFlags(cc.Envelope.RawArgs), search.DefaultAmount)
-		if q.Text == "" {
-			return &dispatch.UsageError{Message: usageText(prefix)}
-		}
-		if nsfw {
-			// NSFW is private-only in code: a group request is refused before any
-			// consent prompt or provider call, even for an admin.
-			if cc.Envelope.IsGroup {
-				return &dispatch.UsageError{Message: "mode NSFW cuma bisa di chat private ya, bukan di grup."}
-			}
-			// Every fresh request needs one Ya/Batal tap, even when the legacy
-			// --confirm flag or an interactive frame type is present. Only the
-			// trusted confirmed child (the Ya tap itself) may reach the provider;
-			// a pager tap is a new request and asks again.
-			if !isConfirmedSearch(ctx) {
-				if sc.deps == nil || sc.deps.Confirms == nil || sc.deps.InteractiveSender == nil {
-					return &dispatch.UsageError{Message: "konfirmasi Pixiv NSFW-nya" + NotReady}
-				}
-				rawArgs := fmt.Sprintf("%s --geser %d --page %d --confirm", q.Text, q.Amount, q.Page)
-				inv := dispatch.NestedInvocation{
-					Command: "pixiv_nsfw", RawArgs: rawArgs, Args: strings.Fields(rawArgs),
-				}
-				if err := sc.deps.Confirms.Offer(ctx, cc.Reply, cc.Envelope,
-					"Cari artwork Pixiv NSFW (R-18/eksplisit)?",
-					"pencarian NSFW bakal jalan setelah lu tap", "Ya, cari",
-					ConfirmPayload{Kind: "image_search", Inv: inv}); err != nil {
-					return err
-				}
-				// The prompt is out; refund this offer frame in full so the
-				// confirmed child is the single 5-credit charge (ai_confirm is 0).
-				return &dispatch.UsageError{}
-			}
-		}
-		results, err := sc.client.Pixiv(ctx, q.Args(), mode)
-		if err != nil {
-			// A missing refresh token is a configuration no-work outcome, not
-			// a command failure: refund and say so without burning credit.
-			return failProvider(cc, "pixiv", "PIXIV_REFRESH_TOKEN belum di-set", err)
-		}
-		if len(results) == 0 {
-			return &dispatch.UsageError{Message: emptyText}
-		}
-		extra := ""
-		if nsfw {
-			extra = "--confirm"
-		}
-		if _, _, err := sc.sendImageBatchWithStyle(ctx, cc, title, title, q.Text, results, 0, searchPager{
-			text: q.Text, amount: q.Amount, page: q.Page, extra: extra,
-		}, len(results) >= q.Amount, 0); err != nil {
-			return fmt.Errorf("pixiv: %w", err)
-		}
-		return nil
 	}
 }

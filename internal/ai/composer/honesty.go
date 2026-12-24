@@ -184,7 +184,7 @@ var capabilityGuideGroups = []capabilityGroup{
 		{"action_googleimage", "Google"}, {"action_safebooru", "Safebooru"},
 		{"action_danbooru", "Danbooru"}, {"action_waifu", "waifu"},
 		{"action_neko", "neko"}, {"action_openimg", "Openverse"},
-		{"action_pixiv_safe", "Pixiv"}, {"action_pixiv_nsfw", "Pixiv NSFW"},
+		{"action_pixiv", "Pixiv"},
 	}, "; NSFW perlu konfirmasi."},
 	{"Olah media", []capabilityItem{
 		{"action_sticker", "stiker"}, {"action_smeme", "meme"}, {"action_soundsticker", "sound sticker"},

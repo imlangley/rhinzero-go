@@ -18,7 +18,7 @@ func TestRhinAPIPublicMissingItemsFails(t *testing.T) {
 		call func(*Client) error
 	}{
 		{"danbooru", func(c *Client) error {
-			_, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1}, false)
+			_, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1})
 			return err
 		}},
 		{"openverse", func(c *Client) error {
@@ -57,7 +57,7 @@ func TestRhinAPIPublicTypedErrorsNilCanceled(t *testing.T) {
 		call func(*Client) error
 	}{
 		{"danbooru", func(c *Client) error {
-			_, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1}, false)
+			_, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1})
 			return err
 		}},
 		{"openverse", func(c *Client) error {
@@ -115,7 +115,7 @@ func TestRhinAPIPublicTypedErrorsNilCanceled(t *testing.T) {
 	if _, err := canceled.Neko(ctx, Args{Amount: 3}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled neko err = %v, want context.Canceled", err)
 	}
-	if _, err := canceled.Danbooru(ctx, Args{Text: "miku", Amount: 5, Page: 1}, false); !errors.Is(err, context.Canceled) {
+	if _, err := canceled.Danbooru(ctx, Args{Text: "miku", Amount: 5, Page: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled danbooru err = %v, want context.Canceled", err)
 	}
 }
@@ -319,7 +319,7 @@ func TestRhinAPIDanbooruErrorsDoNotRetryVariants(t *testing.T) {
 				calls++
 				return rhinAPIJSONResponse(r, tc.status, tc.body), nil
 			})})
-			_, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, false)
+			_, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
 			if calls != 1 {
 				t.Fatalf("candidate calls = %d, want 1 (errors must not retry variants)", calls)
 			}
@@ -337,29 +337,6 @@ func TestRhinAPIDanbooruErrorsDoNotRetryVariants(t *testing.T) {
 	}
 }
 
-func TestRhinAPIDanbooruSensitiveRatingRejectedByDefault(t *testing.T) {
-	body := `{"data":{"items":[
-		{"id":"s","title":"sensitive","url":"https://danbooru.donmai.us/posts/s","fields":{"image_url":"https://cdn.example/s.jpg","rating":"s","score":1}},
-		{"id":"g","title":"general","url":"https://danbooru.donmai.us/posts/g","fields":{"image_url":"https://cdn.example/g.jpg","rating":"g","score":1}}
-	]},"meta":{"provider":"danbooru"}}`
-	c := NewClient(ClientOptions{RhinAPI: newRhinAPITestClient(t, func(r *http.Request) (*http.Response, error) {
-		return rhinAPIJSONResponse(r, http.StatusOK, body), nil
-	})})
-	got, err := c.Danbooru(context.Background(), Args{Text: "miku", Amount: 5, Page: 1}, false)
-	if err != nil {
-		t.Fatalf("Danbooru: %v", err)
-	}
-	if len(got) != 1 || got[0].URL != "https://cdn.example/g.jpg" {
-		t.Fatalf("modern Danbooru s=sensitive leaked in SAFE mode: %+v", got)
-	}
-	if got[0].Body != "- *Konten*: Aman\n- *Skor*: 1\n- *Tag*: general" {
-		t.Fatalf("body = %q", got[0].Body)
-	}
-	if ratingLabel("s") != "sensitive" || ratingLabel("q") != "questionable" || ratingLabel("g") != "safe" {
-		t.Fatalf("rating taxonomy regression: s=%q q=%q g=%q", ratingLabel("s"), ratingLabel("q"), ratingLabel("g"))
-	}
-}
-
 func TestRhinAPIDanbooruEmptyVariantContinuesToValidVariant(t *testing.T) {
 	var calls int
 	var queries []string
@@ -373,7 +350,7 @@ func TestRhinAPIDanbooruEmptyVariantContinuesToValidVariant(t *testing.T) {
 			{"id":"1","title":"safe one","url":"https://danbooru.donmai.us/posts/1","fields":{"image_url":"https://cdn.example/a.jpg","rating":"g","score":1}}
 		]},"meta":{"provider":"danbooru"}}`), nil
 	})})
-	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1}, false)
+	got, err := c.Danbooru(context.Background(), Args{Text: "hatsune miku", Amount: 5, Page: 1})
 	if err != nil {
 		t.Fatalf("Danbooru: %v", err)
 	}
@@ -383,7 +360,7 @@ func TestRhinAPIDanbooruEmptyVariantContinuesToValidVariant(t *testing.T) {
 	if calls != 3 || len(queries) != 3 {
 		t.Fatalf("calls = %d queries=%v, want all 3 multiword variants on valid empty/partial success", calls, queries)
 	}
-	if queries[0] != "rating:general hatsune_miku" || queries[1] != "rating:general miku_hatsune" {
+	if queries[0] != "hatsune_miku" || queries[1] != "miku_hatsune" {
 		t.Fatalf("query variants = %v", queries)
 	}
 }

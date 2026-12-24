@@ -639,7 +639,7 @@ func (o *AIOutputs) Execute(ctx context.Context, reply dispatch.ReplyMessenger, 
 		sections := cfg.Sections
 		switch cmd {
 		case "image_source_chooser":
-			sections = imageSourceSections(env.IsGroup)
+			sections = imageSourceSections()
 		case "download_platform_list":
 			sections = downloadPlatformSections()
 		}
@@ -843,18 +843,9 @@ func sourceDownloadURL(env ingest.Envelope) string {
 	return ""
 }
 
-// imageSourceSections is the fixed chooser menu. NSFW-only rows are omitted in
-// a group chat because NSFW search is private-only in code.
-func imageSourceSections(group bool) []aiOutputSection {
-	art := []aiOutputRow{
-		{Title: "Safebooru", ID: "imgsrc_safebooru"},
-		{Title: "Danbooru", ID: "imgsrc_danbooru"},
-		{Title: "Pixiv Safe", ID: "imgsrc_pixiv_safe"},
-	}
-	if !group {
-		art = append(art, aiOutputRow{Title: "Pixiv NSFW", ID: "imgsrc_pixiv_nsfw"})
-	}
-	art = append(art, aiOutputRow{Title: "Neko", ID: "imgsrc_neko"})
+// imageSourceSections is the fixed chooser menu. Sources that can show adult
+// content ask a group admin first, in their own command.
+func imageSourceSections() []aiOutputSection {
 	return []aiOutputSection{
 		{Title: "Pencarian umum", Rows: []aiOutputRow{
 			{Title: "Pinterest", ID: "imgsrc_pinterest"},
@@ -862,7 +853,12 @@ func imageSourceSections(group bool) []aiOutputSection {
 			{Title: "Google Image", ID: "imgsrc_googleimage"},
 			{Title: "Openverse", ID: "imgsrc_openimg"},
 		}},
-		{Title: "Ilustrasi dan anime", Rows: art},
+		{Title: "Ilustrasi dan anime", Rows: []aiOutputRow{
+			{Title: "Safebooru", ID: "imgsrc_safebooru"},
+			{Title: "Danbooru", ID: "imgsrc_danbooru"},
+			{Title: "Pixiv", ID: "imgsrc_pixiv"},
+			{Title: "Neko", ID: "imgsrc_neko"},
+		}},
 	}
 }
 

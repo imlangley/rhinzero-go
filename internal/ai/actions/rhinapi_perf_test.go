@@ -17,7 +17,7 @@ var rhinAPIBenchActionExpectations = map[string]rhinAPIBenchActionExpectation{
 	"rhinapi_cari":                   {"spotify frieren", ""},
 	"rhinapi_carivideo":              {"youtube music", ""},
 	"rhinapi_kbbi":                   {"kata", ""},
-	"rhinapi_carigambar":             {"bing mountain --geser 1", ""},
+	"rhinapi_carigambar":             {"google mountain --geser 1", ""},
 	"rhinapi_batalkuis":              {"", ""},
 	"rhinapi_threads":                {"https://threads.net/@a/post/b", "https://threads.net/@a/post/b"},
 	"rhinapi_catalog_anime":          {"search --q frieren", ""},

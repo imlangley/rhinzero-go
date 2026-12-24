@@ -40,39 +40,12 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 		}
 		if source, found := strings.CutPrefix(kind, "image_source:"); found {
 			switch source {
-			case "pinterest", "pinterestvideo", "googleimage", "openimg", "safebooru", "danbooru", "pixiv_safe", "pixiv_nsfw", "waifu", "neko":
+			case "pinterest", "pinterestvideo", "googleimage", "openimg", "safebooru", "danbooru", "pixiv", "waifu", "neko":
 			default:
 				return &dispatch.UsageError{Message: "source gambarnya ga dikenal."}
 			}
-			if strings.TrimSpace(query) == "" || strings.Contains(strings.ToLower(query), "--confirm") {
+			if strings.TrimSpace(query) == "" {
 				return &dispatch.UsageError{Message: "query gambarnya ga valid; kirim subjek gambarnya lagi ya."}
-			}
-			if env.IsGroup && aiNSFWQueryIntent(source, query) {
-				// NSFW is private-only in code: a group picker tap never reaches
-				// the consent step or the provider.
-				return &dispatch.UsageError{Message: "pencarian NSFW cuma bisa di private chat, bukan di grup."}
-			}
-			if aiNSFWQueryIntent(source, query) {
-				if deps == nil || deps.Confirms == nil {
-					return &dispatch.UsageError{Message: "konfirmasi pencarian NSFW" + commands.NotReady}
-				}
-				// The picker tap is not consent. Store the confirmed invocation
-				// (count preserved) and let the user-owned Ya/Batal decide; the
-				// nested dispatch re-checks owner/admin/provider on that click.
-				confirmed := dispatch.NestedInvocation{
-					Command: source,
-					RawArgs: strings.TrimSpace("--confirm " + strings.TrimSpace(query)),
-				}
-				confirmed.Args = strings.Fields(confirmed.RawArgs)
-				if err := deps.Confirms.Offer(ctx, dispatcher.Reply, env, aiNSFWSearchPrompt(source),
-					"pencarian NSFW jalan setelah lu tap.", "Ya, cari",
-					commands.ConfirmPayload{Kind: "image_search", Inv: confirmed}); err != nil {
-					return err
-				}
-				// The warning is this frame's delivered effect; the provider run
-				// happens only on the user's later click.
-				dispatch.RecordEffect(ctx)
-				return nil
 			}
 			return execute(source, query)
 		}

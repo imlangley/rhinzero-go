@@ -109,7 +109,7 @@ func BenchmarkRhinAPIPerfSearch(b *testing.B) {
 				 "fields":{"rating":"g","image_url":"https://cdn.perf.example/d.jpg"}}
 			]},"meta":{"provider":"danbooru"}}`,
 			call: func(c *Client) (int, error) {
-				out, err := c.Danbooru(context.Background(), Args{Text: "genshin", Amount: 1, Page: 1}, false)
+				out, err := c.Danbooru(context.Background(), Args{Text: "genshin", Amount: 1, Page: 1})
 				return len(out), err
 			}, wantOut: 1,
 		},

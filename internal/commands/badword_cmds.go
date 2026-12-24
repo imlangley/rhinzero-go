@@ -25,7 +25,7 @@ import (
 // ytm4a's alias, so flagging ytm4a covers it.
 var badwordGuardRoutes = []string{
 	"pin", "gis", "pinvid", "safebooru", "danbooru", "waifu", "neko",
-	"openimg", "pixiv", "pixiv_nsfw",
+	"openimg", "pixiv", "yande", "wikimedia", "wallpaper",
 	"ytmp4", "ytmp3", "ytm4a", "playvn", "ytdl",
 }
 

@@ -508,7 +508,7 @@ func TestBooruPagerTapPassesPageAndAmount(t *testing.T) {
 		{"Safebooru", "safebooru"},
 		{"Danbooru", "danbooru"},
 		{"Openverse", "openimg"},
-		{"Pixiv", "pixiv_safe"},
+		{"pixiv", "pixiv_safe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page1, bytes1 := cdnResults(t, "a", "b", "c", "d", "e")
