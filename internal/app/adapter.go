@@ -496,8 +496,8 @@ func (w *waAdapter) SendSticker(ctx context.Context, chatJID, quotedID string, w
 		Kind: wapkg.MediaKindSticker, Data: webp, MimeType: "image/webp",
 		Quote: w.quoteFor(ctx, chatJID, quotedID, ""),
 	})
-	// A staged sticker was never delivered, so it must not enter the chat's pack.
-	if err == nil && quotedID != "" && !ai.IsInternalStage(ctx) {
+	// A staged sticker was never delivered, so it must not enter the pool.
+	if err == nil && quotedID != "" && !ai.IsInternalStage(ctx) && !commands.SkipsPack(ctx) {
 		if captureErr := CaptureSticker(ctx, w.packCache, chatJID, webp); captureErr != nil {
 			w.logger.Warn("sticker_capture_failed", "err", captureErr)
 		}

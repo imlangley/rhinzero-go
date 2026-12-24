@@ -19,6 +19,10 @@ import (
 
 const defaultTimeout = 75 * time.Second
 
+// imageEditTimeout sits just above the 3 minutes RhinAPI may spend moving an
+// image edit from one provider to the next, so the bot never gives up first.
+const imageEditTimeout = 190 * time.Second
+
 // ErrNotConfigured means RHINAPI_BASE_URL is empty. A nil *Client also returns
 // it from Get so callers can fail closed without a nil check.
 var ErrNotConfigured = errors.New("rhinapi: RHINAPI_BASE_URL belum diset")
@@ -302,9 +306,7 @@ func (c *Client) do(ctx context.Context, method, route string, params url.Values
 			case "/v1/ai/video-compress":
 				timeout = 5 * time.Minute
 			case "/v1/ai/image-edit":
-				if params.Get("style") == "enhance" {
-					timeout = 2 * time.Minute
-				}
+				timeout = imageEditTimeout
 			}
 			if timeout != defaultTimeout {
 				// Long jobs keep their documented budget without mutating the shared client.

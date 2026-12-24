@@ -59,7 +59,7 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		cc.MarkMediaFailed()
 		return fmt.Errorf("qc sticker: %w", err)
 	}
-	if err := d.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+	if err := d.Media.SendSticker(WithoutPack(ctx), env.ChatJID, env.MessageID, webp); err != nil {
 		return mediaSendFailed(cc, "qc send", err)
 	}
 	return nil

@@ -38,6 +38,12 @@ func NewCommandTools(backend func(context.Context, ai.ToolContext, actions.Reque
 	return out
 }
 
+// RunsCommand reports whether a tool runs a bot command rather than a lookup.
+func (c *Catalog) RunsCommand(name string) bool {
+	_, ok := c.tools[name].(*commandTool)
+	return ok
+}
+
 type commandTool struct {
 	desc    actions.Descriptor
 	spec    ai.ToolSpec // frozen at init; ToolSpec() is pure but rebuilt on every Spec() call

@@ -59,6 +59,9 @@ func TestIQCReplyWithoutTextUsesQuotedContent(t *testing.T) {
 	if len(h.media.stickers) != 1 {
 		t.Fatalf("stickers = %d, want 1", len(h.media.stickers))
 	}
+	if h.media.unpacked != 1 {
+		t.Fatal("a qc sticker must stay out of the sticker pool")
+	}
 	st := h.media.stickers[0]
 	if !bytes.HasPrefix(st, []byte("RIFF")) || len(st) > ffmpeg.MaxStaticStickerBytes {
 		t.Fatalf("sticker = %d bytes, not a bounded WebP", len(st))

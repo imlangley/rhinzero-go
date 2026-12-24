@@ -598,6 +598,9 @@ func TestAIParityImageEditStickerOutput(t *testing.T) {
 	if len(ih.media.stickers) != 1 {
 		t.Fatalf("sticker sends = %d, want 1", len(ih.media.stickers))
 	}
+	if ih.media.unpacked != 0 {
+		t.Fatal("a sticker of the user's own photo must stay in the pool")
+	}
 	if !bytes.HasPrefix(ih.media.stickers[0], []byte("RIFF")) {
 		t.Fatal("sticker output is not WebP")
 	}

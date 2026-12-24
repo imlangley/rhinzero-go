@@ -1204,7 +1204,7 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("pinstik: %w", err)
 		}
-		if err := sc.deps.Media.SendSticker(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, webp); err != nil {
+		if err := sc.deps.Media.SendSticker(WithoutPack(ctx), cc.Envelope.ChatJID, cc.Envelope.MessageID, webp); err != nil {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("pinstik send: %w", err)
 		}

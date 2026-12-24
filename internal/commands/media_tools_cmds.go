@@ -533,8 +533,6 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		if mode == "list" {
 			return &dispatch.UsageError{Message: enhanceInfo(prefix)}
 		}
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: enhanceUsage(prefix), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
@@ -1214,7 +1212,7 @@ func (m *mediaToolsRegistry) bratCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("brat sticker: %w", err)
 		}
-		if err := m.deps.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+		if err := m.deps.Media.SendSticker(WithoutPack(ctx), env.ChatJID, env.MessageID, webp); err != nil {
 			return mediaSendFailed(cc, "brat send", err)
 		}
 		return nil
@@ -1256,7 +1254,7 @@ func (m *mediaToolsRegistry) bratvCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("bratv sticker: %w", err)
 		}
-		if err := m.deps.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+		if err := m.deps.Media.SendSticker(WithoutPack(ctx), env.ChatJID, env.MessageID, webp); err != nil {
 			return mediaSendFailed(cc, "bratv send", err)
 		}
 		return nil

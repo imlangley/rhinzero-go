@@ -358,7 +358,7 @@ func (u *utilRegistry) emojiMixCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("emojimix sticker: %w", err)
 		}
-		if err := u.deps.Media.SendSticker(ctx, env.ChatJID, env.MessageID, webp); err != nil {
+		if err := u.deps.Media.SendSticker(WithoutPack(ctx), env.ChatJID, env.MessageID, webp); err != nil {
 			return fmt.Errorf("emojimix send: %w", err)
 		}
 		return nil

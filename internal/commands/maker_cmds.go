@@ -168,6 +168,20 @@ func (d *Deps) stickerCmd(mode string) dispatch.HandlerFunc {
 	}
 }
 
+type withoutPackKey struct{}
+
+// WithoutPack marks a sticker made from typed text or someone else's picture
+// (.qc, .brat, .emojimix, .pinstik): it is sent but never kept in the pool.
+func WithoutPack(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutPackKey{}, true)
+}
+
+// SkipsPack reports a send marked by WithoutPack.
+func SkipsPack(ctx context.Context) bool {
+	skip, _ := ctx.Value(withoutPackKey{}).(bool)
+	return skip
+}
+
 // SoundStickerMessenger is optional so existing media adapters/fakes stay valid.
 type SoundStickerMessenger interface {
 	SendSoundSticker(context.Context, string, string, []byte, []byte, uint32, []byte) error

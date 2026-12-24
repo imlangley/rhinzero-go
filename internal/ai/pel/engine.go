@@ -376,7 +376,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 		}
 		return e.runDirect(turnCtx, req, history, path, tier, now)
 	}
-	return e.runPEL(turnCtx, req, history, now)
+	return e.runPEL(turnCtx, ctx, req, history, now)
 }
 
 func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Message, path ai.PromptPath, tier ai.ModelTier, now func() time.Time) (TurnResult, error) {
@@ -411,7 +411,9 @@ func (e *Engine) runDirect(ctx context.Context, req TurnRequest, history []ai.Me
 	return TurnResult{Text: text, Path: path, Usage: addUsage(resp.Usage, compactionUsage)}, nil
 }
 
-func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Message, now func() time.Time) (TurnResult, error) {
+// runPEL plans and runs tools under ctx, the turn's time budget. parent is the
+// same context without that budget: a command runs on it.
+func (e *Engine) runPEL(ctx, parent context.Context, req TurnRequest, history []ai.Message, now func() time.Time) (TurnResult, error) {
 	// One bounded, single-use artifact registry per turn. It lets a terminal
 	// stage hand a trusted URL/text or the exact produced media bytes to a
 	// compatible next stage the model emitted in the same batch, without
@@ -419,6 +421,7 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 	artifacts := ai.NewArtifactRegistry(
 		req.ChatJID, req.SenderJID, fmt.Sprintf("%s:%d", req.ChatJID, now().UnixNano()), ai.ArtifactTTL)
 	ctx = ai.WithArtifactRegistry(ctx, artifacts)
+	parent = ai.WithArtifactRegistry(parent, artifacts)
 	maxRounds := req.tuning.maxRounds
 	maxSearch := e.Config.PELMaxSearch
 	if maxSearch <= 0 {
@@ -689,7 +692,20 @@ func (e *Engine) runPEL(ctx context.Context, req TurnRequest, history []ai.Messa
 					}
 				}
 			}
-			result, execErr := e.Tools.ExecuteCall(ctx, turnTC, state, call)
+			callCtx, started := ctx, time.Now()
+			deadline, bounded := ctx.Deadline()
+			isCommand := bounded && ctx.Err() == nil && e.Tools.RunsCommand(call.Name)
+			if isCommand {
+				callCtx = parent
+			}
+			result, execErr := e.Tools.ExecuteCall(callCtx, turnTC, state, call)
+			if isCommand {
+				// A command has its own limits, as when a user types it. Its time
+				// does not count against the turn, which still has to finish.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(parent, deadline.Add(time.Since(started)))
+				defer cancel()
+			}
 			if result.Terminal {
 				// A terminal stage owns its own delivery, not the whole turn: the
 				// remaining calls the model already emitted still run serially

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow"
@@ -257,6 +258,13 @@ func TestSendStickerCapturesSuccessfulSend(t *testing.T) {
 	}
 	if other.Total != 1 {
 		t.Fatalf("other chat saw %d stickers, want the shared 1", other.Total)
+	}
+	// A sticker made only from text (.qc, .brat) is sent and forgotten.
+	if err := w.SendSticker(commands.WithoutPack(context.Background()), packChat, "quote-2", mustWebP(t, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := st.Stats(context.Background(), packChat); err != nil || after.Total != 1 {
+		t.Fatalf("pool = %d after a text sticker, want 1 (err %v)", after.Total, err)
 	}
 }
 

@@ -22,8 +22,10 @@ func TestRhinAPIClientVideoTimeoutKeepsCallerBudget(t *testing.T) {
 		{"ordinary", "/v1/ai/tts", 0, 0, 75 * time.Second, ""},
 		{"video enhance", "/v1/ai/video-enhance", 0, 0, 12 * time.Minute, ""},
 		{"video compress", "/v1/ai/video-compress", 0, 0, 5 * time.Minute, ""},
-		{"image enhance", "/v1/ai/image-edit", 0, 0, 2 * time.Minute, "enhance"},
-		{"image edit", "/v1/ai/image-edit", 0, 0, 75 * time.Second, "edit"},
+		{"image enhance", "/v1/ai/image-edit", 0, 0, 190 * time.Second, "enhance"},
+		{"image edit", "/v1/ai/image-edit", 0, 0, 190 * time.Second, "edit"},
+		{"image removebg", "/v1/ai/image-edit", 0, 0, 190 * time.Second, "removebg"},
+		{"image generation", "/v1/ai/image", 0, 0, 75 * time.Second, "auto"},
 		{"explicit http timeout", "/v1/ai/video-enhance", 3 * time.Second, 0, 3 * time.Second, ""},
 		{"shorter caller", "/v1/ai/video-enhance", 0, 10 * time.Second, 10 * time.Second, ""},
 	} {

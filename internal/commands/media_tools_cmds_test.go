@@ -1779,6 +1779,9 @@ func TestBratSendsStickerAndRequiresConfiguredKey(t *testing.T) {
 	if len(h.media.images) != 0 {
 		t.Fatal("brat must send a sticker, not an image")
 	}
+	if h.media.unpacked != 1 {
+		t.Fatal("a brat sticker must stay out of the sticker pool")
+	}
 
 	empty := newMediaToolsHarness(t)
 	empty.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {

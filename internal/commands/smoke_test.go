@@ -31,6 +31,7 @@ type fakeMedia struct {
 	replies       []string
 	reactions     []string
 	stickers      [][]byte
+	unpacked      int // stickers sent with WithoutPack
 	images        [][]byte
 	imageCaptions []string
 	videos        [][]byte
@@ -51,6 +52,9 @@ func (f *fakeMedia) RevokeMessage(context.Context, string, string, string) error
 func (f *fakeMedia) Send(context.Context, string, *waE2E.Message) error          { return f.sendErr }
 func (f *fakeMedia) SendSticker(ctx context.Context, _, _ string, webp []byte) error {
 	f.stickers = append(f.stickers, webp)
+	if SkipsPack(ctx) {
+		f.unpacked++
+	}
 	if f.sendErr == nil {
 		dispatch.RecordEffect(ctx)
 	}
