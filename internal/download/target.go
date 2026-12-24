@@ -172,7 +172,11 @@ var shortlinkHosts = map[string]struct{}{
 	"t.co":              {},
 	"on.soundcloud.com": {},
 	"redd.it":           {},
-	"ig.me":             {}, // extension
+	"ig.me":             {}, // extension, as are the four below
+	"instagr.am":        {},
+	"fb.me":             {},
+	"pic.twitter.com":   {},
+	"pic.x.com":         {},
 }
 
 // ResolveTarget validates every redirect hop with download's public-URL guard
@@ -226,6 +230,9 @@ func resolveTargetWithLookup(ctx context.Context, client *http.Client, lookup fu
 			if err != nil || location.String() == "" {
 				return classifyTarget(raw), nil
 			}
+			if isLoginWall(location) {
+				return classifyTarget(current), nil
+			}
 			current = location.String()
 			continue
 		}
@@ -269,11 +276,11 @@ func shouldExpandRedirect(u *url.URL) bool {
 	return false
 }
 
-// isRedditSharePath matches the /r/<sub>/s/<token> share form that only
+// isRedditSharePath matches the /r/<sub>/s/<token> (or /u/, /user/) share form that only
 // gallery-dl understands; resolving it first gives yt-dlp a canonical URL.
 func isRedditSharePath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	return len(parts) == 4 && parts[0] == "r" && parts[2] == "s"
+	return len(parts) == 4 && (parts[0] == "r" || parts[0] == "u" || parts[0] == "user") && parts[2] == "s"
 }
 
 func isFacebookShareURL(raw string) bool {
@@ -389,7 +396,7 @@ func PlanForURL(raw string) ResolverPlan {
 
 func platformForHost(host string) Platform {
 	switch {
-	case hostMatches(host, []string{"youtube.com", "youtu.be"}):
+	case hostMatches(host, []string{"youtube.com", "youtu.be", "youtube-nocookie.com"}):
 		return PlatformYouTube
 	case hostMatches(host, []string{"tiktok.com", "douyin.com"}):
 		return PlatformTikTok
@@ -407,7 +414,7 @@ func platformForHost(host string) Platform {
 		return PlatformX
 	case hostMatches(host, []string{"reddit.com", "redd.it"}):
 		return PlatformReddit
-	case hostMatches(host, []string{"pinterest.com", "pin.it"}):
+	case hostMatches(host, pinterestDomains):
 		return PlatformPinterest
 	case hostMatches(host, []string{"spotify.com"}):
 		return PlatformSpotify

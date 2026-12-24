@@ -220,7 +220,9 @@ func BuildYTDLPArgs(input, tempDir string, opts YTDLPOptions) []string {
 		"--retries", retries,
 		"--fragment-retries", retries,
 		"--max-filesize", maxFileSize,
-		"--match-filter", fmt.Sprintf("!is_live & duration <= %d", ytdlpMaxDurationSec),
+		// A live stream stops yt-dlp with its own exit code, see ytdlpExitLive.
+		"--break-match-filters", "!is_live",
+		"--match-filter", fmt.Sprintf("duration <= %d", ytdlpMaxDurationSec),
 		"--paths", tempDir,
 		"-o", ytdlpOutputTemplate,
 		"--write-info-json",
@@ -722,8 +724,15 @@ func extractPrintedFile(stdout, prefix, tempDir string) string {
 	return ""
 }
 
+// ytdlpExitLive is yt-dlp's exit code when --break-match-filters stops it.
+const ytdlpExitLive = 101
+
 // classifyYTDLPError maps a failed yt-dlp run onto the shared error kinds.
 func classifyYTDLPError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == ytdlpExitLive {
+		return fmt.Errorf("%w: %w", ErrLive, err)
+	}
 	for _, kind := range []error{ErrUnsupportedURL, ErrRateLimited, ErrFileTooLarge, ErrDependencyMissing, ErrUnavailable, ErrNoMedia, ErrAccessChallenge} {
 		if errors.Is(err, kind) {
 			return fmt.Errorf("download: yt-dlp: %w", err)
@@ -904,6 +913,8 @@ func (SystemExec) Run(ctx context.Context, opts ExecOptions) (string, string, er
 		// private URLs or cookies. Preserve the process cause for errors.As.
 		diagnostic := strings.ToLower(stderr.String())
 		switch {
+		case strings.Contains(diagnostic, "not currently live") || strings.Contains(diagnostic, "live stream recording is not available") || strings.Contains(diagnostic, "live event will begin"):
+			err = errors.Join(err, ErrLive)
 		case strings.Contains(diagnostic, "unsupported url") || strings.Contains(diagnostic, "no extractor"):
 			err = errors.Join(err, ErrUnsupportedURL)
 		case strings.Contains(diagnostic, "429") || strings.Contains(diagnostic, "rate limit"):

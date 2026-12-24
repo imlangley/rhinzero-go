@@ -252,7 +252,7 @@ func registerDownloaderCommands(reg *dispatch.Registry, deps *Deps) error {
 			"soundcloud", "sc", "bandcamp", "mixcloud", "mc",
 			"ytmusic", "ytm",
 		}, Category: "download", AllowReaction: true, Description: "Unduh media dari tautan",
-			Handler: deps.ytdlpCmd()},
+			PriceAs: customDownloadCommand, Handler: deps.anyLinkCmd()},
 		// One canonical command per output shape so the plan always follows the
 		// word the user actually typed (v1: ytDlpMode(cht.cmd)).
 		{Name: "ytmp4", Category: "download", Description: "Unduh video YouTube",
@@ -318,6 +318,36 @@ func (d *Deps) ytdlpCmd() dispatch.HandlerFunc {
 		word := downloadCommandWord(cc.Envelope)
 		plan := planForCommand(word)
 		return d.runDownload(ctx, cc, d.Queue, plan, usageForCommand(cc.Envelope.Command, plan, menuPrefix(cc.Envelope.Prefix)))
+	}
+}
+
+// customDownloadCommand names the command that owns a link yt-dlp cannot take;
+// empty for every other link.
+func customDownloadCommand(rawArgs string) string {
+	switch download.PlanForURL(resolveDownloadURL(strings.Fields(rawArgs), "")).Platform {
+	case download.PlatformSpotify:
+		return "spotify"
+	case download.PlatformMediaFire:
+		return "mediafire"
+	case download.PlatformGitHub:
+		return "gitclone"
+	}
+	return ""
+}
+
+// anyLinkCmd is the generic download command: every supported platform works,
+// including the ones with their own command.
+func (d *Deps) anyLinkCmd() dispatch.HandlerFunc {
+	generic := d.ytdlpCmd()
+	extra := newExtraDownloader(d)
+	custom := map[string]dispatch.HandlerFunc{
+		"spotify": extra.spotifyCmd(), "mediafire": extra.mediaFireCmd(), "gitclone": extra.gitCloneCmd(),
+	}
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		if h := custom[customDownloadCommand(resolveDownloadURL(cc.Envelope.Args, quotedText(cc.Envelope)))]; h != nil {
+			return h(ctx, cc)
+		}
+		return generic(ctx, cc)
 	}
 }
 
@@ -459,6 +489,10 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
 	}
+	// Refuse before the queue, the reaction and any network work.
+	if err := download.CheckLink(url); err != nil {
+		return downloadLinkUsage(err)
+	}
 	extraReact(ctx, cc, download.ReactPending)
 
 	priority := download.PriorityNormal
@@ -486,8 +520,8 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	// and temp cleanup. The completed result wins even if ctx was canceled.
 	if err := <-done; err != nil {
 		extraReact(ctx, cc, download.ReactError)
-		if errors.Is(err, download.ErrNoResolver) {
-			return &dispatch.UsageError{Message: "tautan ini belum bisa gua unduh nih. coba tautan media dari platform lain ya."}
+		if usage := downloadLinkUsage(err); usage != nil {
+			return usage
 		}
 		if errors.Is(err, rhinapi.ErrNotConfigured) && download.PlanForURL(url).Platform == download.PlatformThreads {
 			return &dispatch.UsageError{Message: "fitur unduh Threads belum nyala nih, bilang owner ya."}
@@ -496,6 +530,24 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		return fmt.Errorf("download: %w", err)
 	}
 	extraReact(ctx, cc, download.ReactSuccess)
+	return nil
+}
+
+// downloadLinkUsage words a link that can never be downloaded; nil means the
+// failure is something else.
+func downloadLinkUsage(err error) error {
+	switch {
+	case errors.Is(err, download.ErrLive):
+		return &dispatch.UsageError{Message: "itu tautan live, ga bisa gua unduh. kirim tautan video atau foto yang udah diposting ya."}
+	case errors.Is(err, download.ErrDeadLink):
+		return &dispatch.UsageError{Message: "tautannya udah mati atau postingannya udah dihapus. salin ulang dari aplikasinya ya."}
+	case errors.Is(err, download.ErrNotPost):
+		return &dispatch.UsageError{Message: "itu bukan tautan satu postingan, kayaknya profil, beranda, atau daftar putar. buka video atau fotonya dulu, terus salin tautannya ya."}
+	case errors.Is(err, download.ErrNoResolver):
+		return &dispatch.UsageError{Message: "tautan ini belum bisa gua unduh nih. coba tautan media dari platform lain ya."}
+	case errors.Is(err, download.ErrURLRejected):
+		return &dispatch.UsageError{Message: "tautan unduhannya ga valid atau ga aman nih."}
+	}
 	return nil
 }
 
@@ -514,6 +566,11 @@ func (d *Deps) downloadAndSend(ctx context.Context, chatJID, quotedID, url strin
 	}
 	if target.Plan.Status != download.StatusSupported || target.Plan.Primary == download.ResolverNone {
 		return fmt.Errorf("%w: %s", download.ErrNoResolver, target.Plan.Status)
+	}
+	if target.URL != url { // an expanded share link shows what it really is
+		if err := download.CheckExpanded(target.URL); err != nil {
+			return err
+		}
 	}
 	route, url := target.Plan, target.URL
 	platform := route.Platform

@@ -175,6 +175,7 @@ type uploadResult struct {
 	Provider string
 	Filename string
 	Size     int64
+	IsPage   bool // the URL opens a download page, not the file itself
 }
 
 func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
@@ -205,7 +206,7 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("%s: empty media", provider)
 		}
-		res, err := rhinAPIUpload(ctx, u.deps, data)
+		res, err := rhinAPIUploadAny(ctx, u.deps, data)
 		if err != nil {
 			var usage *dispatch.UsageError
 			if errors.As(err, &usage) {
@@ -229,11 +230,21 @@ func (u *utilRegistry) upload(ctx context.Context, _ string, data []byte, _ stri
 	return res.URL, nil
 }
 
-// rhinAPIUpload performs one bounded raw POST to RhinAPI tools.tourl. It never
+// rhinAPIUpload is for callers that feed the URL to another service, so a host
+// that only gives a download page is a failure.
+func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
+	res, err := rhinAPIUploadAny(ctx, deps, data)
+	if err == nil && res.IsPage {
+		return uploadResult{}, uploadFailureNote(errors.New("upload: hasil provider berupa halaman, bukan berkas"))
+	}
+	return res, err
+}
+
+// rhinAPIUploadAny performs one bounded raw POST to RhinAPI tools.tourl. It never
 // retries or falls back after the POST; typed service errors keep their cause
 // and outcome_unknown, and a result URL that fails the public-HTTPS guard is a
 // terminal error after that one POST.
-func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
+func rhinAPIUploadAny(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
 	if deps == nil || deps.RhinAPI == nil {
 		return uploadResult{}, &dispatch.UsageError{Message: uploadUnavailableHint}
 	}
@@ -250,6 +261,9 @@ func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, 
 		URL      string `json:"url"`
 		Filename string `json:"filename"`
 		Size     int64  `json:"size"`
+		Fields   struct {
+			Direct *bool `json:"direct"`
+		} `json:"fields"`
 	}
 	meta, err := deps.RhinAPI.Post(ctx, "/v1/tools/tourl", nil, data, uploadServiceMaxInput, uploadServiceMaxOutput, &payload)
 	if err != nil {
@@ -275,6 +289,7 @@ func rhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, 
 		Provider: strings.TrimSpace(meta.Provider),
 		Filename: strings.TrimSpace(payload.Filename),
 		Size:     payload.Size,
+		IsPage:   payload.Fields.Direct != nil && !*payload.Fields.Direct,
 	}, nil
 }
 
