@@ -539,6 +539,11 @@ func (a *App) autoRead(markRead func(chat, sender types.JID, ids []types.Message
 	if evt == nil || evt.Info.IsFromMe || a.ConfigMgr == nil {
 		return
 	}
+	// whatsmeow flags a contact's status as a group message; only autoreadsw
+	// (wa.handleStatusStory) may mark it seen.
+	if evt.Info.Chat == types.StatusBroadcastJID {
+		return
+	}
 	cfg := a.ConfigMgr.Snapshot().Cfg
 	autoRead := evt.Info.IsGroup && cfg.AutoReadGC
 	if !autoRead {

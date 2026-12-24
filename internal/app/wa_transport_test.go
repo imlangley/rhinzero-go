@@ -138,6 +138,7 @@ func TestAutoReadFollowsTheChatKind(t *testing.T) {
 		{"group on", group, false, true, false, true},
 		{"group off", group, true, false, false, false},
 		{"own message", private, true, true, true, false},
+		{"status is never group chat", types.StatusBroadcastJID, true, true, false, false},
 	} {
 		if err := a.ConfigMgr.Update(func(c *config.FileConfig) error {
 			c.Cfg.AutoReadPC, c.Cfg.AutoReadGC = tc.readPC, tc.readG
@@ -146,7 +147,7 @@ func TestAutoReadFollowsTheChatKind(t *testing.T) {
 			t.Fatal(err)
 		}
 		evt := &events.Message{Info: types.MessageInfo{ID: "M1", MessageSource: types.MessageSource{
-			Chat: tc.chat, Sender: private, IsGroup: tc.chat == group, IsFromMe: tc.fromMe,
+			Chat: tc.chat, Sender: private, IsGroup: tc.chat != private, IsFromMe: tc.fromMe,
 		}}}
 		read := false
 		a.autoRead(func(chat, _ types.JID, ids []types.MessageID) {
