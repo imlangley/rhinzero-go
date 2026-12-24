@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"html"
+	"net/http"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -25,6 +26,8 @@ const (
 	personaNotFoundNote    = "gua belum bisa memastikan datanya. cek ejaan atau ID-nya, lalu coba lagi nanti ya."
 	personaNoDataNote      = "datanya lagi ga beres nih, coba lagi bentar ya."
 	personaUploadNote      = "upload medianya gagal nih, coba lagi bentar ya."
+	personaTooLargeNote    = "filenya kegedean buat diproses, coba yang lebih kecil ya."
+	personaBadFormatNote   = "format filenya ga didukung, coba file lain ya."
 )
 
 // providerFailureNote turns a provider/transport error into the same in-persona
@@ -65,6 +68,8 @@ func providerFailureNote(err error) error {
 			message = personaUnsupportedNote
 		case apiErr.Status == 400:
 			message = personaBadInputNote
+		case rejectedFileNote(apiErr) != "":
+			message = rejectedFileNote(apiErr)
 		case apiErr.Status == 404 || apiErr.Code == "not_found":
 			message = personaNotFoundNote
 		case apiErr.Code == "upstream_invalid":
@@ -101,7 +106,24 @@ func uploadFailureNote(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return &dispatch.FailureNote{Note: personaUploadNote, Err: err, ExplainNoop: true}
+	message := personaUploadNote
+	var apiErr *rhinapi.Error
+	if errors.As(err, &apiErr) && rejectedFileNote(apiErr) != "" {
+		message = rejectedFileNote(apiErr)
+	}
+	return &dispatch.FailureNote{Note: message, Err: err, ExplainNoop: true}
+}
+
+// rejectedFileNote names a file the service refused, where retrying the same
+// file cannot help; "" for every other status.
+func rejectedFileNote(err *rhinapi.Error) string {
+	switch err.Status {
+	case http.StatusRequestEntityTooLarge:
+		return personaTooLargeNote
+	case http.StatusUnsupportedMediaType:
+		return personaBadFormatNote
+	}
+	return ""
 }
 
 // decodeProviderText turns HTML entities from upstream text into display text

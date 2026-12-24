@@ -511,7 +511,8 @@ func parseHTTPErrorPost(status int, body []byte) error {
 func knownErrorCode(code string) bool {
 	switch code {
 	case "invalid_request", "not_found", "unsupported_capability", "unauthorized",
-		"rate_limited", "upstream_unavailable", "upstream_invalid", "blocked", "internal_error":
+		"rate_limited", "upstream_unavailable", "upstream_invalid", "blocked", "internal_error",
+		"method_not_allowed", "payload_too_large", "unsupported_media_type":
 		return true
 	default:
 		return false

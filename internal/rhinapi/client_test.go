@@ -326,6 +326,9 @@ func TestRhinAPIClientHTTPErrorContract(t *testing.T) {
 		outcomeUnknown bool
 	}{
 		{"typed 429", 429, `{"error":{"code":"rate_limited","message":"UPSTREAM_SECRET_MESSAGE","retryable":true},"meta":{"request_id":"req-4"}}`, "rate_limited", true, false},
+		{"typed 405", 405, `{"error":{"code":"method_not_allowed","retryable":false}}`, "method_not_allowed", false, false},
+		{"typed 413", 413, `{"error":{"code":"payload_too_large","retryable":false}}`, "payload_too_large", false, false},
+		{"typed 415", 415, `{"error":{"code":"unsupported_media_type","retryable":false}}`, "unsupported_media_type", false, false},
 		{"typed ambiguous", 503, `{"error":{"code":"upstream_unavailable","message":"UPSTREAM_SECRET_MESSAGE","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-5"}}`, "upstream_unavailable", false, true},
 		{"nonjson cloudflare", 502, `<html><body>CF_SECRET_BODY</body></html>`, "http_error", false, false},
 		{"unsafe code", 400, `{"error":{"code":"UPSTREAM SECRET CODE","message":"UPSTREAM_SECRET_MESSAGE","retryable":false}}`, "http_error", false, false},

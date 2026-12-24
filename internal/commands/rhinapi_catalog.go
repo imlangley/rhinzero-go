@@ -638,6 +638,9 @@ func parseCatalogArgs(prefix string, op catalogOp, tokens []string) (catalogRequ
 			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --server, atau --title dan --episode ya."}
 		}
 	case "/v1/movie/sources":
+		if strings.HasPrefix(r.params.Get("id"), catalogTVIDPrefix) && (r.params.Get("season") == "" || r.params.Get("episode") == "") {
+			return r, &dispatch.UsageError{Message: prefix + op.name + " serial TV butuh --season dan --episode ya."}
+		}
 		if (r.params.Get("season") == "") != (r.params.Get("episode") == "") {
 			return r, &dispatch.UsageError{Message: prefix + op.name + " butuh --season dan --episode bareng ya."}
 		}
@@ -791,7 +794,7 @@ func (c *catalogDomain) runOp(ctx context.Context, cc *dispatch.CommandContext, 
 		if catalogIsEmpty(data) {
 			return catalogFetchError(errCatalogEmpty, prefix, op.name)
 		}
-		return c.deliver(ctx, cc, deps, c.movieDetailPage(op, meta, req.flags, data))
+		return c.deliver(ctx, cc, deps, c.movieDetailPage(prefix, op, meta, req.flags, data))
 	case catRenderMovieSources:
 		var data catalogMovieSources
 		meta, err := catalogFetch(ctx, deps, op.route, req.params, &data)
@@ -1234,6 +1237,9 @@ func catalogMirrorCTA(mirrors []catalogMirror, label string) []interactive.CTA {
 	return nil
 }
 
+// catalogTVIDPrefix marks a RhinAPI series id (movie ids are bare numbers).
+const catalogTVIDPrefix = "tv-"
+
 const catalogLinkNote = "_Tautan dibuka di luar WhatsApp. Tidak ada unduhan otomatis._"
 
 // --- renderers ---------------------------------------------------------
@@ -1569,7 +1575,7 @@ func (c *catalogDomain) comicChapterPage(op catalogOp, meta rhinapi.Meta, flags 
 	return p
 }
 
-func (c *catalogDomain) movieDetailPage(op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogMovieDetail) catalogPaginator {
+func (c *catalogDomain) movieDetailPage(prefix string, op catalogOp, meta rhinapi.Meta, flags map[string]string, d catalogMovieDetail) catalogPaginator {
 	p := catalogPaginator{title: c.title, kind: "Episode", header: catalogHeader(op, meta, flags)}
 	p.ctas = append(catalogCTAs(d.URL.String(), "Buka Halaman"), catalogCTAs(d.Poster.String(), "Lihat Poster")...)
 	for _, fact := range [][2]string{
@@ -1582,8 +1588,14 @@ func (c *catalogDomain) movieDetailPage(op catalogOp, meta rhinapi.Meta, flags m
 		}
 	}
 	if catalogSafeArg(d.ID.String()) && len(d.ID.String()) <= 64 {
-		if ch, ok := c.rawChoice("sources", "Server "+d.Title.String(), "--id "+d.ID.String()); ok {
-			p.segments = append(p.segments, catalogSegment{text: "- Lihat server video", choice: &ch})
+		args, text := "--id "+d.ID.String(), "- Lihat server video"
+		if strings.HasPrefix(d.ID.String(), catalogTVIDPrefix) {
+			// A series has no server list of its own, only one per episode.
+			text = "- Lihat server video musim 1 episode 1\n  Episode lain: " + prefix + "sources " + args + " --season 2 --episode 3"
+			args += " --season 1 --episode 1"
+		}
+		if ch, ok := c.rawChoice("sources", "Server "+d.Title.String(), args); ok {
+			p.segments = append(p.segments, catalogSegment{text: text, choice: &ch})
 		}
 	}
 	p.addEpisodes(d.Episodes, nil, "")

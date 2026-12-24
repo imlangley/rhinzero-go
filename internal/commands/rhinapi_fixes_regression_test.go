@@ -797,3 +797,19 @@ func TestEmojiMixHiddenFromMenu(t *testing.T) {
 		t.Fatalf("emojimix route = %+v ok=%v, want hidden (not active in menu)", route, ok)
 	}
 }
+
+// A rejected file is the user's input, not an outage: 413 and 415 say so.
+func TestRejectedFileNotesAreNotOutageNotes(t *testing.T) {
+	for status, want := range map[int]string{
+		http.StatusRequestEntityTooLarge: personaTooLargeNote,
+		http.StatusUnsupportedMediaType:  personaBadFormatNote,
+	} {
+		cause := &rhinapi.Error{Status: status}
+		for name, got := range map[string]error{"provider": providerFailureNote(cause), "upload": uploadFailureNote(cause)} {
+			var note *dispatch.FailureNote
+			if !errors.As(got, &note) || note.Note != want {
+				t.Errorf("%s %d: note = %v, want %q", name, status, got, want)
+			}
+		}
+	}
+}

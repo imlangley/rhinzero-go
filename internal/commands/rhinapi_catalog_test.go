@@ -525,3 +525,35 @@ func TestCatalogChapterPagesNotDiscarded(t *testing.T) {
 		t.Fatalf("cached detail taps caused %d fetches, want 1", got)
 	}
 }
+
+// RhinAPI refuses a TV series (tv- id) without both season and episode.
+func TestCatalogTVSeriesSourcesNeedSeasonAndEpisode(t *testing.T) {
+	h := newCatHarness(t, nil)
+	err := h.invoke("film", "sources", "--id", "tv-1396")
+	var usage *dispatch.UsageError
+	if !errors.As(err, &usage) || !strings.Contains(usage.Message, "--season") || len(h.rt.snapshot()) != 0 {
+		t.Fatalf("err = %v, want pre-fetch season/episode usage", err)
+	}
+
+	for id, want := range map[string]string{
+		"tv-1396": "sources --id tv-1396 --season 1 --episode 1",
+		"1396":    "sources --id 1396",
+	} {
+		p := catalogMovieDomain.movieDetailPage(".film ", catalogOp{name: "detail"}, rhinapi.Meta{}, nil,
+			catalogMovieDetail{ID: catalogText(id), Title: "Judul"})
+		var raw, text string
+		for _, s := range p.segments {
+			text += s.text + "\n"
+			if s.choice != nil {
+				raw = s.choice.RawArgs
+			}
+		}
+		if raw != want {
+			t.Errorf("%s: button args = %q, want %q", id, raw, want)
+		}
+		hint := ".film sources --id tv-1396 --season 2 --episode 3"
+		if got := strings.Contains(text, hint); got != strings.HasPrefix(id, "tv-") {
+			t.Errorf("%s: other-episode hint shown = %v in %q", id, got, text)
+		}
+	}
+}

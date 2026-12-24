@@ -317,7 +317,7 @@ func TestRhinAPICatalogRealShapesAndValidation(t *testing.T) {
 
 	// Movie/drama detail fields present in live payloads are rendered.
 	movie := catalogMovieDetail{Title: catalogText("Film"), Rating: catalogText("6.813"), ReleaseDate: catalogText("2026-12-16")}
-	mp := catalogMovieDomain.movieDetailPage(catalogMovieDomain.ops["detail"], rhinapi.Meta{Provider: "synthetic"}, nil, movie)
+	mp := catalogMovieDomain.movieDetailPage(".film ", catalogMovieDomain.ops["detail"], rhinapi.Meta{Provider: "synthetic"}, nil, movie)
 	var movieBody strings.Builder
 	for _, seg := range mp.segments {
 		movieBody.WriteString(seg.text)
