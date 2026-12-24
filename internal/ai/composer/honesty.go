@@ -171,7 +171,7 @@ var capabilityGuideGroups = []capabilityGroup{
 		{"get_profile_photo", "avatar"},
 	}, "."},
 	{"Memori privat", []capabilityItem{
-		{"memory_save", "simpan fakta user (izin eksplisit DM)"},
+		{"memory_save", "simpan fakta user (otomatis, DM)"},
 	}, "."},
 	{"Unduh media", []capabilityItem{
 		{"action_yt", "YouTube"}, {"action_tt", "TikTok"}, {"action_ig", "IG"},
@@ -180,11 +180,7 @@ var capabilityGuideGroups = []capabilityGroup{
 		{"action_ytdlp", "yt-dlp"}, {"action_rhinapi_threads", "Threads"},
 	}, " dari URL user."},
 	{"Cari gambar/fanart", []capabilityItem{
-		{"action_pinterest", "Pinterest"}, {"action_pinterestvideo", "pin video"},
-		{"action_googleimage", "Google"}, {"action_safebooru", "Safebooru"},
-		{"action_danbooru", "Danbooru"}, {"action_waifu", "waifu"},
-		{"action_neko", "neko"}, {"action_openimg", "Openverse"},
-		{"action_pixiv", "Pixiv"},
+		{"action_image_search", "cari gambar semua sumber"}, {"action_pinterestvideo", "pin video"},
 	}, "; NSFW perlu konfirmasi."},
 	{"Olah media", []capabilityItem{
 		{"action_sticker", "stiker"}, {"action_smeme", "meme"}, {"action_soundsticker", "sound sticker"},

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -38,8 +39,9 @@ CREATE INDEX idx_user_facts_scope_recent
 `
 
 const (
-	// MaxUserFacts matches v1's ten-entry ring.
-	MaxUserFacts = 10
+	// MaxUserFacts leaves room for social accounts and game IDs beside
+	// ordinary preferences; the oldest fact falls off first.
+	MaxUserFacts = 30
 	// MaxUserFactKeyRunes and MaxUserFactValueRunes match v1's cleanText caps.
 	MaxUserFactKeyRunes   = 24
 	MaxUserFactValueRunes = 120
@@ -151,6 +153,24 @@ func userFactSensitiveKey(key string) bool {
 	return false
 }
 
+// userFactAccountTokens name a platform in a fact key. A long number under one
+// of them is a game or account ID, not a phone number.
+var userFactAccountTokens = map[string]bool{
+	"ig": true, "instagram": true, "tiktok": true, "twitter": true, "x": true, "github": true,
+	"youtube": true, "discord": true, "facebook": true, "fb": true, "roblox": true, "pinterest": true,
+	"threads": true, "spotify": true, "steam": true, "mlbb": true, "ml": true, "ff": true,
+	"freefire": true, "genshin": true, "hok": true, "coc": true, "8ballpool": true,
+	"stumbleguys": true, "pubg": true, "valorant": true, "codm": true,
+}
+
+var userFactMobileRE = regexp.MustCompile(`(?:^|\D)(?:\+?62|0)8\d{7,12}|\+\d{9,15}`)
+
+func userFactAccountKey(key string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(strings.ToLower(key), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}), func(token string) bool { return userFactAccountTokens[token] })
+}
+
 func looksLikeUserFactPhone(value string) bool {
 	digits := 0
 	for _, r := range value {
@@ -177,7 +197,12 @@ func looksLikeUserFactPhone(value string) bool {
 }
 
 func isSensitiveUserFact(key, value string) bool {
-	return userFactSensitiveKey(key) || looksLikeUserFactPhone(value) ||
+	phone := looksLikeUserFactPhone(value)
+	if userFactAccountKey(key) {
+		// Only an Indonesian mobile or a +country number is still refused here.
+		phone = userFactMobileRE.MatchString(userFactPhoneSep.Replace(strings.Join(strings.Fields(value), "")))
+	}
+	return userFactSensitiveKey(key) || phone ||
 		userFactAddressRE.MatchString(value) || userFactEmailRE.MatchString(value) ||
 		userFactTokenRE.MatchString(value)
 }
@@ -329,3 +354,6 @@ func (db *DB) ClearUserFacts(ctx context.Context, chatJID, ownerJID string) (int
 	}
 	return removed, nil
 }
+
+// SensitiveUserFact is the one rule for what may never be stored or shown.
+func SensitiveUserFact(key, value string) bool { return isSensitiveUserFact(key, value) }

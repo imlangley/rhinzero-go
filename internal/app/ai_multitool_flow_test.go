@@ -57,7 +57,7 @@ func TestAIMultiToolConfirmationStopsBatch(t *testing.T) {
 	wirePassive(t, a, "unused", false)
 	p := &batchCallProvider{calls: []ai.ToolCall{
 		*bridgeActionCall(t, "action_kick", `{"target":"6283333333333"}`),
-		*bridgeActionCall(t, "action_googleimage", `{"query":"sakura"}`),
+		*bridgeActionCall(t, "action_image_search", `{"source":"google","query":"sakura"}`),
 	}}
 	wireChainProvider(t, a, p)
 
@@ -97,7 +97,7 @@ func TestAIMultiToolOutputAwaitingStopsBatch(t *testing.T) {
 	wirePassive(t, a, "unused", false)
 	p := &batchCallProvider{calls: []ai.ToolCall{
 		*bridgeActionCall(t, "action_image_source_chooser", `{"msg":"pilih sumber","query":"sakura"}`),
-		*bridgeActionCall(t, "action_googleimage", `{"query":"sakura"}`),
+		*bridgeActionCall(t, "action_image_search", `{"source":"google","query":"sakura"}`),
 	}}
 	wireChainProvider(t, a, p)
 

@@ -290,9 +290,9 @@ func TestAIActionSearchAmountBounds(t *testing.T) {
 }
 
 func TestAIActionSearchAmountDefaultsOneForAISearch(t *testing.T) {
-	for _, source := range []string{"googleimage", "pinterest", "neko", "pixiv", "image_source_chooser"} {
+	for _, source := range []string{"image_search", "image_source_chooser"} {
 		t.Run(source, func(t *testing.T) {
-			args := `{"query":"sakura"}`
+			args := `{"source":"pinterest","query":"sakura"}`
 			if source == "image_source_chooser" {
 				args = `{"msg":"pilih source","query":"sakura"}`
 			}
@@ -317,28 +317,33 @@ func TestAIActionSearchAmountDefaultsOneForAISearch(t *testing.T) {
 }
 
 func TestAIActionSearchAmountMappedSources(t *testing.T) {
-	sources := []string{
-		"pinterest", "pinterestvideo", "googleimage", "safebooru", "danbooru",
-		"waifu", "neko", "openimg", "pixiv",
+	cases := []struct{ action, source, rest string }{
+		{"pinterestvideo", "", "sakura"},
+		{"image_search", "pinterest", "-pinterest sakura"},
+		{"image_search", "google", "-google sakura"},
+		{"image_search", "safebooru", "-safebooru sakura"},
+		{"image_search", "pixiv", "-pixiv sakura"},
+		{"image_search", "openverse", "-openverse sakura"},
+		{"image_search", "neko", "sakura"},
 	}
-	for _, source := range sources {
-		t.Run(source, func(t *testing.T) {
-			req, err := actionBySource(t, source).Build(json.RawMessage(`{"query":"sakura","amount":10}`))
-			if err != nil {
-				t.Fatalf("Build: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.action+"_"+tc.source, func(t *testing.T) {
+			build := func(extra string) actions.Request {
+				args := `{"query":"sakura"` + extra + "}"
+				if tc.source != "" {
+					args = `{"source":"` + tc.source + `","query":"sakura"` + extra + "}"
+				}
+				req, err := actionBySource(t, tc.action).Build(json.RawMessage(args))
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				return req
 			}
-			inv := aiActionInvocation(req)
-			if inv.RawArgs != "--geser 10 sakura" {
-				t.Fatalf("raw args=%q", inv.RawArgs)
+			inv := aiActionInvocation(build(`,"amount":10`))
+			if inv.RawArgs != "--geser 10 "+tc.rest || strings.Join(inv.Args, " ") != inv.RawArgs {
+				t.Fatalf("raw args=%q args=%q", inv.RawArgs, inv.Args)
 			}
-			if len(inv.Args) != 3 || inv.Args[0] != "--geser" || inv.Args[1] != "10" || inv.Args[2] != "sakura" {
-				t.Fatalf("args=%q", inv.Args)
-			}
-			req, err = actionBySource(t, source).Build(json.RawMessage(`{"query":"sakura"}`))
-			if err != nil {
-				t.Fatalf("Build absent: %v", err)
-			}
-			if got := aiActionInvocation(req).RawArgs; got != "--geser 1 sakura" {
+			if got := aiActionInvocation(build("")).RawArgs; got != "--geser 1 "+tc.rest {
 				t.Fatalf("absent amount raw args=%q, want the AI one-image default", got)
 			}
 		})
@@ -403,7 +408,7 @@ func TestAIImageSearchCountOpenverse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a, replies, media, tr, event := runSearchCountTurn(t, "count-open-"+tc.name, "action_openimg", tc.args)
+			a, replies, media, tr, event := runSearchCountTurn(t, "count-open-"+tc.name, "action_image_search", strings.Replace(tc.args, "{", `{"source":"openverse",`, 1))
 			assertSearchCountTurn(t, a, replies, media, tr, event, tc.want, -1)
 			if got := tr.param("source=openverse", "limit"); got != tc.count {
 				t.Fatalf("provider limit=%q, want %q", got, tc.count)
@@ -432,15 +437,15 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 		queryKey string
 		wantQ    string
 	}{
-		{"safebooru", "action_safebooru", `{"query":"sakura","amount":10}`, 10, -1,
+		{"safebooru", "action_image_search", `{"source":"safebooru","query":"sakura","amount":10}`, 10, -1,
 			"source=safebooru", "limit", "10", "source=safebooru", "q", "sakura"},
-		{"danbooru", "action_danbooru", `{"query":"sakura","amount":10}`, 10, -1,
+		{"danbooru", "action_image_search", `{"source":"danbooru","query":"sakura","amount":10}`, 10, -1,
 			"source=danbooru", "limit", "10", "source=danbooru", "q", "sakura"},
-		{"waifu", "action_waifu", `{"query":"sakura","amount":10}`, 10, -1,
+		{"waifu", "action_image_search", `{"source":"waifu","query":"sakura","amount":10}`, 10, -1,
 			"source=waifu", "count", "10", "source=waifu", "tags", "sakura"},
-		{"neko", "action_neko", `{"query":"sakura","amount":10}`, 10, -1,
+		{"neko", "action_image_search", `{"source":"neko","query":"sakura","amount":10}`, 10, -1,
 			"source=neko", "count", "10", "", "", ""},
-		{"pinterest", "action_pinterest", `{"query":"sakura","amount":10}`, 10, -1,
+		{"pinterest", "action_image_search", `{"source":"pinterest","query":"sakura","amount":10}`, 10, -1,
 			"", "", "", "source=pinterest", "q", "sakura"},
 	}
 	for _, tc := range cases {
@@ -457,7 +462,7 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 					t.Fatalf("provider %s=%q, want %q", tc.queryKey, got, tc.wantQ)
 				}
 			}
-			if tc.source == "action_safebooru" {
+			if tc.name == "safebooru" {
 				if got := tr.param("source=safebooru", "safety"); got != "sfw" {
 					t.Fatalf("Safebooru safety=%q, want sfw", got)
 				}
@@ -467,7 +472,7 @@ func TestAIImageSearchCountAllSources(t *testing.T) {
 }
 
 func TestAIImageSearchCountGoogleBlocked(t *testing.T) {
-	_, _, media, tr, _ := runSearchCountTurn(t, "count-gis", "action_googleimage", `{"query":"sakura","amount":10}`)
+	_, _, media, tr, _ := runSearchCountTurn(t, "count-gis", "action_image_search", `{"source":"google","query":"sakura","amount":10}`)
 	if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 10 {
 		t.Fatalf("google images sent=%d, want 10", got)
 	}

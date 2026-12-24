@@ -33,7 +33,7 @@ func TestAuditCommandSchemaErrorAllowsOneCorrection(t *testing.T) {
 			return ai.ChatResponse{
 				ToolCalls: []ai.ToolCall{{
 					ID:        "bad",
-					Name:      "action_pinterest",
+					Name:      "action_image_search",
 					Arguments: json.RawMessage(`{"query":"x","jid":"6281@s.whatsapp.net"}`),
 				}},
 				FinishReason: "tool_calls",
@@ -76,7 +76,7 @@ func TestAuditCommandSchemaErrorRepeatsEndAsOneSafeNoWork(t *testing.T) {
 		return ai.ChatResponse{
 			ToolCalls: []ai.ToolCall{{
 				ID:        fmt.Sprintf("bad-%d", step),
-				Name:      "action_pinterest",
+				Name:      "action_image_search",
 				Arguments: json.RawMessage(`{"query":"x","jid":"6281@s.whatsapp.net"}`),
 			}},
 			FinishReason: "tool_calls",

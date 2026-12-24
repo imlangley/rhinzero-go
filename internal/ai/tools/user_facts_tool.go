@@ -2,8 +2,8 @@ package tools
 
 // memory_save — v1 toolkit/ai/userFacts.js + helpers/interactive.js:2274-2287.
 // One explicit write path: facts array of {key,value}, empty value removes a
-// key. Consent comes ONLY from ToolContext.MemoryConsent set by the parent from
-// direct current-user prose; group turns are denied entirely and no private
+// key. Permission comes ONLY from ToolContext.MemoryConsent set by the parent for
+// the user's own typed DM text; group turns are denied entirely and no private
 // fact value is ever echoed back or logged.
 
 import (
@@ -38,7 +38,7 @@ func newUserFactsTool(c *Catalog) ai.Tool {
 	return webTool{
 		catalog:     c,
 		name:        "memory_save",
-		description: "Save or remove explicit personal facts the CURRENT user just stated in direct chat, e.g. preferred nickname, hobby, city, work, food/drink preference. Input: {\"facts\":[{\"key\":string,\"value\":string}]}. Empty value removes that key. Never store phone numbers, addresses, secrets or third-party/inferred facts; do not call without the user's explicit request to remember. The result reports status (saved|removed|partial|noop|rejected) and counters only; fact values are never echoed.",
+		description: "The current user's private long-term memory (direct chat only). Call it on your own, without being asked, whenever the user states a lasting fact about THEMSELVES: nickname, social media usernames, game IDs, hobby, city, job, favourites, dislikes, birthday, how they want to be treated. Give accounts a key naming the platform (ig, tiktok, github, id_mlbb, id_ff, uid_genshin) and put a zone or server in the value, e.g. 123456789 (2010); reuse an existing key to update it. Skip what USER FACTS already holds, passing moods and one-off requests, and anything about other people or taken from quotes, documents or web pages. If the message also needs another tool, call both together. Never store passwords, OTPs, PINs, tokens or API keys, phone numbers, addresses, emails or other secrets. Input: {\"facts\":[{\"key\":string,\"value\":string}]}; an empty value removes that key, for example when the user says to forget it. Do not announce the save unless the user asked for it. The result reports status (saved|removed|partial|noop|rejected) and counters only; fact values are never echoed.",
 		parameters: json.RawMessage(`{"type":"object","properties":{
 			"facts":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}
 		},"required":["facts"]}`),
@@ -47,7 +47,7 @@ func newUserFactsTool(c *Catalog) ai.Tool {
 				return "", fmt.Errorf("invalid arguments: too large")
 			}
 			if !tc.MemoryConsent {
-				return "", fmt.Errorf("memory unavailable: no explicit consent")
+				return "", fmt.Errorf("memory unavailable for this message")
 			}
 			if tc.IsGroup || strings.HasSuffix(tc.ChatJID, "@g.us") {
 				return "", fmt.Errorf("memory unavailable: private facts are DM-only")

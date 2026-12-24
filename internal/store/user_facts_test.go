@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,24 +103,28 @@ func TestUserFactCapsAndCounts(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 
-	many := make([]UserFact, 0, 12)
-	for i := 0; i < 12; i++ {
-		many = append(many, UserFact{Key: "k" + string(rune('a'+i)), Value: "v"})
+	// Two more than the cap, in two writes: one write is bounded lower.
+	many := make([]UserFact, 0, MaxUserFacts+2)
+	for i := 0; i < MaxUserFacts+2; i++ {
+		many = append(many, UserFact{Key: fmt.Sprintf("k%02d", i), Value: "v"})
 	}
-	counts, err := db.UpsertUserFacts(ctx, userFactChat, userFactPN, many)
-	if err != nil || counts.Added != 12 {
-		t.Fatalf("12-fact counts = %+v err=%v", counts, err)
+	var counts UserFactUpdate
+	for _, batch := range [][]UserFact{many[:MaxIncomingUserFacts], many[MaxIncomingUserFacts:]} {
+		var err error
+		if counts, err = db.UpsertUserFacts(ctx, userFactChat, userFactPN, batch); err != nil || counts.Added != len(batch) {
+			t.Fatalf("batch counts = %+v err=%v", counts, err)
+		}
 	}
 	rows, err := db.ListUserFacts(ctx, userFactChat, userFactPN)
 	if err != nil || len(rows) != MaxUserFacts {
-		t.Fatalf("12-fact list len=%d err=%v, want %d", len(rows), err, MaxUserFacts)
+		t.Fatalf("list len=%d err=%v, want %d", len(rows), err, MaxUserFacts)
 	}
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		seen[row.Key] = true
 	}
-	if seen["ka"] || seen["kb"] || !seen["kl"] {
-		t.Fatalf("wrong ten kept: %+v", seen)
+	if seen["k00"] || seen["k01"] || !seen[many[len(many)-1].Key] {
+		t.Fatalf("wrong facts kept: %+v", seen)
 	}
 
 	if _, err := db.ClearUserFacts(ctx, userFactChat, userFactPN); err != nil {
@@ -134,14 +139,14 @@ func TestUserFactCapsAndCounts(t *testing.T) {
 		t.Fatalf("burst counts = %+v err=%v, want added=%d", counts, err, MaxIncomingUserFacts)
 	}
 	rows, err = db.ListUserFacts(ctx, userFactChat, userFactPN)
-	if err != nil || len(rows) != MaxUserFacts {
+	if err != nil || len(rows) != MaxIncomingUserFacts {
 		t.Fatalf("burst list len=%d err=%v", len(rows), err)
 	}
 	seen = make(map[string]bool, len(rows))
 	for _, row := range rows {
 		seen[row.Key] = true
 	}
-	if !seen["nk"] || !seen["nt"] || seen["nj"] {
+	if !seen["na"] || !seen["nt"] || seen["nu"] {
 		t.Fatalf("burst kept wrong twenty: %+v", seen)
 	}
 

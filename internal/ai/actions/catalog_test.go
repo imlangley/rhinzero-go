@@ -46,9 +46,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 	staticTools := []string{
 		"download_choice", "download_platform_list", "voice", "voice_limit",
 		"remind", "checklist", "memory_save", "long_answer_delivery",
-		"image_source_chooser", "pinterest", "pinterestvideo", "pinterestdl",
-		"googleimage", "safebooru", "danbooru", "waifu", "neko", "openimg",
-		"pixiv", "sticker", "soundsticker", "smeme",
+		"image_source_chooser", "image_search", "pinterestvideo", "pinterestdl",
+		"sticker", "soundsticker", "smeme",
 		"convert_media", "ytdlp", "lyrics", "menu", "opengroup", "closegroup",
 		"kick", "promote", "demote", "grouplink", "setdesc", "setname",
 		"hidetag", "add", "toggle", "resetlink",
@@ -63,8 +62,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		want = append(want, source)
 	}
 
-	if len(All()) != 92+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest size = %d, want 92 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	if len(All()) != 87+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest size = %d, want 87 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 	for source, command := range rhinapiExpectedCommands {
 		d, ok := lookupDescriptor(source)
@@ -72,7 +71,7 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 			t.Errorf("RhinAPI action %q = (%v, command %q), want fixed command %q", source, ok, d.Command, command)
 		}
 	}
-	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 38 || len(special) != 3 || len(interactive) != 2 {
+	if len(urlTools) != 7 || len(runtimeTools) != 22 || len(staticTools) != 31 || len(special) != 3 || len(interactive) != 2 {
 		t.Fatalf("source family counts changed: %d/%d/%d/%d/%d", len(urlTools), len(runtimeTools), len(staticTools), len(special), len(interactive))
 	}
 	seen := map[string]bool{}
@@ -151,12 +150,10 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 }
 
 func TestImageSearchAllowsTwoChainStages(t *testing.T) {
-	for _, source := range []string{"googleimage", "pinterest", "danbooru", "pixiv"} {
-		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 2 {
-			t.Errorf("%s MaxSuccessPerTurn=%d, want 2", source, got)
-		}
+	if got := descriptor(t, "image_search").ToolSpec().MaxSuccessPerTurn; got != 3 {
+		t.Errorf("image_search MaxSuccessPerTurn=%d, want 3", got)
 	}
-	for _, source := range []string{"sticker", "smeme", "pinsticker"} {
+	for _, source := range []string{"pinterestvideo", "sticker", "smeme", "pinsticker"} {
 		if got := descriptor(t, source).ToolSpec().MaxSuccessPerTurn; got != 2 {
 			t.Errorf("%s MaxSuccessPerTurn=%d, want 2 for an explicit multi-output chain", source, got)
 		}
@@ -188,9 +185,9 @@ func TestAIParityActionBuildFamilies(t *testing.T) {
 		{"docask", `{"question":"ringkas","pages":"1-2"}`, "docask", "1-2|ringkas", "", "", false},
 		{"pdftext", `{"args":"3-4"}`, "pdftext", "3-4", "", "", false},
 		{"docinfo", `{}`, "docinfo", "", "", "", false},
-		{"pinterest", `{"query":"raiden shogun"}`, "pin", "raiden shogun", "", "", false},
-		{"googleimage", `{"query":"mount fuji"}`, "gis", "mount fuji", "", "", false},
-		{"pixiv", `{"query":"hatsune miku"}`, "pixiv", "hatsune miku", "", "", false},
+		{"image_search", `{"source":"pinterest","query":"raiden shogun"}`, "carigambar", "-pinterest raiden shogun", "", "", false},
+		{"image_search", `{"source":"google","query":"mount fuji"}`, "carigambar", "-google mount fuji", "", "", false},
+		{"image_search", `{"source":"pixiv","query":"hatsune miku"}`, "carigambar", "-pixiv hatsune miku", "", "", false},
 		{"pinterestdl", `{"url":"https://pin.it/abc"}`, "pinterestdl", "https://pin.it/abc", "", "https://pin.it/abc", false},
 		{"lyrics", `{"query":"lagu a"}`, "lyrics", "lagu a", "", "", false},
 		{"remind", `{"action":"add","duration":"10 menit","text":"minum obat"}`, "remind", "add 10 menit|minum obat", "", "", false},
@@ -283,13 +280,13 @@ func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
 		{"infogc", `{}`, "infogc", ""},
 		{"afk", `{"args":"makan"}`, "afk", "makan"},
 		{"pinterestvideo", `{"query":"cat"}`, "pinvid", "cat"},
-		{"safebooru", `{"query":"miku"}`, "safebooru", "miku"},
-		{"danbooru", `{"query":"miku"}`, "danbooru", "miku"},
-		{"waifu", `{"query":"maid"}`, "waifu", "maid"},
-		{"neko", `{"query":"cat"}`, "neko", "cat"},
-		{"neko", `{}`, "neko", ""},
-		{"neko", `{"amount":5}`, "neko", ""},
-		{"openimg", `{"query":"fuji"}`, "openimg", "fuji"},
+		{"image_search", `{"source":"safebooru","query":"miku"}`, "carigambar", "-safebooru miku"},
+		{"image_search", `{"source":"danbooru","query":"miku"}`, "carigambar", "-danbooru miku"},
+		{"image_search", `{"source":"waifu","query":"maid"}`, "carigambar", "-waifu maid"},
+		{"image_search", `{"source":"neko","query":"cat"}`, "neko", "cat"},
+		{"image_search", `{"source":"neko"}`, "neko", ""},
+		{"image_search", `{"source":"neko","amount":5}`, "neko", ""},
+		{"image_search", `{"source":"openverse","query":"fuji"}`, "carigambar", "-openverse fuji"},
 		{"grouplink", `{}`, "group", "linkgc"},
 		{"closegroup", `{}`, "group", "close"},
 		{"hidetag", `{"msg":"hai"}`, "hidetag", "hai"},
@@ -324,16 +321,16 @@ func TestAIParityActionRejectsUnsafeJSON(t *testing.T) {
 		raw    string
 		want   string
 	}{
-		{"unknown field", "pinterest", `{"query":"x","jid":"6281@s.whatsapp.net"}`, "unknown field"},
+		{"unknown field", "image_search", `{"source":"pinterest","query":"x","jid":"6281@s.whatsapp.net"}`, "unknown field"},
 		{"null field", "text2img", `{"args":null}`, "null"},
 		{"null payload", "menu", `null`, "null"},
 		{"trailing", "text2img", `{"args":"x"} {}`, "trailing"},
 		{"wrong type", "text2img", `{"args":123}`, "string"},
 		{"missing required", "remind", `{"action":"add","duration":"10 menit"}`, "missing required"},
-		{"empty required", "pinterest", `{"query":"   "}`, "empty"},
+		{"empty required", "image_search", `{"source":"pinterest","query":"   "}`, "empty"},
 		{"sticker text", "sticker", `{"text":"meme"}`, "smeme"},
-		{"nsfw confirm", "pixiv", `{"query":"miku --confirm"}`, "explicit user confirmation"},
-		{"nsfw confirm danbooru", "danbooru", `{"query":"miku --confirm"}`, "explicit user confirmation"},
+		{"nsfw confirm", "image_search", `{"source":"pixiv","query":"miku --confirm"}`, "explicit user confirmation"},
+		{"nsfw confirm danbooru", "image_search", `{"source":"danbooru","query":"miku --confirm"}`, "explicit user confirmation"},
 		{"unsafe path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"../secret","content":"x"}]}}`, "delivery root"},
 		{"absolute path", "long_answer_delivery", `{"msg":"x","delivery":{"offer":true,"files":[{"path":"C:/secret","content":"x"}]}}`, "relative"},
 		{"bad url", "ytdlp", `{"url":"file:///etc/passwd"}`, "http"},
@@ -442,21 +439,18 @@ func TestAIParityActionURLIsHintOnly(t *testing.T) {
 
 func TestAIParityActionRejectsModelConfirmForEveryQuery(t *testing.T) {
 	// Safe providers are included: their parsers can still interpret the token.
-	for _, source := range []string{
-		"pixiv", "danbooru", "waifu", "safebooru",
-		"pinterest", "pinterestvideo", "googleimage", "neko", "openimg", "lyrics",
-	} {
-		req := mustBuild(t, source, `{"query":"miku"}`)
+	calls := map[string][2]string{"pinterestvideo": {"pinterestvideo", ""}, "lyrics": {"lyrics", ""}}
+	for _, source := range imageSearchSources {
+		calls["image_search "+source] = [2]string{"image_search", `"source":"` + source + `",`}
+	}
+	for name, call := range calls {
+		req := mustBuild(t, call[0], `{`+call[1]+`"query":"miku"}`)
 		if strings.Contains(strings.ToLower(req.RawArgs), "--confirm") {
-			t.Errorf("%s synthesized --confirm: %q", source, req.RawArgs)
+			t.Errorf("%s synthesized --confirm: %q", name, req.RawArgs)
 		}
-		for _, raw := range []string{
-			`{"query":"miku --confirm"}`,
-			`{"query":"miku   --CONFIRM"}`,
-			`{"query":"miku\n--confirm"}`,
-		} {
-			if _, err := descriptor(t, source).Build(json.RawMessage(raw)); err == nil {
-				t.Errorf("%s accepted model-supplied --confirm: %s", source, raw)
+		for _, query := range []string{`miku --confirm`, `miku   --CONFIRM`, `miku\n--confirm`} {
+			if _, err := descriptor(t, call[0]).Build(json.RawMessage(`{` + call[1] + `"query":"` + query + `"}`)); err == nil {
+				t.Errorf("%s accepted model-supplied --confirm: %s", name, query)
 			}
 		}
 	}
@@ -500,10 +494,7 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 // cfg.query; that legacy form stays accepted, and the structured field wins
 // when both are present.
 func TestAIParityImageSearchAmountField(t *testing.T) {
-	sources := []string{
-		"image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
-		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv",
-	}
+	sources := []string{"image_source_chooser", "image_search", "pinterestvideo"}
 	for _, source := range sources {
 		var schema struct {
 			Properties map[string]struct {
@@ -516,23 +507,27 @@ func TestAIParityImageSearchAmountField(t *testing.T) {
 		if schema.Properties["amount"].Type != "integer" {
 			t.Errorf("%s amount schema = %q, want integer", source, schema.Properties["amount"].Type)
 		}
-		req := mustBuild(t, source, `{"msg":"Pilih sumber gambar","query":"sakura","amount":10}`)
+		raw := `{"msg":"Pilih sumber gambar","query":"sakura","amount":10}`
+		if source == "image_search" {
+			raw = `{"source":"google","msg":"Pilih sumber gambar","query":"sakura","amount":10}`
+		}
+		req := mustBuild(t, source, raw)
 		if !strings.Contains(string(req.Config), `"amount":10`) {
 			t.Errorf("%s dropped amount: %s", source, req.Config)
 		}
 	}
-	req := mustBuild(t, "openimg", `{"query":"sakura"}`)
+	req := mustBuild(t, "image_search", `{"source":"openverse","query":"sakura"}`)
 	if strings.Contains(req.RawArgs, "--geser") {
 		t.Errorf("absent amount leaked a flag: %q", req.RawArgs)
 	}
 	// V1 legacy form: --geser stays in the query text and the bridge lets the
 	// structured field win when both are present.
-	if req := mustBuild(t, "openimg", `{"query":"sakura --geser 7"}`); req.RawArgs != "sakura --geser 7" {
+	if req := mustBuild(t, "image_search", `{"source":"openverse","query":"sakura --geser 7"}`); req.RawArgs != "-openverse sakura --geser 7" {
 		t.Errorf("legacy query flag = %q", req.RawArgs)
 	}
 	// V1's parseResultAmount did parseInt(String(value)), so a numeric string
 	// is the same count; other non-integers are rejected by the schema.
-	if req := mustBuild(t, "openimg", `{"query":"sakura","amount":"10"}`); !strings.Contains(string(req.Config), `"amount":10`) {
+	if req := mustBuild(t, "image_search", `{"source":"openverse","query":"sakura","amount":"10"}`); !strings.Contains(string(req.Config), `"amount":10`) {
 		t.Errorf("numeric string amount = %s", req.Config)
 	}
 	for _, raw := range []string{
@@ -540,7 +535,7 @@ func TestAIParityImageSearchAmountField(t *testing.T) {
 		`{"query":"sakura","amount":1.5}`,
 		`{"query":"sakura","amount":true}`,
 	} {
-		if _, err := descriptor(t, "openimg").Build(json.RawMessage(raw)); err == nil {
+		if _, err := descriptor(t, "image_search").Build(json.RawMessage(strings.Replace(raw, "{", `{"source":"openverse",`, 1))); err == nil {
 			t.Errorf("accepted non-integer amount: %s", raw)
 		}
 	}

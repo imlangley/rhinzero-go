@@ -24,7 +24,7 @@ func TestAIRiskyImageSearchGate(t *testing.T) {
 		a.pending.cmdDeps.InteractiveSender = interactive
 		tr := newSearchTransport(t)
 		tr.attach(t, a)
-		bridgeWireAction(t, a, bridgeActionCall(t, "action_pixiv", `{"query":"sakura","amount":2}`))
+		bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", `{"source":"pixiv","query":"sakura","amount":2}`))
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("replies=%q ledger=%+v", replies.texts, passiveLedger(t, a))
@@ -110,16 +110,16 @@ func chooserListClick(id, rowID string) *events.Message {
 	return ev
 }
 
-// The AI's .carigambar door: one image unless a count is asked for, and a
+// The AI's image_search door: one image unless a count is asked for, and a
 // risky source there still waits for approval in a group.
-func TestAICarigambarDefaultsAndGate(t *testing.T) {
+func TestAIImageSearchDefaultsAndGate(t *testing.T) {
 	setup := func(t *testing.T, args string) (*App, *captureInteractive, *bridgeMedia, *searchTransport) {
 		a, _, media := bridgeApp(t)
 		interactive := &captureInteractive{}
 		a.pending.cmdDeps.InteractiveSender = interactive
 		tr := newSearchTransport(t)
 		tr.attach(t, a)
-		bridgeWireAction(t, a, bridgeActionCall(t, "action_rhinapi_carigambar", args))
+		bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", args))
 		return a, interactive, media, tr
 	}
 

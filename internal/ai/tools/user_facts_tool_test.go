@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,5 +231,18 @@ func TestAIParityMemoryStrictArgsAndCancel(t *testing.T) {
 	bare := NewCatalog(nil, CatalogOptions{})
 	if _, failed := runMemory(t, bare, memoryTC(true), `{"facts":[{"key":"k","value":"v"}]}`); !failed {
 		t.Fatal("unconfigured memory store must fail")
+	}
+}
+
+// Once web text is in the turn, a page must not be able to plant a fact.
+func TestMemorySaveClosedAfterOutsideContent(t *testing.T) {
+	c := NewCatalog([]ai.Tool{orderProbeTool{name: "web_search"}}, CatalogOptions{DB: memoryCatalog(t).opts.DB})
+	state := NewTurnState()
+	save := ai.ToolCall{Name: "memory_save", Arguments: json.RawMessage(`{"facts":[{"key":"panggilan","value":"bang"}]}`)}
+	if _, err := c.ExecuteCall(context.Background(), memoryTC(true), state, ai.ToolCall{Name: "web_search", Arguments: json.RawMessage(`{}`)}); err != nil {
+		t.Fatalf("web stub: %v", err)
+	}
+	if _, err := c.ExecuteCall(context.Background(), memoryTC(true), state, save); !errors.Is(err, ErrToolNotAllowed) {
+		t.Fatalf("save after outside content: err=%v", err)
 	}
 }

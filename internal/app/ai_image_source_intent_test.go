@@ -27,7 +27,7 @@ func TestAINekoRealCatIntentNoWork(t *testing.T) {
 			a, replies, media := bridgeApp(t)
 			tr := newSearchTransport(t)
 			tr.attach(t, a)
-			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
+			bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", strings.Replace(tc.args, "{", `{"source":"neko",`, 1)))
 			bridgeDispatch(t, a, dmEvent("neko-cat-"+tc.name, passiveUser, passiveUser, tc.text))
 
 			if tr.total() != 0 || media.count(func(m *bridgeMedia) int { return m.images + m.videos }) != 0 {
@@ -59,7 +59,7 @@ func TestAINekoRealCatHintUsesLivePrefix(t *testing.T) {
 	}
 	tr := newSearchTransport(t)
 	tr.attach(t, a)
-	bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", `{"query":"kucing","amount":1}`))
+	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", `{"source":"neko","query":"kucing","amount":1}`))
 	bridgeDispatch(t, a, dmEvent("neko-prefix", passiveUser, passiveUser, "kirim gambar kucing random"))
 	if tr.total() != 0 {
 		t.Fatal("real-cat neko reached the provider")
@@ -93,7 +93,7 @@ func TestAINekoAnimeIntentAllowed(t *testing.T) {
 			a, replies, media := bridgeApp(t)
 			tr := newSearchTransport(t)
 			tr.attach(t, a)
-			bridgeWireAction(t, a, bridgeActionCall(t, "action_neko", tc.args))
+			bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", strings.Replace(tc.args, "{", `{"source":"neko",`, 1)))
 			event := dmEvent("neko-anime-"+tc.name, passiveUser, passiveUser, tc.text)
 			bridgeDispatch(t, a, event)
 			assertSearchCountTurn(t, a, replies, media, tr, event, tc.want, -1)
@@ -109,7 +109,7 @@ func TestAIOpenImageRealCatAllowed(t *testing.T) {
 	a, replies, media := bridgeApp(t)
 	tr := newSearchTransport(t)
 	tr.attach(t, a)
-	bridgeWireAction(t, a, bridgeActionCall(t, "action_openimg", `{"query":"kucing","amount":2}`))
+	bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", `{"source":"openverse","query":"kucing","amount":2}`))
 	event := dmEvent("openimg-real-cat", passiveUser, passiveUser, "kirim 2 gambar kucing random")
 	bridgeDispatch(t, a, event)
 	assertSearchCountTurn(t, a, replies, media, tr, event, 2, -1)

@@ -27,8 +27,8 @@ func (p *autoChainProvider) Complete(_ context.Context, req ai.ChatRequest) (ai.
 	case 1:
 		return ai.ChatResponse{
 			FinishReason: "tool_calls", Model: "test",
-			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_googleimage",
-				Arguments: json.RawMessage(`{"query":"kucing lucu"}`)}},
+			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_image_search",
+				Arguments: json.RawMessage(`{"source":"google","query":"kucing lucu"}`)}},
 		}, nil
 	case 2:
 		handle := artifactHandle(req.Messages)
@@ -83,8 +83,8 @@ func (p *stopChainProvider) Complete(_ context.Context, req ai.ChatRequest) (ai.
 	case 1:
 		return ai.ChatResponse{
 			FinishReason: "tool_calls", Model: "test",
-			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_googleimage",
-				Arguments: json.RawMessage(`{"query":"kucing lucu","continue":false}`)}},
+			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_image_search",
+				Arguments: json.RawMessage(`{"source":"google","query":"kucing lucu","continue":false}`)}},
 		}, nil
 	case 2:
 		handle := artifactHandle(req.Messages)

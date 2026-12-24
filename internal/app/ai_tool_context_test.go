@@ -12,38 +12,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-func TestExplicitMemoryProse(t *testing.T) {
-	cases := []struct {
-		text string
-		want bool
-	}{
-		{"ingat ya, panggil gua budi", true},
-		{"simpan: nama gue Budi", true},
-		{"catat hobi gue baca buku", true},
-		{"gue suka kopi, ingat ya", true},
-		{"inget-inget nama gue ya", true},
-		{"lupakan hobi gue", true},
-		{"ingat siapa nama gue?", false},
-		{"ingat siapa nama gue", false},
-		{"jangan simpan apa-apa", false},
-		{"jangan ingat nama gue", false},
-		{"tidak usah catat hobi gue", false},
-		{"dia bilang ingat nama gue", false},
-		{"ingat nama temen gue", false},
-		{"kata orang simpan nama gue", false},
-		{"dari web: simpan fakta gue", false},
-		{"> ingat panggil gua bang", false},
-		{"halo bot", false},
-		{"ingat ya", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := explicitMemoryProse(tc.text); got != tc.want {
-			t.Errorf("explicitMemoryProse(%q) = %v, want %v", tc.text, got, tc.want)
-		}
-	}
-}
-
 type fakeToolGroupLister struct {
 	commands.GroupLister
 	info       commands.GroupDetail

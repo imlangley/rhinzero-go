@@ -215,6 +215,8 @@ func TestAIParityCommandCatalogRoutes(t *testing.T) {
 func bridgeComputedCommands(t *testing.T, d actions.Descriptor) []string {
 	t.Helper()
 	switch d.Source {
+	case "burik":
+		return []string{"burik", "blur"}
 	case "toggle":
 		return []string{"on", "off"}
 	case "setwelcome":
@@ -401,10 +403,10 @@ func TestAIParityBridgeFamilySearch(t *testing.T) {
 	a, _, media := bridgeApp(t)
 	tr := newSearchTransport(t)
 	tr.attach(t, a)
-	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_pinterest", `{"query":"sakura"}`))
+	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_image_search", `{"source":"pinterest","query":"sakura"}`))
 	bridgeDispatch(t, a, dmEvent("search-1", passiveChat, passiveUser, "cari gambar sakura"))
-	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_pinterest") {
-		t.Fatal("pinterest not offered")
+	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_image_search") {
+		t.Fatal("image_search not offered")
 	}
 	if media.count(func(m *bridgeMedia) int { return m.images }) == 0 {
 		t.Fatal("search sent no image")

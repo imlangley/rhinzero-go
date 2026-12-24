@@ -48,7 +48,7 @@ func TestDecodeObjectClosedObjectAfterLinearScan(t *testing.T) {
 		name, source, raw, want string
 	}{
 		{"empty", "menu", `{}`, ""},
-		{"unknown", "pinterest", `{"query":"x","jid":"6281@s.whatsapp.net"}`, "unknown field"},
+		{"unknown", "image_search", `{"source":"pinterest","query":"x","jid":"6281@s.whatsapp.net"}`, "unknown field"},
 		{"null", "text2img", `{"args":null}`, "null"},
 		{"trailing", "text2img", `{"args":"x"} {}`, "trailing"},
 		{"nested unknown", "download_choice", `{"msg":"x","buttons":[{"displayText":"A","id":"a","jid":"x"}]}`, "unknown field"},
@@ -71,7 +71,7 @@ func TestDecodeObjectClosedObjectAfterLinearScan(t *testing.T) {
 }
 
 func BenchmarkLocalActionDecodeObjectClosedObject(b *testing.B) {
-	d, ok := lookupDescriptor("pinterest")
+	d, ok := lookupDescriptor("image_search")
 	if !ok {
 		b.Fatal("missing pinterest descriptor")
 	}

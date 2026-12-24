@@ -35,9 +35,9 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 	tools := NewCommandTools(func(context.Context, ai.ToolContext, actions.Request) (ai.ToolResult, error) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
-	// 92 bot actions + 53 approved RhinAPI actions, minus native memory_save.
-	if len(tools) != 144 {
-		t.Fatalf("tools = %d, want 144", len(tools))
+	// 94 bot actions + 52 approved RhinAPI actions, minus native memory_save.
+	if len(tools) != 137 {
+		t.Fatalf("tools = %d, want 137", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
@@ -50,8 +50,11 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		}
 		seen[spec.Name] = true
 		wantMax := 1
-		if slices.Contains([]string{"action_googleimage", "action_pinterest", "action_pinterestvideo", "action_safebooru", "action_danbooru", "action_waifu", "action_neko", "action_openimg", "action_pixiv", "action_sticker", "action_smeme", "action_pinsticker"}, spec.Name) {
+		if slices.Contains([]string{"action_pinterestvideo", "action_sticker", "action_smeme", "action_pinsticker"}, spec.Name) {
 			wantMax = 2
+		}
+		if spec.Name == "action_image_search" {
+			wantMax = 3
 		}
 		if spec.MaxSuccessPerTurn != wantMax {
 			t.Errorf("%s MaxSuccessPerTurn = %d, want %d", spec.Name, spec.MaxSuccessPerTurn, wantMax)
@@ -188,7 +191,7 @@ func TestAIParityCommandBridgeStrictArgs(t *testing.T) {
 	})
 	tc := ai.ToolContext{ChatJID: "6281@s.whatsapp.net", SenderJID: "6281@s.whatsapp.net"}
 	result, err := c.ExecuteCall(context.Background(), tc, NewTurnState(), ai.ToolCall{
-		Name: "action_pinterest", Arguments: json.RawMessage(`{"query":"x","jid":"6281@s.whatsapp.net"}`),
+		Name: "action_image_search", Arguments: json.RawMessage(`{"source":"pinterest","query":"x","jid":"6281@s.whatsapp.net"}`),
 	})
 	if err != nil {
 		t.Fatalf("invalid args must return nil error, got %v", err)
@@ -224,7 +227,7 @@ func TestAIParityCommandBridgeCorrectedArgsNotDeduped(t *testing.T) {
 	// Malformed args (unknown field) must not be cached as a successful call and
 	// must not reach the backend.
 	bad, err := c.ExecuteCall(context.Background(), tc, state, ai.ToolCall{
-		Name: "action_pinterest", Arguments: json.RawMessage(`{"query":"x","jid":"6281@s.whatsapp.net"}`),
+		Name: "action_image_search", Arguments: json.RawMessage(`{"source":"pinterest","query":"x","jid":"6281@s.whatsapp.net"}`),
 	})
 	if err != nil || !bad.IsError || bad.Terminal {
 		t.Fatalf("malformed = %+v, %v", bad, err)
@@ -236,7 +239,7 @@ func TestAIParityCommandBridgeCorrectedArgsNotDeduped(t *testing.T) {
 	// The corrected call with the SAME tool and query but valid fields must be
 	// allowed (dedupe key differs, malformed never marked seen).
 	good, err := c.ExecuteCall(context.Background(), tc, state, ai.ToolCall{
-		Name: "action_pinterest", Arguments: json.RawMessage(`{"query":"x"}`),
+		Name: "action_image_search", Arguments: json.RawMessage(`{"source":"pinterest","query":"x"}`),
 	})
 	if err != nil || good.IsError {
 		t.Fatalf("corrected = %+v, %v", good, err)

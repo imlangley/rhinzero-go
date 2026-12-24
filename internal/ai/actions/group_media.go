@@ -2,6 +2,7 @@ package actions
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
@@ -53,6 +54,11 @@ func groupMediaActions() []Descriptor {
 		action("elevenlabs", "elevenlabs", "Read text aloud with a voice the user named.", always, pipeArgs("voice", "text"),
 			msgField(), boundedText("voice", "voice name from the user", true, 64), boundedText("text", "text to read", true, 1000)),
 
+		action("pack", "pack", "List this chat's sticker packs, or send one of them to the chat.", always, packArgs,
+			msgField(), enumField("op", "list or send", true, "list", "send"), boundedText("number", "pack number when sending", false, 4)),
+		actionWithCommand("burik", "Deliberately lower the quality of attached/quoted media, or blur it.", mediaKind("image", "sticker", "video", "audio"), burikCommand, fixedArgs(""),
+			msgField(), enumField("effect", "burik = lower quality (default)", false, "burik", "blur")),
+
 		action("mediafire", "mediafire", "Download a file from a MediaFire link in the message.", hasURLOrRef, urlOnly(), msgField(), urlField(true)),
 		action("spotify", "spotify", "Download a song from a Spotify track link in the message.", hasURLOrRef, urlOnly(), msgField(), urlField(true)),
 		action("gitclone", "gitclone", "Download a GitHub repository link in the message as ZIP.", hasURLOrRef, urlOnly(), msgField(), urlField(true)),
@@ -102,4 +108,23 @@ func pipeArgs(head, tail string) mapFn {
 	return func(v map[string]any) (string, string, string, error) {
 		return strings.TrimSpace(valueString(v[head])) + "|" + strings.TrimSpace(valueString(v[tail])), "", "", nil
 	}
+}
+
+func packArgs(v map[string]any) (string, string, string, error) {
+	if valueString(v["op"]) != "send" {
+		return "list", "", "", nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(valueString(v["number"])))
+	if err != nil || n < 1 {
+		return "", "", "", errors.New("pack send needs a pack number from the list")
+	}
+	return "send " + strconv.Itoa(n), "", "", nil
+}
+
+// burikCommand picks the route alias, which is how the handler tells them apart.
+func burikCommand(v map[string]any) string {
+	if valueString(v["effect"]) == "blur" {
+		return "blur"
+	}
+	return "burik"
 }

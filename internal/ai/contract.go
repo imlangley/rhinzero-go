@@ -151,9 +151,9 @@ type ToolContext struct {
 	// re-checks chat/requester/expiry before any child work.
 	HasResultRef  bool
 	ArtifactKinds []string // runtime-issued live kinds; never model-selected
-	// MemoryConsent is set by the parent only when the CURRENT direct user
-	// prose explicitly authorizes memory. Never inferred from args, quotes,
-	// documents, web content or model output.
+	// MemoryConsent is set by the parent when the CURRENT turn is the user's own
+	// typed DM text and they did not ask to keep it private. Never inferred from
+	// args, quotes, documents, web content or model output.
 	MemoryConsent bool
 	// MentionedJIDs is the CURRENT inbound stanza's authoritative mention list,
 	// resolved by the parent after matching the reply envelope. It is context

@@ -21,36 +21,15 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
-var (
-	memorySaveVerbRE = regexp.MustCompile(`(?i)\b(ingat|inget|simpan|catat|save|remember|lupain|lupakan|forget)\b`)
-	memorySelfRE     = regexp.MustCompile(`(?i)\b(aku|gue|gua|saya|diriku|panggil|panggilan|nama|hobi|preferensi|favorit|suka|tinggal|kerja|makanan|minuman|umur|ultah|ulang tahun)\b`)
-	memoryOtherRE    = regexp.MustCompile(`(?i)\b(dia|mereka|orang|teman|temen|sahabat|keluarga|istri|suami|anak|kamu|kalian)\b`)
-	memoryNegateRE   = regexp.MustCompile(`(?i)\b(jangan|jngn|jgn|don'?t|tidak|nggak|enggak|gak|ga|usah|batal|cancel)\b`)
-	memoryAskRE      = regexp.MustCompile(`(?i)\b(siapa|apa|apakah|kapan|dimana|di mana|gimana|bagaimana|berapa|kenapa|mengapa|which|what|who|when|where|how)\b`)
-	// Third-party provenance means the quoted words are not the user's own
-	// explicit memory request.
-	memoryUntrustedRE = regexp.MustCompile(`(?i)(^\s*>|\b(kutipan|dikutip|quote|quoted|kata orang|katanya|menurut|dari\s+(web|dokumen|pdf|link|situs|internet)|copy|paste)\b)`)
-)
+// memoryRefuseRE matches "don't save this" in Indonesian chat and English.
+var memoryRefuseRE = regexp.MustCompile(`(?i)\b(jangan|jngn|jgn|gausah|usah|don'?t)\s+(di\s*)?(ingat|inget|simpan|simpen|catat|save|remember)`)
 
-// explicitMemoryProse reports only an affirmative, self-scoped memory request
-// in the CURRENT user's own direct message. source must be env.RawText for
-// plain prose or env.RawArgs for a command, never req.Text, a quoted/media/
-// document transcript, model output or any combined context.
-func explicitMemoryProse(source string) bool {
+// memoryAllowed reports whether this turn may write the user's own memory: any
+// text they typed themselves, unless they asked not to keep it. source must be
+// env.RawText or env.RawArgs, never a quote, transcript or combined context.
+func memoryAllowed(source string) bool {
 	s := strings.TrimSpace(source)
-	if s == "" || len(s) > 4096 || strings.ContainsAny(s, "?？") {
-		return false
-	}
-	if memoryAskRE.MatchString(s) || memoryNegateRE.MatchString(s) || memoryUntrustedRE.MatchString(s) {
-		return false
-	}
-	if !memorySaveVerbRE.MatchString(s) {
-		return false
-	}
-	if memoryOtherRE.MatchString(s) {
-		return false
-	}
-	return memorySelfRE.MatchString(s) || strings.Contains(strings.ToLower(s), " ini")
+	return s != "" && len(s) <= 4096 && !memoryRefuseRE.MatchString(s)
 }
 
 func canonicalToolJID(raw string) string {

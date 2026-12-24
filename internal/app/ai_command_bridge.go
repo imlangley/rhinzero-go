@@ -441,8 +441,7 @@ func clampAISearchAmount(amount int64) int {
 // one image. Direct commands keep their own default (search.DefaultAmount).
 func aiImageSearchSource(source string) bool {
 	switch source {
-	case "image_source_chooser", "pinterest", "pinterestvideo", "googleimage",
-		"safebooru", "danbooru", "waifu", "neko", "openimg", "pixiv":
+	case "image_search", "image_source_chooser", "pinterestvideo":
 		return true
 	}
 	return false
@@ -496,7 +495,7 @@ func aiQueryWithGeser(query string, amount int) string {
 // unambiguous real-cat subject. The sender's own wording wins when it mentions
 // cats at all; the model query is only the fallback signal.
 func aiNekoRealCatQuery(req actions.Request, userText string) bool {
-	if req.Source != "neko" {
+	if req.Command != "neko" {
 		return false
 	}
 	if aiCatMention(userText) {

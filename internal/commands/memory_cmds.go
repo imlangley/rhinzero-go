@@ -208,32 +208,5 @@ func memorySafeField(raw string, maxRunes int) string {
 // memoryFactSensitive is a conservative legacy-row guard: the store already
 // rejects these on write, but an older row must never be rendered verbatim.
 func memoryFactSensitive(key, value string) bool {
-	k := strings.ToLower(key)
-	for _, token := range []string{
-		"password", "passwd", "sandi", "otp", "pin", "token", "apikey",
-		"secret", "rahasia", "cvv", "cvc", "ktp", "nik", "rekening", "norek",
-	} {
-		if strings.Contains(k, token) {
-			return true
-		}
-	}
-	digits := 0
-	for _, r := range value {
-		if unicode.IsDigit(r) {
-			digits++
-		}
-	}
-	if digits >= 10 {
-		return true
-	}
-	low := strings.ToLower(value)
-	if strings.Contains(value, "@") && strings.Contains(value, ".") {
-		return true
-	}
-	for _, prefix := range []string{"sk-", "ghp_", "gho_", "ghs_", "xoxb-", "xoxp-", "bearer ", "akia"} {
-		if strings.Contains(low, prefix) {
-			return true
-		}
-	}
-	return false
+	return store.SensitiveUserFact(key, value)
 }

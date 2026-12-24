@@ -9,17 +9,9 @@ import (
 
 var allImageQueryActions = []string{
 	"action_image_source_chooser",
-	"action_pinterest",
+	"action_image_search",
 	"action_pinsticker",
 	"action_pinterestvideo",
-	"action_googleimage",
-	"action_safebooru",
-	"action_danbooru",
-	"action_waifu",
-	"action_neko",
-	"action_openimg",
-	"action_pixiv",
-	"action_rhinapi_carigambar",
 }
 
 func TestImageQueryPlannerRequiresImageAction(t *testing.T) {
@@ -43,7 +35,7 @@ func TestImageQueryPlannerRequiresImageAction(t *testing.T) {
 }
 
 func TestImageQueryPlannerOnlyMentionsOfferedSources(t *testing.T) {
-	offered := []string{"action_image_source_chooser", "action_pinterest", "action_safebooru", "action_pixiv"}
+	offered := []string{"action_image_source_chooser", "action_image_search"}
 	block := buildImageQueryPlannerBlock(specsOf(offered...))
 	if block == "" {
 		t.Fatal("planner block empty with offered image actions")
@@ -53,12 +45,7 @@ func TestImageQueryPlannerOnlyMentionsOfferedSources(t *testing.T) {
 			t.Errorf("block missing offered action %q:\n%s", name, block)
 		}
 	}
-	for _, absent := range []string{
-		"action_pinterestvideo", "action_googleimage", "action_danbooru",
-		"action_waifu", "action_neko", "action_openimg",
-		"Pinterest Video", "Google Images", "Danbooru", "waifu.im",
-		"NekosAPI", "Openverse",
-	} {
+	for _, absent := range []string{"action_pinterestvideo", "action_pinsticker", "Pinterest Video", "Pinterest Sticker"} {
 		if strings.Contains(block, absent) {
 			t.Errorf("block mentions unoffered source %q:\n%s", absent, block)
 		}
@@ -93,19 +80,12 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 		"--confirm",
 		"web_search only when needed",
 		"Source chooser:",
-		"Pinterest: natural keyword",
+		"Image search: one tool",
 		"Pinterest Sticker:",
 		"Pinterest Video:",
-		"Google Images: descriptive",
-		"Safebooru: lowercase_underscore",
-		"Danbooru: lowercase underscore",
+		"Safe by default",
 		"rating:safe",
-		"waifu.im: supported short categories",
-		"safe by default",
-		"NekosAPI: safe random/category only",
-		"not real cats",
-		"Openverse: factual",
-		"Pixiv: character/franchise",
+		"Never invent tags",
 	}
 	for _, want := range wants {
 		if !strings.Contains(block, want) {
@@ -115,7 +95,7 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 }
 
 func TestImageQueryPlannerAmbiguityFallback(t *testing.T) {
-	withButton := buildImageQueryPlannerBlock(specsOf("action_pinterest", "action_send_button"))
+	withButton := buildImageQueryPlannerBlock(specsOf("action_image_search", "action_send_button"))
 	if !strings.Contains(withButton, "action_send_button") {
 		t.Errorf("ambiguous request with send_button offered should use it:\n%s", withButton)
 	}
@@ -123,7 +103,7 @@ func TestImageQueryPlannerAmbiguityFallback(t *testing.T) {
 		t.Errorf("block mentions unoffered chooser:\n%s", withButton)
 	}
 
-	withoutButton := buildImageQueryPlannerBlock(specsOf("action_pinterest"))
+	withoutButton := buildImageQueryPlannerBlock(specsOf("action_image_search"))
 	if strings.Contains(withoutButton, "action_send_button") {
 		t.Errorf("block mentions unoffered send_button:\n%s", withoutButton)
 	}
@@ -135,7 +115,7 @@ func TestImageQueryPlannerAmbiguityFallback(t *testing.T) {
 // The planner picks the source by purpose; the chooser is only an escalation
 // when several sources genuinely fit or the user asks, never a forced step.
 func TestImageQueryPlannerChoosesSourceByPurpose(t *testing.T) {
-	withChooser := buildImageQueryPlannerBlock(specsOf("action_image_source_chooser", "action_googleimage"))
+	withChooser := buildImageQueryPlannerBlock(specsOf("action_image_source_chooser", "action_image_search"))
 	if !strings.Contains(withChooser, "best matching offered source") {
 		t.Errorf("chooser offered but block does not prefer the best matching source:\n%s", withChooser)
 	}
@@ -143,45 +123,34 @@ func TestImageQueryPlannerChoosesSourceByPurpose(t *testing.T) {
 		t.Errorf("chooser escalation is not conditional:\n%s", withChooser)
 	}
 
-	withoutChooser := buildImageQueryPlannerBlock(specsOf("action_googleimage"))
+	withoutChooser := buildImageQueryPlannerBlock(specsOf("action_image_search"))
 	if !strings.Contains(withoutChooser, "best matching offered source") {
 		t.Errorf("block must still choose a source without a chooser:\n%s", withoutChooser)
 	}
 	if strings.Contains(withoutChooser, "action_image_source_chooser") {
 		t.Errorf("block mentions unoffered chooser:\n%s", withoutChooser)
 	}
-
-	all := buildImageQueryPlannerBlock(specsOf(allImageQueryActions...))
-	for _, want := range []string{
-		"general meme/photo/scenery",
-		"anime/manga fanart",
-		"real-world/open-license",
-	} {
-		if !strings.Contains(all, want) {
-			t.Errorf("block missing source purpose %q:\n%s", want, all)
-		}
-	}
 }
 
 func TestImageQueryPlannerWebSearchOnlyWhenOffered(t *testing.T) {
-	withSearch := buildImageQueryPlannerBlock(specsOf("action_pinterest", "web_search"))
+	withSearch := buildImageQueryPlannerBlock(specsOf("action_image_search", "web_search"))
 	if !strings.Contains(withSearch, "web_search only when needed") {
 		t.Errorf("offered web_search missing research rule:\n%s", withSearch)
 	}
-	withoutSearch := buildImageQueryPlannerBlock(specsOf("action_pinterest"))
+	withoutSearch := buildImageQueryPlannerBlock(specsOf("action_image_search"))
 	if strings.Contains(withoutSearch, "web_search") {
 		t.Errorf("block mentions unoffered web_search:\n%s", withoutSearch)
 	}
 }
 
 func TestImageQueryPlannerConfirmOnlyForNsfwCapableSource(t *testing.T) {
-	withNsfw := buildImageQueryPlannerBlock(specsOf("action_danbooru"))
+	withNsfw := buildImageQueryPlannerBlock(specsOf("action_image_search"))
 	if !strings.Contains(withNsfw, "--confirm") {
 		t.Errorf("NSFW-capable source missing confirmation guard:\n%s", withNsfw)
 	}
-	withoutNsfw := buildImageQueryPlannerBlock(specsOf("action_safebooru"))
+	withoutNsfw := buildImageQueryPlannerBlock(specsOf("action_pinterestvideo"))
 	if strings.Contains(withoutNsfw, "--confirm") {
-		t.Errorf("safe-only source should not carry confirmation flag:\n%s", withoutNsfw)
+		t.Errorf("a video-only search should not carry confirmation flag:\n%s", withoutNsfw)
 	}
 }
 

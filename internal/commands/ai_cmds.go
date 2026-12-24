@@ -707,7 +707,7 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 			Text:               ai.SanitizeQuotedText(quotedText),
 			MediaType:          mediaTypeLabel(mediaKind),
 			MediaOrigin:        mediaOrigin,
-			Forwarded:          quotedForwarded(env.Quoted.RawQuoted),
+			Forwarded:          Forwarded(env.Quoted.RawQuoted),
 			QuotedMediaMeta:    mediaMeta,
 		}
 	}
@@ -759,9 +759,9 @@ func quotedImageOrigin(env ingest.Envelope) string {
 	return "none"
 }
 
-// quotedForwarded reads forwarding markers from the trusted quoted leaf. The
-// ingest envelope keeps RawQuoted; no new ingest field or digit inference.
-func quotedForwarded(q *waE2E.Message) bool {
+// Forwarded reads forwarding markers from a trusted message leaf (the current
+// or the quoted one); no new ingest field or digit inference.
+func Forwarded(q *waE2E.Message) bool {
 	inner, _ := ingest.UnwrapMessage(q)
 	if inner == nil {
 		return false

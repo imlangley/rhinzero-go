@@ -9,6 +9,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/composer"
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -114,16 +115,15 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	if len(req.Images) == 0 {
 		turn.LatestMedia = wiring.latestMedia.latest(env.ChatJID, req.SenderJID, time.Now())
 	}
-	// Memory consent is derived only from the current user's own direct
-	// message text: command args when this is a command, otherwise the raw
-	// plain message. req.Text may contain history/quote/transcript context and
-	// must never grant consent. Groups and media/document turns are excluded.
-	if !env.IsGroup && env.ChatJID == env.SenderJID && !env.IsViewOnce && env.Media.Kind == ingest.MediaNone {
+	// Memory writes come only from the user's own typed DM text: command args
+	// for a command, otherwise the raw message. Forwards, groups and media or
+	// document turns are excluded.
+	if !env.IsGroup && env.ChatJID == env.SenderJID && !env.IsViewOnce && env.Media.Kind == ingest.MediaNone && !commands.Forwarded(env.Raw) {
 		consentSource := env.RawText
 		if env.Command != "" {
 			consentSource = env.RawArgs
 		}
-		turn.MemoryConsent = explicitMemoryProse(consentSource)
+		turn.MemoryConsent = memoryAllowed(consentSource)
 	}
 	if req.ToolContext.IsGroup {
 		turn.Recent = wiring.aiGroup.recent(req.ChatJID, time.Now())
@@ -207,6 +207,11 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	quoted.IsBot = quotedOwnBot(env, wiring.cmdDeps.BotJID, wiring.botLID)
 	quoted.IsCurrentSpeaker = !quoted.IsBot && (sameJID(env.Quoted.Participant, req.SenderJID) ||
 		sameJID(env.QuotedParticipantAlt, req.SenderJID) || sameJID(env.Quoted.Participant, env.SenderLID))
+	// The model reads the quote. Someone else's words (reply privately, a
+	// status), a forward or a file there must not turn into saved facts.
+	if (!quoted.IsBot && !quoted.IsCurrentSpeaker) || commands.Forwarded(env.Quoted.RawQuoted) || env.Quoted.Media.Kind != ingest.MediaNone {
+		turn.MemoryConsent = false
+	}
 	// Special payloads (poll/contact/location) have no text but are real
 	// quoted content, so they must not be reported as unavailable.
 	if strings.TrimSpace(quoted.Text) == "" {

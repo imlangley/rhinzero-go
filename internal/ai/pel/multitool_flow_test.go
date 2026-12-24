@@ -143,7 +143,7 @@ func TestMultiToolRoundTwoSystemRefreshedWithProducedMediaConsumer(t *testing.T)
 	m := newMultiToolTurn(t,
 		func(ai.ChatRequest) ai.ChatResponse {
 			return ai.ChatResponse{Model: "test", ToolCalls: []ai.ToolCall{
-				toolCall("1", "action_googleimage", `{"query":"sakura"}`),
+				toolCall("1", "action_image_search", `{"source":"google","query":"sakura"}`),
 			}}
 		},
 		func(req ai.ChatRequest) ai.ChatResponse {
@@ -250,7 +250,7 @@ func TestMultiToolSearchEditStickerChainAcrossRounds(t *testing.T) {
 	m := newMultiToolTurn(t,
 		func(ai.ChatRequest) ai.ChatResponse {
 			return ai.ChatResponse{Model: "test", ToolCalls: []ai.ToolCall{
-				toolCall("1", "action_googleimage", `{"query":"sakura"}`),
+				toolCall("1", "action_image_search", `{"source":"google","query":"sakura"}`),
 			}}
 		},
 		func(req ai.ChatRequest) ai.ChatResponse {
@@ -286,7 +286,7 @@ func TestMultiToolSearchEditStickerChainAcrossRounds(t *testing.T) {
 			t.Fatal("backend saw no turn registry")
 		}
 		switch req.Source {
-		case "googleimage":
+		case "image_search":
 			id, ok := reg.IssueMedia(ai.ArtifactImage, []byte("png-1"), "image/png", "searched image", time.Now())
 			if !ok {
 				t.Fatal("search stage failed to issue image artifact")
@@ -318,8 +318,8 @@ func TestMultiToolSearchEditStickerChainAcrossRounds(t *testing.T) {
 	if len(m.reqs) != 3 {
 		t.Fatalf("provider rounds=%d, want search, edit and sticker", len(m.reqs))
 	}
-	if m.stages() != "googleimage,imageedit,sticker" {
-		t.Fatalf("stages ran=%q, want googleimage,imageedit,sticker", m.stages())
+	if m.stages() != "image_search,imageedit,sticker" {
+		t.Fatalf("stages ran=%q, want image_search,imageedit,sticker", m.stages())
 	}
 	if !res.Terminal || res.NoWork {
 		t.Fatalf("result=%+v, want terminal success", res)

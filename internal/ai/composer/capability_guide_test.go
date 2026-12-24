@@ -19,7 +19,7 @@ func specsOf(names ...string) []ai.ToolSpec {
 func TestToolCapabilityGuideMentionsOfferedFamilies(t *testing.T) {
 	guide := buildToolCapabilityGuide(specsOf(
 		"web_search", "web_fetch", "time_current_time", "anime_manga_lookup",
-		"search_lyrics", "get_user_stats", "get_profile_photo", "action_yt", "action_pinterest",
+		"search_lyrics", "get_user_stats", "get_profile_photo", "action_yt", "action_image_search",
 		"action_sticker", "action_remind", "action_kick", "action_send_button",
 		"action_menu",
 	))
@@ -121,7 +121,7 @@ func TestToolCapabilityGuidePartialCatalogIsTruthful(t *testing.T) {
 		{"action_sticker", []string{"Olah media", "stiker"}, []string{"sound sticker", "transkrip", "PDF", "voice", "Aksi admin", "Unduh media"}},
 		{"action_kick", []string{"Aksi admin grup", "kick"}, []string{"promote", "hidetag", "reset link", "Olah media"}},
 		{"action_remind", []string{"Reminder", "reminder"}, []string{"checklist", "Olah media"}},
-		{"action_pinterest", []string{"Cari gambar/fanart", "Pinterest"}, []string{"Google Images", "Pixiv", "Olah media"}},
+		{"action_image_search", []string{"Cari gambar/fanart", "cari gambar semua sumber"}, []string{"pin video", "Olah media"}},
 		{"web_search", []string{"Web:", "cari web"}, []string{"baca URL", "Waktu:", "web_crawl"}},
 	}
 	for _, tc := range cases {

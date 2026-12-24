@@ -44,8 +44,8 @@ func (p *chainProvider) Complete(_ context.Context, req ai.ChatRequest) (ai.Chat
 	case 1:
 		return ai.ChatResponse{
 			FinishReason: "tool_calls", Model: "test",
-			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_googleimage",
-				Arguments: json.RawMessage(`{"query":"sakura","continue":true}`)}},
+			ToolCalls: []ai.ToolCall{{ID: "1", Name: "action_image_search",
+				Arguments: json.RawMessage(`{"source":"google","query":"sakura","continue":true}`)}},
 		}, nil
 	case 2:
 		handle := artifactHandle(req.Messages)
@@ -126,7 +126,7 @@ func TestAIImageSearchContinuesToStickerOneTurn(t *testing.T) {
 	want := []struct {
 		command string
 		cost    int64
-	}{{"rhin", 1}, {"gis", 2}}
+	}{{"rhin", 1}, {"carigambar", 2}}
 	if len(rows) != len(want) {
 		t.Fatalf("ledger=%+v, want the AI lease plus the charged search child", rows)
 	}

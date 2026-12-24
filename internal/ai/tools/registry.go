@@ -274,7 +274,7 @@ func (c *Catalog) AvailableTools(tc ai.ToolContext) []ai.ToolSpec {
 		if s.RequiresMedia && !tc.HasMedia {
 			continue
 		}
-		// memory_save is offered only on turns with trusted explicit consent.
+		// memory_save is offered only on the user's own typed DM turns.
 		if s.Name == "memory_save" && (!tc.MemoryConsent || tc.IsGroup || tc.ChatJID == "" || tc.ChatJID != tc.SenderJID) {
 			continue
 		}
@@ -310,6 +310,9 @@ type TurnState struct {
 	fetchCache      map[string]fetchPage
 	fetchCacheBytes int
 	fetchRead       map[[32]byte]bool
+	// external is set once web text is in the model's context; memory writes
+	// stop there so a page cannot plant a "fact".
+	external bool
 }
 
 // Successes returns the number of successful calls for a tool name.
@@ -400,6 +403,9 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 	if spec.Name == "memory_save" && (!tc.MemoryConsent || tc.IsGroup || tc.ChatJID != tc.SenderJID) {
 		return ai.ToolResult{Content: "memory_save requires explicit private self consent", IsError: true}, ErrToolNotAllowed
 	}
+	if spec.Name == "memory_save" && state.external {
+		return ai.ToolResult{Content: "memory_save is closed after reading outside content in this turn", IsError: true}, ErrToolNotAllowed
+	}
 	if e, ok := t.(eligibilityChecker); ok && !e.Eligible(tc) {
 		return ai.ToolResult{Content: "this action is not eligible for this turn", IsError: true}, ErrToolNotAllowed
 	}
@@ -424,6 +430,10 @@ func (c *Catalog) ExecuteCall(ctx context.Context, tc ai.ToolContext, state *Tur
 	}
 
 	result, err = t.Execute(withTurnState(ctx, state), tc, call.Arguments)
+	switch call.Name {
+	case "web_search", "web_fetch", "search_lyrics":
+		state.external = true
+	}
 	budget := c.opts.ResultBudget
 	if budget <= 0 {
 		budget = DefaultResultBudget

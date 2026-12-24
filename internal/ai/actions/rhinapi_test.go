@@ -12,8 +12,8 @@ func TestRhinAPIActionInventoryAndSchemas(t *testing.T) {
 	if len(actions) != len(rhinapiExpectedCommands) {
 		t.Fatalf("descriptors=%d expected=%d", len(actions), len(rhinapiExpectedCommands))
 	}
-	if len(rhinapiExpectedCommands) != 53 {
-		t.Fatalf("RhinAPI inventory=%d, want 53", len(rhinapiExpectedCommands))
+	if len(rhinapiExpectedCommands) != 51 {
+		t.Fatalf("RhinAPI inventory=%d, want 51", len(rhinapiExpectedCommands))
 	}
 	seen := map[string]int{}
 	for _, d := range actions {
@@ -57,7 +57,6 @@ func TestRhinAPIActionsBuildFixedCommandArgsAndURL(t *testing.T) {
 		{"rhinapi_cari", `{"msg":"m","source":"spotify","query":"song"}`, "cari", "spotify song", ""},
 		{"rhinapi_carivideo", `{"msg":"m","source":"youtube","query":"music"}`, "carivideo", "youtube music", ""},
 		{"rhinapi_kbbi", `{"msg":"m","query":"kata"}`, "kbbi", "kata", ""},
-		{"rhinapi_carigambar", `{"msg":"m","source":"google","query":"mountain","count":"2"}`, "carigambar", "google mountain --geser 2", ""},
 		{"rhinapi_catalog_anime", `{"msg":"m","op":"search","q":"frieren"}`, "anime", "search --q frieren", ""},
 		{"rhinapi_mlbbapi", `{"msg":"m","mode":"build","query":"hero"}`, "mlbb", "build hero", ""},
 		{"rhinapi_gameapi", `{"msg":"m","source":"pokemon","query":"pika","platform":"pc"}`, "kataloggame", "pokemon pika --platform pc", ""},
@@ -106,7 +105,6 @@ func TestRhinAPIActionsBuildFixedCommandArgsAndURL(t *testing.T) {
 func TestRhinAPIActionsRejectInvalidEnumsAndEnforceEligibility(t *testing.T) {
 	for _, tc := range []struct{ source, payload string }{
 		{"rhinapi_stalk", `{"msg":"m","platform":"samp","username":"x"}`},
-		{"rhinapi_carigambar", `{"msg":"m","source":"gis","query":"x"}`},
 		{"rhinapi_kuis", `{"msg":"m","type":"anime"}`},
 		{"rhinapi_media_baby", `{"msg":"m","gender":"other"}`},
 		{"rhinapi_gameapi", `{"msg":"m","source":"samp"}`},
@@ -117,7 +115,6 @@ func TestRhinAPIActionsRejectInvalidEnumsAndEnforceEligibility(t *testing.T) {
 		}
 	}
 	imageCtx := ai.ToolContext{HasMedia: true, MediaKind: "image"}
-	videoCtx := ai.ToolContext{HasMedia: true, MediaKind: "video"}
 	for _, source := range []string{"rhinapi_media_ocr", "rhinapi_media_describe", "rhinapi_media_colorize", "rhinapi_media_unblur", "rhinapi_media_clay", "rhinapi_media_zombie", "rhinapi_media_baby", "rhinapi_media_editfilter"} {
 		d := descriptor(t, source)
 		if d.Eligible(ai.ToolContext{}) {
@@ -126,9 +123,6 @@ func TestRhinAPIActionsRejectInvalidEnumsAndEnforceEligibility(t *testing.T) {
 		if !d.Eligible(imageCtx) {
 			t.Errorf("%s ineligible with image", source)
 		}
-	}
-	if d := descriptor(t, "rhinapi_media_compress_video"); d.Eligible(ai.ToolContext{}) || !d.Eligible(videoCtx) {
-		t.Error("video compression eligibility mismatch")
 	}
 	for _, source := range []string{"rhinapi_threads", "rhinapi_media_subtitle_youtube"} {
 		d := descriptor(t, source)
@@ -141,9 +135,9 @@ func TestRhinAPIActionsRejectInvalidEnumsAndEnforceEligibility(t *testing.T) {
 // rhinapiExpectedCommands is the finite route inventory exposed to the model.
 // Aliases share their canonical command and are intentionally not duplicated.
 var rhinapiExpectedCommands = map[string]string{
-	"rhinapi_stalk": "stalk", "rhinapi_cari": "cari", "rhinapi_carivideo": "carivideo", "rhinapi_kbbi": "kbbi", "rhinapi_carigambar": "carigambar",
+	"rhinapi_stalk": "stalk", "rhinapi_cari": "cari", "rhinapi_carivideo": "carivideo", "rhinapi_kbbi": "kbbi",
 	"rhinapi_catalog_anime": "anime", "rhinapi_catalog_komik": "komik", "rhinapi_catalog_film": "film", "rhinapi_catalog_drama": "drama",
 	"rhinapi_mlbbapi": "mlbb", "rhinapi_gameapi": "kataloggame", "rhinapi_kuis": "kuis", "rhinapi_jawab": "jawab", "rhinapi_batalkuis": "batalkuis",
 	"rhinapi_info_cuaca": "cuaca", "rhinapi_info_gempa": "gempa", "rhinapi_info_libur": "libur", "rhinapi_info_krl": "krl", "rhinapi_info_tv": "tv", "rhinapi_info_berita": "berita", "rhinapi_info_shalat": "shalat", "rhinapi_info_quran": "quran", "rhinapi_info_hadis": "hadis", "rhinapi_info_kitab": "kitab", "rhinapi_info_islami": "islami", "rhinapi_info_lokasi": "lokasi", "rhinapi_info_bola": "bola", "rhinapi_info_kripto": "kripto", "rhinapi_info_primbon": "primbon", "rhinapi_info_radio": "radio", "rhinapi_info_random": "random", "rhinapi_info_whois": "whois", "rhinapi_info_aksara": "aksara", "rhinapi_info_qr": "qr",
-	"rhinapi_media_ocr": "ocr", "rhinapi_media_describe": "deskripsikan", "rhinapi_media_translate": "terjemahkan", "rhinapi_media_detect_text": "deteksi", "rhinapi_media_colorize": "colorize", "rhinapi_media_unblur": "unblur", "rhinapi_media_clay": "clay", "rhinapi_media_zombie": "zombie", "rhinapi_media_baby": "baby", "rhinapi_media_editfilter": "editfilter", "rhinapi_media_compress_video": "kompresvideo", "rhinapi_media_subtitle_youtube": "subtitleyt", "rhinapi_media_canvas": "canvas", "rhinapi_media_igqc": "igqc", "rhinapi_media_ttqc": "ttqc", "rhinapi_media_textpro": "textpro", "rhinapi_media_photooxy": "photooxy", "rhinapi_media_ephoto360": "ephoto360", "rhinapi_threads": "threadsdl",
+	"rhinapi_media_ocr": "ocr", "rhinapi_media_describe": "deskripsikan", "rhinapi_media_translate": "terjemahkan", "rhinapi_media_detect_text": "deteksi", "rhinapi_media_colorize": "colorize", "rhinapi_media_unblur": "unblur", "rhinapi_media_clay": "clay", "rhinapi_media_zombie": "zombie", "rhinapi_media_baby": "baby", "rhinapi_media_editfilter": "editfilter", "rhinapi_media_subtitle_youtube": "subtitleyt", "rhinapi_media_canvas": "canvas", "rhinapi_media_igqc": "igqc", "rhinapi_media_ttqc": "ttqc", "rhinapi_media_textpro": "textpro", "rhinapi_media_photooxy": "photooxy", "rhinapi_media_ephoto360": "ephoto360", "rhinapi_threads": "threadsdl",
 }

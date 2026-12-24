@@ -288,8 +288,9 @@ func actionSuccessLimit(source string) int {
 	// the sticker producers may also run twice so an explicit "2 stickers" request
 	// can consume both searched artifacts in one turn. Every other action stays 1.
 	switch source {
-	case "googleimage", "pinterest", "pinterestvideo", "safebooru", "danbooru",
-		"waifu", "neko", "openimg", "pixiv", "sticker", "smeme", "pinsticker":
+	case "image_search":
+		return 3 // comparing a few sources is one request
+	case "pinterestvideo", "sticker", "smeme", "pinsticker":
 		return 2
 	}
 	return 1
@@ -715,19 +716,6 @@ func queryArgs() mapFn {
 		if q == "" {
 			return "", "", "", errors.New("query must not be empty")
 		}
-		if hasConfirmToken(q) {
-			return "", "", "", errors.New("--confirm requires an explicit user confirmation, not a model argument")
-		}
-		return q, "", "", nil
-	}
-}
-
-// nekoArgs keeps V1's optional neko query: the handler ignores the text and the
-// provider is category/random, so an empty query is valid. --confirm stays
-// user-owned, never a model argument.
-func nekoArgs() mapFn {
-	return func(v map[string]any) (string, string, string, error) {
-		q := strings.TrimSpace(valueString(v["query"]))
 		if hasConfirmToken(q) {
 			return "", "", "", errors.New("--confirm requires an explicit user confirmation, not a model argument")
 		}
