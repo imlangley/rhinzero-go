@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	mrand "math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -203,42 +202,6 @@ func (l *legacyCollection) filterDisabled(entries []scopeEntry) []scopeEntry {
 		if !l.isDisabled(e.hash) {
 			out = append(out, e)
 		}
-	}
-	return out
-}
-
-// legacyRandStart picks a window start. Tests pin it to exercise every offset.
-var legacyRandStart = mrand.IntN
-
-// rotate returns a bounded legacy window with a fresh random start on each
-// call, so successive replies can reach every enabled sticker instead of
-// replaying one fixed slice. Manifest order is preserved inside the window.
-func (l *legacyCollection) rotate(_ string, max int) []legacyItem {
-	items := l.served
-	if max <= 0 || len(items) == 0 {
-		return nil
-	}
-	if max >= len(items) {
-		return items
-	}
-	return legacyWindow(items, legacyRandStart(len(items)), max)
-}
-
-// legacyWindow returns max consecutive served items starting at start, wrapping
-// once. Disabled entries never enter served, so they cannot be selected.
-func legacyWindow(items []legacyItem, start, max int) []legacyItem {
-	if max <= 0 || len(items) == 0 {
-		return nil
-	}
-	if max >= len(items) {
-		return append([]legacyItem(nil), items...)
-	}
-	if start < 0 || start >= len(items) {
-		start = ((start % len(items)) + len(items)) % len(items)
-	}
-	out := make([]legacyItem, 0, max)
-	for i := 0; i < max; i++ {
-		out = append(out, items[(start+i)%len(items)])
 	}
 	return out
 }

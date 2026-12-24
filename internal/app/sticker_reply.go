@@ -14,11 +14,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
-// stickerReplySender is the no-recapture send surface (waAdapter).
-type stickerReplySender interface {
-	SendFollowUpSticker(context.Context, string, string, []byte) error
-}
-
 // stickerReplyEligible reports v1's handleReplyToBotSticker gate. A DM needs no
 // quote; a group needs the quoted message to be the bot's own (PN or LID) or a
 // real own mention. Bot identity comes only from the verified wiring, so a
@@ -132,7 +127,7 @@ func (a *App) sendStickerReply(ctx context.Context, dispatcher *dispatch.Dispatc
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	sender, _ := dispatcher.Reply.(stickerReplySender)
+	sender, _ := dispatcher.Reply.(followUpStickerSender)
 	if sender == nil {
 		return false, fmt.Errorf("sticker reply: no send surface")
 	}
@@ -151,22 +146,13 @@ func (a *App) sendStickerReply(ctx context.Context, dispatcher *dispatch.Dispatc
 	if index < 0 {
 		return false, nil
 	}
-	webp, err := store.Sticker(ctx, env.ChatJID, candidates[index].Hash)
-	if err != nil {
-		return false, fmt.Errorf("sticker reply read: %w", err)
-	}
-	if len(webp) == 0 {
-		return false, fmt.Errorf("sticker reply: empty sticker")
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	// This send runs outside the dispatcher, so install the same admitted
 	// envelope the dispatcher would have: the quote then carries the real
 	// sender/leaf instead of a key-only shell.
 	sendCtx := dispatch.BotActionContext(dispatch.WithReplyEnvelope(ctx, env), "sticker_reply")
-	if err := sender.SendFollowUpSticker(sendCtx, env.ChatJID, env.MessageID, webp); err != nil {
-		return true, fmt.Errorf("sticker reply send: %w", err)
+	attempted, err = a.followUp.sendCandidate(sendCtx, store, sender, env.ChatJID, env.MessageID, candidates[index], a.Logger)
+	if err != nil {
+		return attempted, fmt.Errorf("sticker reply: %w", err)
 	}
 	return true, nil
 }

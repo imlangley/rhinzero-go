@@ -106,6 +106,20 @@ func (r *busyStickerReply) ReplyText(_ context.Context, _, _, _, text string) er
 // can never block the serial WA stream: with the media lane full it gets ONE
 // bounded busy reply, sends no cached sticker and takes no credit lease; a
 // redelivery is terminal and a later control command still runs.
+func TestStickerReplySendsSoundWhenTheStickerHasOne(t *testing.T) {
+	a, sender, store := stickerApp(t)
+	store.candidates = []pack.FollowUpCandidate{{Hash: "hash", SoundKey: "key"}}
+	store.soundWebP = []byte("sound-webp")
+	store.sound = pack.SoundSticker{Audio: []byte("opus"), DurationMS: 1200, Waveform: make([]byte, 64)}
+	evt := stickerEvent("sticker-sound", "6282223334444@s.whatsapp.net", "6281111111111@s.whatsapp.net", false, nil)
+	if got := a.HandleInboundMessage(context.Background(), evt); got != dispatch.ResultOK {
+		t.Fatalf("result = %v, want OK", got)
+	}
+	if calls := sender.snapshot(); len(calls) != 1 || calls[0].kind != "sound" {
+		t.Fatalf("sends = %+v, want one sound sticker", calls)
+	}
+}
+
 func TestStickerReplySaturatedOrdinaryBusyNoEffect(t *testing.T) {
 	a, _, _ := stickerApp(t)
 	reply := &busyStickerReply{texts: make(chan string, 8)}

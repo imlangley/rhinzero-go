@@ -179,34 +179,46 @@ func (f *stickerFollowUp) run(ctx context.Context, store followUpStore, sender f
 		return
 	}
 	candidate := candidates[followUpPick(f.roll(), len(candidates))]
-	if candidate.SoundKey != "" {
-		webp, sound, err := store.SoundSticker(ctx, chatID, candidate.SoundKey)
+	attempted, err := f.sendCandidate(ctx, store, sender, chatID, quotedID, candidate, logger)
+	switch {
+	case attempted && err == nil:
+		f.settle(true, f.timeNow())
+		success = true
+	case attempted:
+		f.log(logger, "sticker_followup_send_failed", err)
+	default:
+		f.log(logger, "sticker_followup_read_failed", err)
+	}
+}
+
+// sendCandidate sends one pooled sticker, with its sound when it has one. An
+// unreadable sound falls back to the silent sticker before anything is sent;
+// attempted reports that a send started, after which nothing is retried.
+func (f *stickerFollowUp) sendCandidate(ctx context.Context, store followUpStore, sender followUpStickerSender, chatID, quotedID string, c pack.FollowUpCandidate, logger *slog.Logger) (attempted bool, err error) {
+	if c.SoundKey != "" {
+		webp, sound, err := store.SoundSticker(ctx, chatID, c.SoundKey)
 		switch {
 		case err != nil:
 			f.log(logger, "sticker_followup_audio_failed", err)
 		case len(webp) == 0 || len(sound.Audio) == 0 || sound.DurationMS == 0 || len(sound.Waveform) != 64:
 			f.log(logger, "sticker_followup_audio_failed", fmt.Errorf("invalid paired audio"))
+		case ctx.Err() != nil:
+			return false, ctx.Err()
 		default:
-			if err := sender.SendFollowUpSoundSticker(ctx, chatID, quotedID, webp, sound.Audio, sound.DurationMS, sound.Waveform); err != nil {
-				f.log(logger, "sticker_followup_send_failed", err)
-				return // no ordinary retry after a sound send was attempted
-			}
-			f.settle(true, f.timeNow())
-			success = true
-			return
+			return true, sender.SendFollowUpSoundSticker(ctx, chatID, quotedID, webp, sound.Audio, sound.DurationMS, sound.Waveform)
 		}
 	}
-	webp, err := store.Sticker(ctx, chatID, candidate.Hash)
-	if err != nil || ctx.Err() != nil {
-		f.log(logger, "sticker_followup_read_failed", err)
-		return
+	webp, err := store.Sticker(ctx, chatID, c.Hash)
+	if err != nil {
+		return false, err
 	}
-	if err := sender.SendFollowUpSticker(ctx, chatID, quotedID, webp); err != nil {
-		f.log(logger, "sticker_followup_send_failed", err)
-		return
+	if len(webp) == 0 {
+		return false, fmt.Errorf("empty sticker")
 	}
-	f.settle(true, f.timeNow())
-	success = true
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, sender.SendFollowUpSticker(ctx, chatID, quotedID, webp)
 }
 
 func (f *stickerFollowUp) log(logger *slog.Logger, event string, err error) {

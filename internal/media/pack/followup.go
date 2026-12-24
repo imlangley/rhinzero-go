@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"math/rand/v2"
 	"sort"
 	"strings"
 )
@@ -15,12 +16,10 @@ type FollowUpCandidate struct {
 	SoundKey string
 }
 
-// FollowUpCandidates lists up to max stickers: this chat's own candidates plus,
-// when the shared legacy collection is opted in, a rotating window of legacy
-// stickers so both the chat's new stickers and the imported v1 set can appear.
-// Both the sticker and sound scans are capped, so a cache at ActiveEntryCap
-// cannot make one AI reply read an unbounded set of files. Corrupt sound
-// sidecars are skipped; the ordinary sticker remains a valid candidate.
+// FollowUpCandidates picks up to max random stickers from one pool: everything
+// this chat captured plus, when opted in, the whole shared legacy collection.
+// Every sticker has the same chance, so neither age nor source is favored.
+// Corrupt sound sidecars are skipped; the ordinary sticker stays a candidate.
 func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) ([]FollowUpCandidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -28,20 +27,9 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 	if max <= 0 {
 		return nil, nil
 	}
-	if max > ActiveEntryCap {
-		max = ActiveEntryCap
-	}
 	legacy, err := s.loadLegacy(ctx)
 	if err != nil {
 		return nil, err
-	}
-	privateBudget, legacyBudget := max, 0
-	if legacy != nil && len(legacy.served) > 0 {
-		legacyBudget = max / 2
-		if legacyBudget == 0 {
-			legacyBudget = 1
-		}
-		privateBudget = max - legacyBudget
 	}
 	scope := scopeKey(chatID)
 	entries, err := s.listScope(scope, false)
@@ -49,37 +37,44 @@ func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) 
 		return nil, err
 	}
 	entries = legacy.filterDisabled(entries)
-	if len(entries) > privateBudget {
-		entries = entries[:privateBudget]
-	}
-	byHash := make(map[string]struct{}, len(entries))
+	pool := make([]FollowUpCandidate, 0, len(entries))
+	private := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
-		byHash[e.hash] = struct{}{}
+		private[e.hash] = struct{}{}
+		pool = append(pool, FollowUpCandidate{Hash: e.hash})
 	}
-	soundByHash := make(map[string]string, len(entries))
-	for _, key := range s.followUpSoundKeys(ctx, scope, privateBudget) {
-		webp, _, err := s.SoundSticker(ctx, chatID, key)
+	if legacy != nil {
+		for _, item := range legacy.served {
+			if _, seen := private[item.Hash]; !seen {
+				pool = append(pool, FollowUpCandidate{Hash: item.Hash, SoundKey: item.Sound})
+			}
+		}
+	}
+	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	pool = pool[:min(max, len(pool))]
+
+	picked := make(map[string]int, len(pool))
+	for i, c := range pool {
+		if _, ok := private[c.Hash]; ok {
+			picked[c.Hash] = i
+		}
+	}
+	if len(picked) == 0 {
+		return pool, nil
+	}
+	for _, key := range s.followUpSoundKeys(ctx, scope, ActiveEntryCap) {
+		if legacy != nil && legacy.isDisabledSound(key) {
+			continue
+		}
+		webp, _, err := readSoundBlob(s.root, scope, key)
 		if err != nil {
 			continue
 		}
-		h := sha256Hex(webp)
-		if _, ok := byHash[h]; ok {
-			soundByHash[h] = key
+		if i, ok := picked[sha256Hex(webp)]; ok {
+			pool[i].SoundKey = key
 		}
 	}
-	out := make([]FollowUpCandidate, 0, len(entries)+legacyBudget)
-	for _, e := range entries {
-		out = append(out, FollowUpCandidate{Hash: e.hash, SoundKey: soundByHash[e.hash]})
-	}
-	if legacy != nil && legacyBudget > 0 {
-		for _, item := range legacy.rotate(scope, legacyBudget) {
-			if _, seen := byHash[item.Hash]; seen {
-				continue
-			}
-			out = append(out, FollowUpCandidate{Hash: item.Hash, SoundKey: item.Sound})
-		}
-	}
-	return out, nil
+	return pool, nil
 }
 
 // followUpSoundKeys lists at most max sound sidecars in one scope, sorted so a

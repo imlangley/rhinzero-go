@@ -412,43 +412,36 @@ func TestLegacyDisabledPreservedButNeverServed(t *testing.T) {
 	}
 }
 
-func TestLegacyRotateRandomStartCoversEveryOffsetAndSkipsDisabled(t *testing.T) {
-	served := []legacyItem{{Hash: "a"}, {Hash: "b"}, {Hash: "c"}, {Hash: "d"}, {Hash: "e"}}
-	l := &legacyCollection{served: served}
-	orig := legacyRandStart
-	t.Cleanup(func() { legacyRandStart = orig })
-
-	// Every possible start yields its own window and wraps around the end.
-	for start := range served {
-		want := []string{served[start].Hash, served[(start+1)%len(served)].Hash}
-		legacyRandStart = func(int) int { return start }
-		got := l.rotate("", 2)
-		if len(got) != 2 || got[0].Hash != want[0] || got[1].Hash != want[1] {
-			t.Fatalf("start %d = %+v, want %v", start, got, want)
+// Every enabled sticker, old or new, private or shared, must be reachable, and
+// a disabled one never.
+func TestFollowUpPoolReachesEveryStickerEvenly(t *testing.T) {
+	const own, shared, draws, perDraw = 12, 12, 600, 4
+	items := []legacyFixtureItem{{WebP: variantSticker(t, 200), Disabled: true}}
+	for i := range shared {
+		items = append(items, legacyFixtureItem{WebP: variantSticker(t, 100+i)})
+	}
+	s, ctx := openStoreAt(t, importFixture(t, items)), context.Background()
+	for i := range own {
+		if err := s.Capture(ctx, chatA, variantSticker(t, 10+i)); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	// A full-width request returns the whole served slice without consuming a
-	// random start, so no offset can silently truncate it.
-	legacyRandStart = func(int) int {
-		t.Fatal("random start used for a full-width window")
-		return 0
+	seen := map[string]int{}
+	for range draws {
+		got, err := s.FollowUpCandidates(ctx, chatA, perDraw)
+		if err != nil || len(got) != perDraw {
+			t.Fatalf("draw = %+v, %v", got, err)
+		}
+		for _, c := range got {
+			seen[c.Hash]++
+		}
 	}
-	if got := l.rotate("", 10); len(got) != len(served) {
-		t.Fatalf("full width = %d, want %d", len(got), len(served))
+	if seen[sha256Hex(variantSticker(t, 200))] != 0 || len(seen) != own+shared {
+		t.Fatalf("reached %d stickers, want %d enabled", len(seen), own+shared)
 	}
-
-	// Disabled rows stay in the manifest but never enter served, so no offset
-	// can select them.
-	withDisabled := &legacyCollection{served: servedLegacyItems([]legacyItem{
-		{Hash: "a"}, {Hash: "b", Disabled: true}, {Hash: "c"},
-	})}
-	for start := range withDisabled.served {
-		legacyRandStart = func(int) int { return start }
-		for _, item := range withDisabled.rotate("", 2) {
-			if item.Disabled || item.Hash == "b" {
-				t.Fatalf("disabled selected at start %d: %+v", start, item)
-			}
+	for hash, n := range seen { // expected 100 each; the bound is over 5 sigma away
+		if n < 50 || n > 160 {
+			t.Errorf("sticker %s drawn %d times, want about 100", hash[:8], n)
 		}
 	}
 }
