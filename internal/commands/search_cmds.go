@@ -2,7 +2,7 @@
 // .pin/.pinterest/.pinterestsearch, .pinstik family, .gis/.image/.gimage/
 // .googleimage/.gimg/.googleimg, .pinvid family, .animesearch, .safebooru/
 // .booru, .danbooru, .waifu/.waifuim, .neko/.nekos, .openimg/.openverse,
-// .pixiv/.pixiv_safe, .yande, .wikimedia, .wallpaper (image_sources.go).
+// .pixiv/.pixiv_safe, .bing, .yande, .konachan, .wikimedia, .wallpaper (image_sources.go).
 //
 // Output shape is minimal and text-first: carousel is the default image batch
 // (see search_carousel.go) and the album/sequential path is its fallback. Each
@@ -408,6 +408,12 @@ func RegisterSearchCommands(reg *dispatch.Registry, deps *Deps, client SearchCli
 		{Name: "yande", Category: "search",
 			Description: "Cari ilustrasi Yande",
 			Handler:     handlers["yande"]},
+		{Name: "konachan", Category: "search",
+			Description: "Cari ilustrasi Konachan",
+			Handler:     handlers["konachan"]},
+		{Name: "bing", Category: "search",
+			Description: "Cari gambar Bing",
+			Handler:     handlers["bing"]},
 		{Name: "wikimedia", Category: "search",
 			Description: "Cari gambar Wikimedia Commons",
 			Handler:     handlers["wikimedia"]},

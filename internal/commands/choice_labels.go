@@ -60,9 +60,11 @@ var quizTypeLabels = map[string]choiceLabel{
 var imageSourceLabels = map[string]choiceLabel{
 	"pinterest": {"Pinterest", "Ide dan inspirasi visual"},
 	"google":    {"Google", "Hasil gambar Google"},
+	"bing":      {"Bing", "Hasil gambar Bing"},
 	"pixiv":     {"Pixiv", "Ilustrasi anime dan manga"},
 	"danbooru":  {"Danbooru", "Fanart anime, kata kunci Inggris"},
 	"yande":     {"Yande", "Ilustrasi anime, kata kunci Inggris"},
+	"konachan":  {"Konachan", "Ilustrasi anime, kata kunci Inggris"},
 	"safebooru": {"Safebooru", "Fanart anime yang aman"},
 	"openverse": {"Openverse", "Foto berlisensi bebas"},
 	"wikimedia": {"Wikimedia", "Foto dan arsip Wikimedia Commons"},

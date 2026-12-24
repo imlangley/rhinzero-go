@@ -25,6 +25,7 @@ var imageQueryPlannerSources = []struct {
 	{"action_waifu", "waifu.im: supported short categories only (waifu, maid, uniform) for anime character/waifu art; safe by default; never invent unsupported character tags."},
 	{"action_neko", "NekosAPI: safe random/category only for anime neko/catgirl art; no character search and not real cats."},
 	{"action_openimg", "Openverse: factual, open-license-friendly query (real subject + context) for real-world/open-license photos; avoid obscure anime/fanart."},
+	{"action_rhinapi_carigambar", "carigambar source by image type: bing = general web photos; wikimedia = places/people/history; wallpaper = phone/desktop wallpapers; yande, konachan = anime art (lowercase_underscore tags); pinterest, google as above."},
 	{"action_pixiv", "Pixiv: character/franchise tags for anime/manga artwork/fanart, prefer official localized Pixiv tags when known; add adult tags only when the user asks."},
 }
 
@@ -67,7 +68,7 @@ func buildImageQueryPlannerBlock(specs []ai.ToolSpec) string {
 		"- Resolve ambiguous subjects from the latest turn, reply and history; if still ambiguous, " + ambiguous + ". Never guess.",
 		"- Honor a source the user explicitly chose. A clear visual request with no chosen source: " + sourceChoice + ".",
 		"- Never invent characters, franchises, tags, or visual details the user did not state or confirm.",
-		"- Default to one image when the user did not state a count; put an explicit count (1-10) in the action `amount` field, never inside the query text.",
+		"- Count: 1 to 10 images per search, default 1 when the user did not state one; put it in the action `amount` field (`count` for action_rhinapi_carigambar), never inside the query text.",
 		"- A found-image request that ends in a consumer (e.g. \"buatin stiker meme X\", \"cari X buat stiker\") is multi-stage even when phrased consumer-first: call the search with `amount` = the requested count, then the consumer once per returned `artifact:<id>` in the SAME turn; never stop after the gallery, never ask the user to repeat. A delivered image/video opens one handoff round automatically; set `continue=false` only for a pure gallery/download with no follow-up.",
 		"- When the user asks for N outputs (e.g. \"2 aja\"), search amount N and produce up to N consumer results in the same turn; if the per-turn cap stops you, say honestly how many were made.",
 	}

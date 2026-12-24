@@ -19,6 +19,7 @@ var allImageQueryActions = []string{
 	"action_neko",
 	"action_openimg",
 	"action_pixiv",
+	"action_rhinapi_carigambar",
 }
 
 func TestImageQueryPlannerRequiresImageAction(t *testing.T) {
@@ -83,7 +84,7 @@ func TestImageQueryPlannerAllSourceRules(t *testing.T) {
 		"action_send_button",
 		"action_image_source_chooser",
 		"`amount`",
-		"Default to one image",
+		"default 1 when the user did not state one",
 		"artifact:<id>",
 		"buatin stiker meme X",
 		"once per returned",

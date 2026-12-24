@@ -40,7 +40,7 @@ func (a *App) wireAIOutputResume(outputs *commands.AIOutputs, deps *commands.Dep
 		}
 		if source, found := strings.CutPrefix(kind, "image_source:"); found {
 			switch source {
-			case "pinterest", "pinterestvideo", "googleimage", "openimg", "safebooru", "danbooru", "pixiv", "waifu", "neko":
+			case "pinterest", "pinterestvideo", "googleimage", "openimg", "safebooru", "danbooru", "pixiv", "waifu", "neko", "bing", "wikimedia", "wallpaper", "yande", "konachan":
 			default:
 				return &dispatch.UsageError{Message: "source gambarnya ga dikenal."}
 			}

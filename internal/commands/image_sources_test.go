@@ -203,7 +203,8 @@ func TestRiskySourceRunsDirectlyInPrivate(t *testing.T) {
 func TestCarigambarMatchesDirectCommand(t *testing.T) {
 	provider := map[string]string{
 		"pinterest": "Pinterest", "google": "GoogleImages", "pixiv": "ImageSearch:pixiv",
-		"danbooru": "Danbooru", "yande": "ImageSearch:yande", "safebooru": "Safebooru",
+		"danbooru": "Danbooru", "yande": "ImageSearch:yande",
+		"bing": "ImageSearch:bing", "konachan": "ImageSearch:konachan", "safebooru": "Safebooru",
 		"openverse": "Openverse", "wikimedia": "ImageSearch:wikimedia",
 		"wallpaper": "ImageSearch:wallpaper", "waifu": "WaifuIm",
 	}

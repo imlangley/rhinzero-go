@@ -334,8 +334,8 @@ func TestAIParityOutputListAndImageSource(t *testing.T) {
 		t.Fatalf("chooser body = %q", body)
 	}
 	ids = clickButtons((*sent)[0])
-	if len(ids) != 8 {
-		t.Fatalf("source rows = %d, want 8 source-backed rows", len(ids))
+	if len(ids) != 14 {
+		t.Fatalf("source rows = %d, want 14 source-backed rows", len(ids))
 	}
 	if err := clickChoice(t, h, ids[0]); err != nil {
 		t.Fatal(err)

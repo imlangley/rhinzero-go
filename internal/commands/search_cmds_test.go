@@ -406,7 +406,7 @@ func TestSearchCommandsDuplicateRegistrationFails(t *testing.T) {
 // ── empty query: one typed usage error, no provider call, no reply ─────────
 
 func TestEmptyQueryTypedUsageNoProviderCall(t *testing.T) {
-	for _, cmd := range []string{"pin", "gis", "safebooru", "booru", "danbooru", "openimg", "pixiv", "yande", "wikimedia", "wallpaper", "pinstik", "pinvid"} {
+	for _, cmd := range []string{"pin", "gis", "safebooru", "booru", "danbooru", "openimg", "pixiv", "yande", "konachan", "bing", "wikimedia", "wallpaper", "pinstik", "pinvid"} {
 		client := &fakeSearchClient{}
 		media := &fakeMedia{}
 		reg, _ := newSearchHarness(t, client, media)

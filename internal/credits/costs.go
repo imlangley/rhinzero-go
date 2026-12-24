@@ -145,6 +145,8 @@ var commandCosts = map[string]CostSpec{
 	"danbooru":        {Cost: 3, Category: "download"},
 	"pixiv":           {Cost: 3, Category: "download"},
 	"yande":           {Cost: 2, Category: "download"},
+	"konachan":        {Cost: 2, Category: "download"},
+	"bing":            {Cost: 2, Category: "download"},
 	"wikimedia":       {Cost: 2, Category: "download"},
 	"wallpaper":       {Cost: 2, Category: "download"},
 	"waifu":           {Cost: 1, Category: "media"},

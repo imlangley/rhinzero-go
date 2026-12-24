@@ -109,3 +109,54 @@ func chooserListClick(id, rowID string) *events.Message {
 	}}
 	return ev
 }
+
+// The AI's .carigambar door: one image unless a count is asked for, and a
+// risky source there still waits for approval in a group.
+func TestAICarigambarDefaultsAndGate(t *testing.T) {
+	setup := func(t *testing.T, args string) (*App, *captureInteractive, *bridgeMedia, *searchTransport) {
+		a, _, media := bridgeApp(t)
+		interactive := &captureInteractive{}
+		a.pending.cmdDeps.InteractiveSender = interactive
+		tr := newSearchTransport(t)
+		tr.attach(t, a)
+		bridgeWireAction(t, a, bridgeActionCall(t, "action_rhinapi_carigambar", args))
+		return a, interactive, media, tr
+	}
+
+	t.Run("omitted count is one image", func(t *testing.T) {
+		a, _, media, _ := setup(t, `{"source":"bing","query":"sakura"}`)
+		bridgeDispatch(t, a, dmEvent("cg-one", passiveUser, passiveUser, "cari gambar sakura di bing"))
+		if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 1 {
+			t.Fatalf("images = %d, want 1", got)
+		}
+	})
+
+	t.Run("group risky source waits", func(t *testing.T) {
+		a, interactive, _, tr := setup(t, `{"source":"yande","query":"sakura"}`)
+		bridgeDispatch(t, a, groupEvent("cg-group", passiveGroup, passiveUser, ".rhin cari gambar sakura di yande"))
+		if len(interactive.sent) != 1 || tr.total() != 0 {
+			t.Fatalf("offers=%d fetches=%d, want one offer and no fetch", len(interactive.sent), tr.total())
+		}
+	})
+}
+
+// Every chooser row must reach a provider, not "source ga dikenal".
+func TestAIChooserNewSourcesRun(t *testing.T) {
+	for _, label := range []string{"Bing", "Wikimedia", "Wallpaper", "Yande", "Konachan"} {
+		t.Run(label, func(t *testing.T) {
+			a, _, media := bridgeApp(t)
+			interactive := &captureInteractive{}
+			a.pending.cmdDeps.InteractiveSender = interactive
+			newSearchTransport(t).attach(t, a)
+			bridgeWireAction(t, a, bridgeActionCall(t, "action_image_source_chooser", `{"msg":"pilih source dulu","query":"sakura"}`))
+			bridgeDispatch(t, a, dmEvent("pick-src", passiveUser, passiveUser, "cari gambar sakura"))
+			if len(interactive.sent) != 1 {
+				t.Fatalf("chooser sent=%d", len(interactive.sent))
+			}
+			bridgeDispatch(t, a, chooserListClick("pick-row", chooserRowID(t, interactive.sent[0], label)))
+			if got := media.count(func(m *bridgeMedia) int { return m.images }); got != 1 {
+				t.Fatalf("images = %d, want 1", got)
+			}
+		})
+	}
+}

@@ -847,17 +847,23 @@ func sourceDownloadURL(env ingest.Envelope) string {
 // content ask a group admin first, in their own command.
 func imageSourceSections() []aiOutputSection {
 	return []aiOutputSection{
-		{Title: "Pencarian umum", Rows: []aiOutputRow{
-			{Title: "Pinterest", ID: "imgsrc_pinterest"},
-			{Title: "Pinterest Video", ID: "imgsrc_pinterestvideo"},
-			{Title: "Google Image", ID: "imgsrc_googleimage"},
-			{Title: "Openverse", ID: "imgsrc_openimg"},
+		{Title: "Foto dan umum", Rows: []aiOutputRow{
+			{Title: "Pinterest", Description: "Umum: ide, meme, estetik", ID: "imgsrc_pinterest"},
+			{Title: "Pinterest Video", Description: "Video pendek", ID: "imgsrc_pinterestvideo"},
+			{Title: "Google Image", Description: "Umum: foto, produk, logo", ID: "imgsrc_googleimage"},
+			{Title: "Bing", Description: "Umum: foto dan gambar web", ID: "imgsrc_bing"},
+			{Title: "Openverse", Description: "Foto berlisensi bebas", ID: "imgsrc_openimg"},
+			{Title: "Wikimedia", Description: "Ensiklopedia: tempat, tokoh, sejarah", ID: "imgsrc_wikimedia"},
+			{Title: "Wallpaper", Description: "Latar HP dan komputer", ID: "imgsrc_wallpaper"},
 		}},
-		{Title: "Ilustrasi dan anime", Rows: []aiOutputRow{
-			{Title: "Safebooru", ID: "imgsrc_safebooru"},
-			{Title: "Danbooru", ID: "imgsrc_danbooru"},
-			{Title: "Pixiv", ID: "imgsrc_pixiv"},
-			{Title: "Neko", ID: "imgsrc_neko"},
+		{Title: "Anime dan ilustrasi", Rows: []aiOutputRow{
+			{Title: "Safebooru", Description: "Fanart anime yang aman", ID: "imgsrc_safebooru"},
+			{Title: "Danbooru", Description: "Fanart anime bertag, bisa dewasa", ID: "imgsrc_danbooru"},
+			{Title: "Pixiv", Description: "Ilustrasi seniman Jepang, bisa dewasa", ID: "imgsrc_pixiv"},
+			{Title: "Yande", Description: "Ilustrasi anime resolusi tinggi, bisa dewasa", ID: "imgsrc_yande"},
+			{Title: "Konachan", Description: "Wallpaper anime", ID: "imgsrc_konachan"},
+			{Title: "Waifu", Description: "Karakter waifu acak per kategori", ID: "imgsrc_waifu"},
+			{Title: "Neko", Description: "Neko/catgirl anime acak", ID: "imgsrc_neko"},
 		}},
 	}
 }

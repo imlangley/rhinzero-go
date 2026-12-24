@@ -38,17 +38,19 @@ func rhinapiActions() []Descriptor {
 	image := func(map[string]any) (string, string, string, error) { return "", "", "", nil }
 	imageSearchArgs := func(v map[string]any) (string, string, string, error) {
 		raw := strings.TrimSpace(valueString(v["source"])) + " " + strings.TrimSpace(valueString(v["query"]))
-		if count := strings.TrimSpace(valueString(v["count"])); count != "" {
-			raw += " --geser " + count
+		// The command shows five; an AI search shows one unless asked for more.
+		count := strings.TrimSpace(valueString(v["count"]))
+		if count == "" {
+			count = "1"
 		}
-		return strings.TrimSpace(raw), "", "", nil
+		return strings.TrimSpace(raw) + " --geser " + count, "", "", nil
 	}
 	d := []Descriptor{
 		action("rhinapi_stalk", "stalk", "Look up public profile metadata for one supported platform; not private or complete profile history.", always, joined("platform", "username", "zone"), msgField(), enumField("platform", "profile platform", true, "tiktok", "instagram", "twitter", "github", "youtube", "discord", "mlbb", "facebook", "roblox", "freefire", "pinterest", "threads", "spotify", "genshin", "hok", "coc", "8ballpool", "stumbleguys"), boundedText("username", "exact username", true, 64), boundedText("zone", "optional profile zone", false, 64)),
 		action("rhinapi_cari", "cari", "Search one registered research source; results may be metadata rather than complete media.", always, sourceQuery("source"), msgField(), enumField("source", "research source", true, "spotify", "soundcloud", "applemusic", "recipe", "npm", "pypi", "device", "font", "sticker", "job", "chord", "sound", "capcut-template", "wikipedia"), boundedText("query", "search terms", true, qmax)),
 		action("rhinapi_carivideo", "carivideo", "Search video metadata; not a guaranteed complete stream or download.", always, sourceQuery("source"), msgField(), enumField("source", "video source", true, "youtube", "tiktok"), boundedText("query", "video query", true, qmax)),
 		action("rhinapi_kbbi", "kbbi", "Look up one Indonesian dictionary term.", always, query, msgField(), boundedText("query", "dictionary term", true, 64)),
-		action("rhinapi_carigambar", "carigambar", "Search images from one supported source; count is bounded by command policy.", always, imageSearchArgs, msgField(), enumField("source", "image source", true, "pinterest", "google", "wikimedia", "wallpaper", "yande"), boundedText("query", "image query", true, qmax), enumField("count", "optional result count", false, "1", "2", "3", "4", "5")),
+		action("rhinapi_carigambar", "carigambar", "Search images from one source. General: pinterest (ideas, memes), google and bing (web photos), wikimedia (places, people, history), wallpaper (phone and desktop). Anime art: yande, konachan (lowercase_underscore tags).", always, imageSearchArgs, msgField(), enumField("source", "image source", true, "pinterest", "google", "bing", "wikimedia", "wallpaper", "yande", "konachan"), boundedText("query", "image query", true, qmax), enumField("count", "1-10 images, default 1", false, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")),
 		action("rhinapi_batalkuis", "batalkuis", "Cancel the current quiz round in this chat.", always, noArgs, msgField()),
 		action("rhinapi_threads", "threadsdl", "Download supported media from an explicit Threads post through RhinAPI and the shared downloader.", hasURLOrRef, url, msgField(), boundedText("url", "exact URL from request", true, 512)),
 	}
