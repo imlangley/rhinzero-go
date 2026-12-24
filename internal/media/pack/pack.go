@@ -87,6 +87,9 @@ type Store struct {
 	dir  string
 	root *os.Root
 	mu   sync.Mutex // serializes cache mutations
+	// Shrink re-encodes a still sticker under the WhatsApp size limit. Old
+	// captures can exceed it; the stored file is never changed.
+	Shrink func(ctx context.Context, webp []byte) ([]byte, error)
 }
 
 // Open opens (creating if needed) the pack cache at dir.
@@ -872,6 +875,23 @@ func validateSticker(webp []byte) error {
 		return fmt.Errorf("pack: undecodable sticker: %w", err)
 	}
 	return nil
+}
+
+// oversizeStill reports a still sticker WhatsApp refuses only for its size.
+func (s *Store) oversizeStill(raw []byte) bool {
+	return s.Shrink != nil && len(raw) > media.MaxStickerStaticBytes && !isAnimatedWebP(raw)
+}
+
+// sendable returns raw, or a smaller copy when it is an oversize still sticker.
+func (s *Store) sendable(ctx context.Context, raw []byte) ([]byte, error) {
+	if !s.oversizeStill(raw) {
+		return raw, nil
+	}
+	out, err := s.Shrink(ctx, raw)
+	if err != nil {
+		return nil, fmt.Errorf("pack: shrink sticker: %w", err)
+	}
+	return out, nil
 }
 
 // stickerDurationDriftMS is the encoder frame-duration rounding allowance: the

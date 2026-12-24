@@ -16,7 +16,9 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
+	"github.com/imlangley/rhinzero-go/internal/media/sticker"
 	wapkg "github.com/imlangley/rhinzero-go/internal/wa"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
@@ -25,7 +27,15 @@ import (
 // parent calls this at boot (under the auth root, e.g. filepath.Join(authDir,
 // "sticker-pack")) and must Close it on shutdown.
 func OpenPackCache(dir string) (*pack.Store, error) {
-	return pack.Open(dir)
+	store, err := pack.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	store.Shrink = func(ctx context.Context, webp []byte) ([]byte, error) {
+		out, _, err := ffmpeg.ConvertToSticker(ctx, webp, false, sticker.Metadata{PackName: pack.PackName, Publisher: pack.Publisher})
+		return out, err
+	}
+	return store, nil
 }
 
 // CaptureSticker records one sticker the bot just produced and sent in chatID.

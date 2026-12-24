@@ -133,13 +133,16 @@ func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error
 	}
 	raw, err := s.readBlob(scopeKey(chatID), hash)
 	if err == nil {
-		return raw, nil
+		return s.sendable(ctx, raw)
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	if legacy != nil && legacy.hasHash(hash) {
-		return s.readBlob(legacyDir, hash)
+		if raw, err = s.readBlob(legacyDir, hash); err != nil {
+			return nil, err
+		}
+		return s.sendable(ctx, raw)
 	}
 	return nil, err
 }

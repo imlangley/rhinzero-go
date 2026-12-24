@@ -197,9 +197,21 @@ func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, 
 		// The byte-level send contract is checked here, not at storage: the
 		// store also holds v1 legacy imports and reads them unchanged.
 		animated := isAnimatedWebP(raw)
-		if err := validateOutboundSticker(raw, animated); err != nil {
-			cleanup()
-			return nil, fmt.Errorf("%w: sticker %d/%d: %w", errPackIneligible, i+1, len(bundle.Stickers), err)
+		// A listing only needs to know that the sticker can be shrunk; the send
+		// does the work, and names the entry after the bytes it carries.
+		shrink := s.oversizeStill(raw)
+		if shrink && !checkOnly {
+			if raw, err = s.sendable(ctx, raw); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("%w: sticker %d/%d: %w", errPackIneligible, i+1, len(bundle.Stickers), err)
+			}
+			ref.FileName = sha256Hex(raw) + blobSuffix
+		}
+		if !shrink || !checkOnly {
+			if err := validateOutboundSticker(raw, animated); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("%w: sticker %d/%d: %w", errPackIneligible, i+1, len(bundle.Stickers), err)
+			}
 		}
 		if !checkOnly {
 			if err := writeZipEntry(zw, ref.FileName, raw); err != nil {
