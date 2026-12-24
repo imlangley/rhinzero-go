@@ -42,7 +42,14 @@ type groupListCall struct {
 	err    error
 }
 
-// ListGroups returns every group the bot is a participant in
+// isCommunity reports a community itself or its announcement channel. WhatsApp
+// lists both like groups, but no feature may treat them as one; the ordinary
+// groups inside a community are groups.
+func isCommunity(gi *types.GroupInfo) bool {
+	return gi.IsParent || gi.IsDefaultSubGroup
+}
+
+// ListGroups returns every group the bot is a participant in, no communities
 // (whatsmeow GetJoinedGroups; v1 listgc equivalent). Concurrent callers share
 // one in-flight fetch; a 429 is cached for one TTL; every other failure (and
 // the caller's own cancellation) is never cached.
@@ -112,7 +119,10 @@ func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, er
 
 		out := make([]commands.GroupSummary, 0, len(infos))
 		for _, gi := range infos {
-			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated, IsCommunity: gi.IsParent || gi.IsDefaultSubGroup})
+			if isCommunity(gi) {
+				continue
+			}
+			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
 		}
 		w.groupListMu.Lock()
 		w.groupListAt = time.Now()

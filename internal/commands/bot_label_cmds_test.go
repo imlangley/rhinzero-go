@@ -13,7 +13,7 @@ import (
 type labelGroups struct{ GroupLister }
 
 func (labelGroups) ListGroups(context.Context) ([]GroupSummary, error) {
-	return []GroupSummary{{JID: "120363000000000001@g.us", Subject: "Grup Contoh"}, {JID: "120363000000000008@g.us", Subject: "Induk Komunitas", IsCommunity: true}}, nil
+	return []GroupSummary{{JID: "120363000000000001@g.us", Subject: "Grup Contoh"}}, nil
 }
 
 func TestBotLabelCommands(t *testing.T) {
@@ -62,7 +62,7 @@ func TestBotLabelCommands(t *testing.T) {
 
 	for _, bad := range []ingest.Envelope{
 		dm("setabout", "hapus"), dm("setabout", "teks | besok"), dm("setabout", "satu\ndua"), dm("setabout", "| 1 jam"),
-		dm("tagbot", "lagi ujian"), dm("tagbot", "120363000000000009@g.us on"), dm("tagbot", "120363000000000008@g.us on"), in(strings.Repeat("a", 31)), in("teks | 2 tahun"),
+		dm("tagbot", "lagi ujian"), dm("tagbot", "120363000000000009@g.us on"), in(strings.Repeat("a", 31)), in("teks | 2 tahun"),
 	} {
 		if _, err := h.call(bad); err == nil {
 			t.Errorf("%q must be refused", bad.RawArgs)

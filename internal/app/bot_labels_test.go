@@ -25,17 +25,18 @@ func TestMemberTagMessageShape(t *testing.T) {
 	}
 }
 
-// WhatsApp refuses a tag in a community parent and in its announcement group;
-// the ordinary groups of a community still get one.
-func TestCommunityParentAndAnnouncementGroupTakeNoTag(t *testing.T) {
+// A community and its announcement channel are not groups for any feature; an
+// ordinary group inside a community is.
+func TestGroupListLeavesOutCommunities(t *testing.T) {
 	parent, announcement, member := &types.GroupInfo{}, &types.GroupInfo{}, &types.GroupInfo{}
 	parent.IsParent, announcement.IsDefaultSubGroup = true, true
+	member.JID = types.NewJID("120363000000000002", types.GroupServer)
 	member.LinkedParentJID = types.NewJID("120363000000000001", types.GroupServer)
 	w := &waAdapter{joinedGroups: func(context.Context) ([]*types.GroupInfo, error) {
 		return []*types.GroupInfo{parent, announcement, member}, nil
 	}}
 	groups, err := w.ListGroups(context.Background())
-	if err != nil || len(groups) != 3 || !groups[0].IsCommunity || !groups[1].IsCommunity || groups[2].IsCommunity {
+	if err != nil || len(groups) != 1 || groups[0].JID != member.JID.String() {
 		t.Fatalf("groups = %+v, %v", groups, err)
 	}
 }

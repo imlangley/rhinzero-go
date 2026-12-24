@@ -1448,7 +1448,9 @@ func buildEphemeralToggle(svc *wapkg.Service, botJID string) ephemeral.ToggleFun
 		}
 		jids := make([]string, 0, len(groups))
 		for _, g := range groups {
-			jids = append(jids, g.JID.String())
+			if !isCommunity(g) {
+				jids = append(jids, g.JID.String())
+			}
 		}
 		target := uint32(0)
 		if enabled {

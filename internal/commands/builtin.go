@@ -298,7 +298,6 @@ var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the gr
 type GroupSummary struct {
 	JID, Subject string
 	Created      time.Time
-	IsCommunity  bool // a community parent or its announcement group: WhatsApp refuses a tag there
 }
 
 type GroupDetail struct {
