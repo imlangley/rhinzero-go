@@ -105,6 +105,16 @@ func TestTagIsOnInEveryJoinedGroupUnlessOwnerTurnsItOff(t *testing.T) {
 	}
 }
 
+func TestTagSkipsGroupsOutsideTheJoinedList(t *testing.T) {
+	f := newFixture(t)
+	f.mode(t, group, "on") // e.g. a community parent tagged before it was known
+	f.Joined = func(context.Context) ([]string, error) { return []string{}, nil }
+	f.tick(t, wib(5, 10, 1))
+	if len(f.tags) != 0 {
+		t.Fatalf("tags = %v", f.tags)
+	}
+}
+
 func TestTagRecapStartsAfterOneFullDayAtSeven(t *testing.T) {
 	f := newFixture(t)
 	f.mode(t, store.BotLabelAllGroups, "on")

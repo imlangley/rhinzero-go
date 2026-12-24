@@ -69,7 +69,7 @@ func (oe *operatorExtra) tagBotCmd() dispatch.HandlerFunc {
 			return oe.sendTagTargets(ctx, cc, t.command, groups)
 		}
 		for _, g := range groups {
-			if g.JID == target {
+			if g.JID == target && !g.IsCommunity {
 				t.scope, t.title, t.command = g.JID, "Tag bot di "+g.Subject, t.command+" "+g.JID
 				return oe.runLabel(ctx, cc, t, rest)
 			}
@@ -219,7 +219,7 @@ func (oe *operatorExtra) sendLabelPanel(ctx context.Context, cc *dispatch.Comman
 func (oe *operatorExtra) sendTagTargets(ctx context.Context, cc *dispatch.CommandContext, command string, groups []GroupSummary) error {
 	rows := []interactive.ListRow{{Title: "Semua grup", Description: "Berlaku di grup tanpa setelan sendiri", RowID: command + " " + tagAllGroups}}
 	for _, g := range groups {
-		if jid, err := types.ParseJID(g.JID); err == nil && jid.Server == types.GroupServer {
+		if jid, err := types.ParseJID(g.JID); err == nil && jid.Server == types.GroupServer && !g.IsCommunity {
 			rows = append(rows, interactive.ListRow{Title: g.Subject, RowID: command + " " + g.JID})
 		}
 	}

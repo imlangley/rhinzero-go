@@ -186,7 +186,7 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 		return err
 	}
 	var errs []error
-	if allOn && s.Joined != nil {
+	if s.Joined != nil {
 		if now.Sub(s.joinedAt) >= joinedRefresh {
 			s.joinedAt = now
 			joined, err := s.Joined(ctx)
@@ -196,9 +196,17 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 				s.joined = joined
 			}
 		}
-		groups = append(groups, s.joined...)
-		slices.Sort(groups)
-		groups = slices.Compact(groups)
+		// Once known, the joined list decides: a group that was left or a
+		// community parent takes no tag, whatever rows it still has.
+		if s.joined != nil {
+			known := groups
+			groups = nil
+			for _, jid := range s.joined {
+				if allOn || slices.Contains(known, jid) {
+					groups = append(groups, jid)
+				}
+			}
+		}
 	}
 	sent := 0
 	for _, scope := range append([]string{store.BotLabelAbout}, groups...) {

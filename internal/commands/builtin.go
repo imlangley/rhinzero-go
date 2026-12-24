@@ -298,6 +298,7 @@ var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the gr
 type GroupSummary struct {
 	JID, Subject string
 	Created      time.Time
+	IsCommunity  bool // a community parent, not a chat: it takes no messages
 }
 
 type GroupDetail struct {

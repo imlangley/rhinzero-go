@@ -112,7 +112,7 @@ func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, er
 
 		out := make([]commands.GroupSummary, 0, len(infos))
 		for _, gi := range infos {
-			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
+			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated, IsCommunity: gi.IsParent})
 		}
 		w.groupListMu.Lock()
 		w.groupListAt = time.Now()

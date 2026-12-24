@@ -42,7 +42,9 @@ func newBotLabels(db *store.DB, cfg *config.Manager, engine *pel.Engine, svc *wa
 			groups, err := lister.ListGroups(ctx)
 			jids := make([]string, 0, len(groups))
 			for _, g := range groups {
-				jids = append(jids, g.JID)
+				if !g.IsCommunity {
+					jids = append(jids, g.JID)
+				}
 			}
 			return jids, err
 		},
