@@ -522,7 +522,7 @@ func splitMemeText(raw string) (top, bottom string) {
 // renderMemeSticker draws the caption on the 512 canvas and sends it through
 // the shared sticker pipeline. The caller validates text and fetches media.
 func (d *Deps) renderMemeSticker(ctx context.Context, cc *dispatch.CommandContext, data []byte, quotedID, top, bottom string) error {
-	// Letterbox to the 512 square first: the meme text is drawn on the
+	// Fill the 512 square first: the meme text is drawn on the
 	// final sticker canvas, not on the raw source dimensions.
 	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
 	if err != nil {

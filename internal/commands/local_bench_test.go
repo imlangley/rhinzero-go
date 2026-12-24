@@ -796,11 +796,11 @@ func BenchmarkLocalImageTransforms(b *testing.B) {
 	if img.Bounds().Dx() != 512 || img.Bounds().Dy() != 512 {
 		b.Fatalf("canvas = %v, want 512x512", img.Bounds())
 	}
-	b.Run("wrap-meme-lines", func(b *testing.B) {
+	b.Run("fit-meme-text", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			if lines := wrapMemeLines("satu dua tiga empat lima enam tujuh"); len(lines) == 0 {
-				b.Fatal("wrapMemeLines empty")
+			if l, err := fitMemeText("satu dua tiga empat lima enam tujuh", 472); err != nil || len(l.lines) == 0 {
+				b.Fatal("fitMemeText empty")
 			}
 		}
 	})

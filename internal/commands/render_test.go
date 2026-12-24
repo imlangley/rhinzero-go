@@ -12,29 +12,86 @@ import (
 	"golang.org/x/image/font/gofont/gobold"
 )
 
-func TestWrapMemeLinesMatchesV1(t *testing.T) {
-	lines := wrapMemeLines("ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT")
-	if len(lines) != 3 {
-		t.Fatalf("got %d lines, want 3: %q", len(lines), lines)
-	}
-	if !strings.HasSuffix(lines[2], "...") {
-		t.Fatalf("overflow line must carry the ellipsis: %q", lines[2])
-	}
-	for _, line := range lines {
-		if len(line) > 13 { // 10 chars + "..." on the last line
-			t.Fatalf("line too long: %q", line)
+// inkRows returns the first and last canvas row that carries any text.
+func inkRows(img *image.NRGBA) (first, last int) {
+	first, last = -1, -1
+	for y := 0; y < 512; y++ {
+		for x := 0; x < 512; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
+				if first < 0 {
+					first = y
+				}
+				last = y
+				break
+			}
 		}
+	}
+	return first, last
+}
+
+func inkCols(img *image.NRGBA) (first, last int) {
+	first, last = 512, -1
+	for y := 0; y < 512; y++ {
+		for x := 0; x < 512; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
+				first, last = min(first, x), max(last, x)
+			}
+		}
+	}
+	return first, last
+}
+
+// Line limits are for the embedded fallback font, which is wider than Impact.
+var memeLengths = []struct {
+	name, text string
+	maxLines   int
+}{
+	{"word", "HAI", 1},
+	{"short", "AKIBAT KURANG TIDUR", 2},
+	{"medium", "KETIKA TUGASNYA DIKUMPUL BESOK PAGI TAPI BARU MULAI", 4},
+	{"long", strings.TrimSpace(strings.Repeat("SATU DUA TIGA EMPAT ", 10)), 7},
+	{"huge", strings.TrimSpace(strings.Repeat("LIMA ENAM TUJUH DELAPAN ", 60)), 10},
+	{"one long word", strings.Repeat("WKWK", 60), 10},
+}
+
+func TestMemeFontShrinksAsTextGrows(t *testing.T) {
+	memeFacesMu.Lock()
+	defer memeFacesMu.Unlock()
+	prev := memeMaxFont + 1
+	for _, tc := range memeLengths[:5] {
+		l, err := fitMemeText(tc.text, 512-2*memeMargin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.size > prev || len(l.lines) > tc.maxLines || l.height() > memeBlockHeight {
+			t.Errorf("%s: size %d after %d, %d lines, height %d", tc.name, l.size, prev, len(l.lines), l.height())
+		}
+		// Everything but the oversized text is drawn in full.
+		if got := strings.Join(l.lines, " "); tc.name != "huge" && got != tc.text {
+			t.Errorf("%s: text cut to %q", tc.name, got)
+		} else if tc.name == "huge" && !strings.HasSuffix(got, "...") {
+			t.Errorf("huge: no ellipsis in %q", got)
+		}
+		prev = l.size
 	}
 }
 
-func TestMemeFontSizeMatchesV1(t *testing.T) {
-	// longest=10 -> denominator 7 -> 512/7 = 73 -> capped at 72.
-	if got := memeFontSize(512, []string{"ABCDEFGHIJ"}); got != 72 {
-		t.Fatalf("font size = %d, want 72", got)
-	}
-	// longest=1 -> denominator 6 -> 512/6=85 -> still capped at 72.
-	if got := memeFontSize(512, []string{"A"}); got != 72 {
-		t.Fatalf("font size = %d, want 72", got)
+func TestMemeTextStaysInsideBalancedMargins(t *testing.T) {
+	for _, tc := range memeLengths {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+			topFirst, topLast := inkRows(drawMemeText(canvas, tc.text, ""))
+			botFirst, botLast := inkRows(drawMemeText(canvas, "", tc.text))
+			if d := topFirst - (511 - botLast); d < -3 || d > 3 {
+				t.Errorf("gaps differ: top %d, bottom %d", topFirst, 511-botLast)
+			}
+			if topFirst < memeMargin-5 || topLast > 512/3+memeMargin+5 || botFirst < 512*2/3-memeMargin-5 {
+				t.Errorf("text leaves its third: top %d-%d, bottom %d-%d", topFirst, topLast, botFirst, botLast)
+			}
+			if l, r := inkCols(drawMemeText(canvas, tc.text, "")); l < memeMargin-5 || r > 512-memeMargin+5 {
+				t.Errorf("text leaves the side margins: %d-%d", l, r)
+			}
+		})
 	}
 }
 

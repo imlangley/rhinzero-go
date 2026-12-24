@@ -26,8 +26,10 @@ import (
 var (
 	memeFontOnce sync.Once
 	memeFont     *opentype.Font
-	memeFacesMu  sync.Mutex
-	memeFaces    = map[int]font.Face{}
+	// memeFacesMu guards the cache and drawing: a font.Face is not safe for
+	// concurrent use.
+	memeFacesMu sync.Mutex
+	memeFaces   = map[int]font.Face{}
 )
 
 // memeFontPath resolves the runtime font: env override, production install,
@@ -61,9 +63,8 @@ func loadMemeFont() *opentype.Font {
 	return memeFont
 }
 
+// memeFontFace returns the cached face; the caller holds memeFacesMu.
 func memeFontFace(size int) (font.Face, error) {
-	memeFacesMu.Lock()
-	defer memeFacesMu.Unlock()
 	if face, ok := memeFaces[size]; ok {
 		return face, nil
 	}
@@ -83,44 +84,116 @@ func memeFontFace(size int) (font.Face, error) {
 	return face, nil
 }
 
-// wrapMemeLines is v1 wrapMemeText: 10 chars per line, at most 3 lines,
-// ellipsis on overflow.
-func wrapMemeLines(text string) []string {
-	const maxChars, maxLines = 10, 3
-	var lines []string
+// Meme layout in pixels of the 512 sticker canvas. One caption never takes more
+// than a third of it, so the picture stays visible even with two captions.
+const (
+	memeMargin      = 20
+	memeBlockHeight = 512 / 3
+	memeMaxFont     = 64
+	memeMinFont     = 16
+	// memeEasyFont is still easy to read in a chat: text stays on fewer lines
+	// as long as its font does not drop below this.
+	memeEasyFont = 40
+	// memeMaxRunes is above what the smallest font can show; the rest is cut
+	// before measuring.
+	memeMaxRunes = 1000
+)
+
+// memeLayout is one fitted caption: baselines are step pixels apart and capH is
+// the height of its capital letters.
+type memeLayout struct {
+	face       font.Face
+	size       int
+	lines      []string
+	capH, step int
+}
+
+func (l memeLayout) height() int { return l.capH + (len(l.lines)-1)*l.step }
+
+// fitMemeText picks the font from the measured text: the largest font on the
+// fewest lines that is still easy to read, else the largest that fits the block.
+// Text too long even for the smallest font ends in an ellipsis.
+func fitMemeText(text string, width int) (memeLayout, error) {
+	if r := []rune(text); len(r) > memeMaxRunes {
+		text = string(r[:memeMaxRunes])
+	}
+	var best memeLayout
+	for size := memeMaxFont; size >= memeMinFont; size -= 2 {
+		face, err := memeFontFace(size)
+		if err != nil {
+			return memeLayout{}, err
+		}
+		capBounds, _, _ := face.GlyphBounds('H')
+		l := memeLayout{face: face, size: size, capH: -capBounds.Min.Y.Floor()}
+		l.step = l.capH + max(4, size/4)
+		var broken bool
+		l.lines, broken = wrapMemeLines(face, text, width)
+		if size == memeMinFont && best.face == nil {
+			if maxLines := (memeBlockHeight-l.capH)/l.step + 1; len(l.lines) > maxLines {
+				l.lines = l.lines[:maxLines]
+				l.lines[maxLines-1] = ellipsize(face, l.lines[maxLines-1], width)
+			}
+			return l, nil
+		}
+		if broken || l.height() > memeBlockHeight {
+			continue
+		}
+		if best.face == nil || size >= memeEasyFont && len(l.lines) < len(best.lines) {
+			best = l
+		}
+	}
+	// Narrow the block while the line count holds, so no word is left alone.
+	for w := width - 8; w > 0; w -= 8 {
+		lines, broken := wrapMemeLines(best.face, text, w)
+		if broken || len(lines) > len(best.lines) {
+			break
+		}
+		best.lines = lines
+	}
+	return best, nil
+}
+
+// wrapMemeLines wraps text at the measured pixel width. A word wider than a
+// line is split between characters and reported as broken.
+func wrapMemeLines(face font.Face, text string, width int) (lines []string, broken bool) {
+	fits := func(s string) bool { return font.MeasureString(face, s).Ceil() <= width }
+	line := ""
 	for _, word := range strings.Fields(text) {
-		if len(lines) == 0 {
-			lines = append(lines, word)
+		if line != "" && fits(line+" "+word) {
+			line += " " + word
 			continue
 		}
-		last := len(lines) - 1
-		if len(lines[last])+1+len(word) <= maxChars {
-			lines[last] += " " + word
-			continue
+		if line != "" {
+			lines = append(lines, line)
 		}
-		lines = append(lines, word)
+		line = ""
+		for _, r := range word {
+			if line != "" && !fits(line+string(r)) {
+				lines, line, broken = append(lines, line), "", true
+			}
+			line += string(r)
+		}
 	}
-	if len(lines) > maxLines {
-		lines = lines[:maxLines]
-		lines[maxLines-1] += "..."
+	if line != "" {
+		lines = append(lines, line)
 	}
-	return lines
+	return lines, broken
 }
 
-// memeFontSize is v1 calculateMemeFontSize: min(72, max(12, w/ceil(longest*0.68))).
-func memeFontSize(width int, lines []string) int {
-	longest := 1
-	for _, line := range lines {
-		longest = max(longest, len(line))
+func ellipsize(face font.Face, line string, width int) string {
+	r := []rune(line)
+	for len(r) > 0 && font.MeasureString(face, string(r)+"...").Ceil() > width {
+		r = r[:len(r)-1]
 	}
-	denominator := max(6, (longest*68+99)/100)
-	return min(72, max(12, width/denominator))
+	return strings.TrimSpace(string(r)) + "..."
 }
 
-// drawMemeText draws uppercase Impact-style captions on img: white fill with a
-// 2px black outline, centered, margin 10, gap 6 (v1 addMemeTextFilters).
+// drawMemeText draws uppercase Impact-style captions on the 512 canvas: white
+// fill, black outline, centered, the same visible gap above and below.
 func drawMemeText(img image.Image, top, bottom string) *image.NRGBA {
 	out := imaging.Clone(img)
+	memeFacesMu.Lock()
+	defer memeFacesMu.Unlock()
 	drawMemeCaption(out, top, true)
 	drawMemeCaption(out, bottom, false)
 	return out
@@ -130,44 +203,30 @@ func drawMemeCaption(dst *image.NRGBA, text string, top bool) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	lines := wrapMemeLines(strings.ToUpper(text))
-	if len(lines) == 0 {
-		return
-	}
 	b := dst.Bounds()
-	face, err := memeFontFace(memeFontSize(b.Dx(), lines))
+	l, err := fitMemeText(strings.ToUpper(text), b.Dx()-2*memeMargin)
 	if err != nil {
 		return
 	}
-
-	const margin, gap = 10, 6
-	metrics := face.Metrics()
-	ascent := metrics.Ascent.Ceil()
-	lineH := (metrics.Height).Ceil() + gap
-	d := &font.Drawer{Dst: dst, Face: face}
-	black := image.NewUniform(color.Black)
-	white := image.NewUniform(color.White)
-	offsets := [8][2]int{{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {-2, -2}, {2, -2}, {-2, 2}, {2, 2}}
-
-	for i, line := range lines {
-		w := d.MeasureString(line).Round()
-		x := max(margin, min(b.Dx()-w-margin, (b.Dx()-w)/2))
-		var yTop int
-		if top {
-			yTop = margin + i*lineH
-		} else {
-			yTop = b.Dy() - (len(lines)-i)*lineH - margin
+	baseline := memeMargin + l.capH
+	if !top {
+		baseline = b.Dy() - memeMargin - (len(l.lines)-1)*l.step
+	}
+	d := &font.Drawer{Dst: dst, Face: l.face}
+	outline := max(1, l.size/20)
+	for _, line := range l.lines {
+		x := (b.Dx() - d.MeasureString(line).Round()) / 2
+		d.Src = image.NewUniform(color.Black)
+		for dx := -outline; dx <= outline; dx += outline {
+			for dy := -outline; dy <= outline; dy += outline {
+				d.Dot = fixed.P(x+dx, baseline+dy)
+				d.DrawString(line)
+			}
 		}
-		baseline := yTop + ascent
-
-		d.Src = black
-		for _, off := range offsets {
-			d.Dot = fixed.P(x+off[0], baseline+off[1])
-			d.DrawString(line)
-		}
-		d.Src = white
+		d.Src = image.NewUniform(color.White)
 		d.Dot = fixed.P(x, baseline)
 		d.DrawString(line)
+		baseline += l.step
 	}
 }
 
