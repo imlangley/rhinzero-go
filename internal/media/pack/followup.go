@@ -16,8 +16,8 @@ type FollowUpCandidate struct {
 	SoundKey string
 }
 
-// FollowUpCandidates picks up to max random stickers from one pool: everything
-// this chat captured plus, when opted in, the whole shared legacy collection.
+// FollowUpCandidates picks up to max random stickers from one pool: every
+// captured sticker plus, when opted in, the whole shared legacy collection.
 // Every sticker has the same chance, so neither age nor source is favored.
 // Corrupt sound sidecars are skipped; the ordinary sticker stays a candidate.
 func (s *Store) FollowUpCandidates(ctx context.Context, chatID string, max int) ([]FollowUpCandidate, error) {
@@ -114,9 +114,8 @@ func (s *Store) followUpSoundKeys(ctx context.Context, scope string, max int) []
 }
 
 // Sticker reads one validated WebP by content hash. A disabled/inactive legacy
-// hash is denied before the private scope is consulted, so a later private copy
-// cannot revive it. Otherwise the chat's own scope wins, then an enabled legacy
-// entry; no other private scope is ever consulted.
+// hash is denied before the shared pool is consulted, so a later copy cannot
+// revive it. Otherwise the pool wins, then an enabled legacy entry.
 func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

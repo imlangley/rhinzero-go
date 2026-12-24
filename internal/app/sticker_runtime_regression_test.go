@@ -183,7 +183,7 @@ func TestStickerRuntimeRealPoolGroupReplyAndMention(t *testing.T) {
 
 // TestStickerRuntimeRealPoolMissingStaysSilent pins the honest silent outcome
 // when the real pool has no candidate for the chat (no capture, no legacy) and
-// when a foreign chat's capture is not visible.
+// that another chat's capture is used.
 func TestStickerRuntimeRealPoolMissingStaysSilent(t *testing.T) {
 	t.Run("empty pool", func(t *testing.T) {
 		a, sender, _ := stickerApp(t)
@@ -212,14 +212,14 @@ func TestStickerRuntimeRealPoolMissingStaysSilent(t *testing.T) {
 			t.Fatal("banned sender got a sticker reply")
 		}
 	})
-	t.Run("foreign chat scoped out", func(t *testing.T) {
+	t.Run("another chat's stickers are used", func(t *testing.T) {
 		a, sender, _ := stickerApp(t)
 		a.followUp.store = nil
 		_ = runtimePool(t, a, "6283334445555@s.whatsapp.net", 3)
 		evt := stickerEvent("runtime-foreign", "6282223334444@s.whatsapp.net", "6282223334444@s.whatsapp.net", false, nil)
 		a.HandleInboundMessage(context.Background(), evt)
-		if len(sender.snapshot()) != 0 {
-			t.Fatal("another chat's sticker leaked")
+		if len(sender.snapshot()) != 1 {
+			t.Fatal("the shared pool gave no reply")
 		}
 	})
 }
@@ -321,7 +321,7 @@ func TestStickerRuntimeImportedLegacyPool(t *testing.T) {
 	a, sender, _ := stickerApp(t)
 	a.followUp.store = nil
 	enabledA, enabledB, disabled := runtimeWebP(t, 21), runtimeWebP(t, 22), runtimeWebP(t, 23)
-	writeLegacyCollection(t, filepath.Join(a.Env.AuthDir, "sticker-pack"), []legacyStagingItem{
+	writeLegacyCollection(t, stickerDir(a.Env.AuthDir), []legacyStagingItem{
 		{webp: enabledA},
 		{webp: enabledB},
 		{webp: disabled, disabled: true},

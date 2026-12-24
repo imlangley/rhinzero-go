@@ -305,7 +305,7 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	a.mu.Lock()
 	a.Store = db
 	a.mu.Unlock()
-	packCache, err := OpenPackCache(filepath.Join(authDir, "sticker-pack"))
+	packCache, err := OpenPackCache(stickerDir(authDir))
 	if err != nil {
 		return fmt.Errorf("app: open sticker cache: %w", err)
 	}

@@ -3,11 +3,8 @@
 // info` prints the chat's pool stats, `.pack send <n>` delivers one native
 // WhatsApp sticker pack.
 //
-// Privacy: packs are scoped to the invoking chat (pack.Store keys stickers by
-// the hashed canonical chat id), so a pack only ever contains stickers this bot
-// produced in THIS chat — no global pool, no cross-chat replay. That scoping is
-// the privacy mechanism, so the command stays available to chat members as in
-// v1 (an owner-only gate would be redundant once the pool is per-chat).
+// Every chat sees the same shared pool (pack.Store), as in v1; that is the
+// operator's choice.
 //
 // Outcome contract (matches the corrected dispatcher): the handler never sends
 // its own hint and then returns nil.
@@ -23,7 +20,7 @@
 // guarded `.pack send <n>` command using the INVOKING prefix (v1 hardcoded ".",
 // which broke prefix-changing users). Typed commands remain fully supported.
 // Every pack in the chat is in ONE scrollable native list (no pages or
-// navigation rows; the chat scope is bounded by pack.ActiveEntryCap). Pack
+// navigation rows; the pool is bounded by pack.ActiveEntryCap). Pack
 // delivery goes through the injectable PackTransport; the same live object also
 // implements SendInteractive, so the picker needs no extra runtime wiring.
 package commands

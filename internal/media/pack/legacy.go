@@ -1,8 +1,8 @@
 package pack
 
 // legacy.go — reads the OPT-IN, immutable, shared sticker collection that was
-// imported once from the v1 pool (the importer is gone; see git history). It exists for the operator's explicit consent to re-expose the
-// old bot-wide sticker set; the default store stays strictly per chat.
+// imported once from the v1 pool (the importer is gone; see git history). It
+// keeps its own order, names and owner-disabled flags beside the shared pool.
 //
 // Layout, all under the same os.Root as the private scopes:
 //

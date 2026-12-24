@@ -29,7 +29,6 @@ var ErrPackNotFound = errors.New("pack: pack number not found")
 // one at a time, so building a 60-sticker pack never holds the whole set in
 // memory. A transport streams the same bytes back out via StickerBytes.
 type Bundle struct {
-	Scope         string // hashed chat scope this pack belongs to (no PII)
 	PackNumber    int
 	StickerPackID string
 	Name          string
@@ -79,9 +78,8 @@ func (b *Bundle) StickerBytes(ctx context.Context, hash string) ([]byte, error) 
 
 // BuildBundle assembles chat chatID's pack packNumber. Legacy pages (when opted
 // in) come from the shared immutable collection with their source identity;
-// private pages come only from stickers captured in chatID. Bundle.Scope stays
-// the destination chat so the transport guard still applies, while each sticker
-// is read from the scope that actually backs it.
+// later pages come from the shared pool. Each sticker is read from the scope
+// that actually backs it.
 func (s *Store) BuildBundle(ctx context.Context, chatID string, packNumber int) (*Bundle, error) {
 	return s.buildBundle(ctx, chatID, packNumber, false)
 }
@@ -166,7 +164,6 @@ func (s *Store) buildBundle(ctx context.Context, chatID string, packNumber int, 
 	}
 
 	bundle := &Bundle{
-		Scope:         scope,
 		PackNumber:    packNumber,
 		StickerPackID: packID,
 		Name:          name,

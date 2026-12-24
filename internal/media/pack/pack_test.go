@@ -243,36 +243,30 @@ func TestCaptureRejectsInvalidAndOversize(t *testing.T) {
 
 // ── privacy: per-chat scoping + no PII on disk ─────────────────────────────
 
-// TestScopesAreIsolated proves a pack for one chat can never contain another
-// chat's stickers.
-func TestScopesAreIsolated(t *testing.T) {
+// Every chat sees every sticker the bot made, in one pool.
+func TestAllChatsShareOnePool(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	a := variantSticker(t, 11)
-	b := variantSticker(t, 22)
-	if err := s.Capture(ctx, chatA, a); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Capture(ctx, chatB, b); err != nil {
-		t.Fatal(err)
-	}
-
-	bundleA, err := s.BuildBundle(ctx, chatA, 1)
-	if err != nil {
-		t.Fatalf("bundle A: %v", err)
-	}
-	defer bundleA.Remove()
-	if len(bundleA.Stickers) != 1 || bundleA.Stickers[0].Hash != sha256Hex(a) {
-		t.Fatalf("chat A pack = %+v, want only its own sticker", bundleA.Stickers)
-	}
-	for _, st := range bundleA.Stickers {
-		if st.Hash == sha256Hex(b) {
-			t.Fatal("chat A pack leaked chat B's sticker")
+	made := map[string][]byte{chatA: variantSticker(t, 11), "120363000000000001@g.us": variantSticker(t, 22)}
+	for chat, webp := range made {
+		if err := s.Capture(ctx, chat, webp); err != nil {
+			t.Fatal(err)
 		}
 	}
-	// Reading chat B's sticker through chat A's bundle must miss.
-	if _, err := bundleA.StickerBytes(ctx, sha256Hex(b)); err == nil {
-		t.Fatal("chat A bundle resolved chat B's sticker blob")
+	for _, chat := range []string{chatA, chatB, "120363000000000001@g.us", "120363000000000002@g.us"} {
+		bundle, err := s.BuildBundle(ctx, chat, 1)
+		if err != nil {
+			t.Fatalf("%s bundle: %v", chat, err)
+		}
+		if len(bundle.Stickers) != 2 {
+			t.Errorf("%s pack = %+v, want both stickers", chat, bundle.Stickers)
+		}
+		bundle.Remove()
+		for _, webp := range made {
+			if _, err := s.Sticker(ctx, chat, sha256Hex(webp)); err != nil {
+				t.Errorf("%s cannot read a shared sticker: %v", chat, err)
+			}
+		}
 	}
 }
 
@@ -373,7 +367,7 @@ func TestActiveCapEvictsOldest(t *testing.T) {
 
 // ── persistence / restart ──────────────────────────────────────────────────
 
-func TestSoundStickerPersistenceIdentityAndChatIsolation(t *testing.T) {
+func TestSoundStickerPersistenceIdentityAndSharing(t *testing.T) {
 	dir := t.TempDir()
 	webp, audioA, audioB := variantSticker(t, 91), []byte("opus-a"), []byte("opus-b")
 	keyA, keyB := SoundKey(webp, audioA), SoundKey(webp, audioB)
@@ -405,8 +399,8 @@ func TestSoundStickerPersistenceIdentityAndChatIsolation(t *testing.T) {
 			t.Fatalf("sound reload key=%s webp=%v sound=%+v err=%v", tc.key, bytes.Equal(gotWebP, webp), got, err)
 		}
 	}
-	if _, _, err := s.SoundSticker(context.Background(), chatB, keyA); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cross-chat sound read err=%v, want not-exist", err)
+	if _, _, err := s.SoundSticker(context.Background(), chatB, keyA); err != nil {
+		t.Fatalf("sound read from another chat: %v", err)
 	}
 }
 

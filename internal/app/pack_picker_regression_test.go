@@ -13,6 +13,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +34,6 @@ type packFakeAdapter struct {
 }
 
 type sentPack struct {
-	scope    string
 	number   int
 	hashes   []string
 	animated int
@@ -69,7 +69,7 @@ func (f *packFakeAdapter) SendStickerPack(ctx context.Context, _ string, b *pack
 		return nil
 	}
 	sent := sentPack{
-		scope: b.Scope, number: b.PackNumber, animated: b.AnimatedCount,
+		number: b.PackNumber, animated: b.AnimatedCount,
 		tray: len(b.TrayIcon), cover: len(b.CoverThumbnail),
 	}
 	for _, s := range b.Stickers {
@@ -197,8 +197,8 @@ func TestPackListTapSendsExactlyOneNativePack(t *testing.T) {
 				t.Fatalf("native pack sends = %d, want exactly 1", len(adapter.bundles))
 			}
 			got := adapter.bundles[0]
-			if got.number != 1 || got.scope != pack.ScopeKey(tc.target) {
-				t.Fatalf("bundle = pack %d scope %q, want pack 1 scoped to the invoking chat", got.number, got.scope)
+			if got.number != 1 {
+				t.Fatalf("bundle = pack %d, want pack 1", got.number)
 			}
 			if len(got.hashes) != 2 || got.hashes[0] == "" || got.hashes[1] == "" || got.hashes[0] == got.hashes[1] {
 				t.Fatalf("bundle stickers = %v, want the two distinct chat stickers in order", got.hashes)
@@ -217,18 +217,14 @@ func TestPackListTapSendsExactlyOneNativePack(t *testing.T) {
 				t.Fatalf("replayed tap re-sent the pack: %d sends", len(adapter.bundles))
 			}
 
-			// The actual emitted row tapped from ANOTHER chat must not fetch
-			// this chat's pack: the store is chat-scoped.
+			// The same row tapped from another chat sends the same shared pack there.
 			foreignTap := event("pack-foreign-tap", foreignChat, foreignChat, "")
 			foreignTap.Message = tap.Message
 			if got := a.HandleInboundMessage(context.Background(), foreignTap); got != dispatch.ResultOK {
 				t.Fatalf("foreign tap dispatch = %v", got)
 			}
-			if len(adapter.bundles) != 1 {
-				t.Fatalf("foreign chat tapped a row and fetched another chat's pack: %d sends", len(adapter.bundles))
-			}
-			if len(replies.texts) == 0 || !strings.Contains(replies.texts[len(replies.texts)-1], "ga ada") {
-				t.Fatalf("foreign tap hint = %v", replies.texts)
+			if len(adapter.bundles) != 2 || !slices.Equal(adapter.bundles[1].hashes, got.hashes) {
+				t.Fatalf("foreign tap bundles = %+v, want the same pack once more", adapter.bundles)
 			}
 		})
 	}

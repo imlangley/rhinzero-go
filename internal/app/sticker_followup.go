@@ -1,6 +1,5 @@
 // sticker_followup.go — v1's post-AI sticker surprise (interactive.js:162-194)
-// without its global sticker pool: only this chat's bot-produced stickers are
-// replayed. The delay and send run INSIDE the caller's AI-lane job, so shutdown
+// from the shared sticker pool. The delay and send run INSIDE the caller's AI-lane job, so shutdown
 // cancels them, the scheduler joins them, and no detached worker survives a
 // successful AI turn.
 package app
@@ -26,8 +25,7 @@ const (
 	stickerFollowUpCandidateLimit = 60
 )
 
-// followUpStore is the per-chat pack surface. The concrete *pack.Store scopes
-// every read by chatID; a fake can inject storage failures without touching a
+// followUpStore is the pack surface; a fake can inject storage failures without touching a
 // filesystem.
 type followUpStore interface {
 	FollowUpCandidates(context.Context, string, int) ([]pack.FollowUpCandidate, error)

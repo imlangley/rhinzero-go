@@ -125,18 +125,18 @@ func TestPackTransportMissingSenderAndEmptyBundle(t *testing.T) {
 	}
 }
 
-func TestPackTransportRejectsCrossChatBundle(t *testing.T) {
+func TestPackTransportSendsToAnyChatAndNilCaptureIsNoOp(t *testing.T) {
 	st := newPackStore(t)
 	seedStore(t, st, 2)
 	bundle := buildBundle(t, st, 1)
 	defer bundle.Remove()
 	sender := &recordingPackSender{}
 
-	if err := NewPackTransport(sender, nil).SendStickerPack(context.Background(), "628999999999@s.whatsapp.net", bundle); err == nil {
-		t.Fatal("cross-chat delivery accepted")
+	if err := NewPackTransport(sender, nil).SendStickerPack(context.Background(), "628999999999@s.whatsapp.net", bundle); err != nil {
+		t.Fatal(err)
 	}
-	if sender.calls != 0 {
-		t.Fatalf("cross-chat called sender %d times", sender.calls)
+	if sender.calls != 1 {
+		t.Fatalf("sender called %d times, want 1", sender.calls)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestCaptureStickerNilStoreIsNoop(t *testing.T) {
 	}
 }
 
-func TestCaptureStickerScopesByChat(t *testing.T) {
+func TestCaptureStickerIsShared(t *testing.T) {
 	st := newPackStore(t)
 	if err := CaptureSticker(context.Background(), st.Store, packChat, mustWebP(t, 1)); err != nil {
 		t.Fatalf("capture: %v", err)
@@ -186,8 +186,8 @@ func TestCaptureStickerScopesByChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if other.Total != 0 {
-		t.Fatalf("other chat saw %d stickers, want 0 (no cross-chat leak)", other.Total)
+	if other.Total != 1 {
+		t.Fatalf("other chat saw %d stickers, want the shared 1", other.Total)
 	}
 }
 

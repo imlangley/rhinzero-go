@@ -415,7 +415,7 @@ func TestBotActionStickerPackUsesAcknowledgedID(t *testing.T) {
 	w.sendPack = func(context.Context, types.JID, *pack.Bundle) (wapkg.SendResult, error) {
 		return wapkg.SendResult{ID: "pack-ack"}, nil
 	}
-	b := &pack.Bundle{Scope: pack.ScopeKey(botActionChat)}
+	b := &pack.Bundle{}
 	if err := w.SendStickerPack(ctx, botActionChat, b); err != nil {
 		t.Fatalf("send pack: %v", err)
 	}

@@ -3,8 +3,6 @@ package pack
 import (
 	"bytes"
 	"context"
-	"errors"
-	"os"
 	"testing"
 )
 
@@ -37,8 +35,8 @@ func TestFollowUpCandidatesPerChatSoundAndBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gotA) != 2 {
-		t.Fatalf("chat A candidates = %d, want sound + ordinary WebP", len(gotA))
+	if len(gotA) != 3 {
+		t.Fatalf("chat A candidates = %d, want sound + ordinary WebP + chat B's", len(gotA))
 	}
 	wantSoundKey := SoundKey(webpA, opusA)
 	seen := make(map[string]bool, len(gotA))
@@ -52,7 +50,7 @@ func TestFollowUpCandidatesPerChatSoundAndBound(t *testing.T) {
 			if c.SoundKey != wantSoundKey {
 				t.Fatalf("sound candidate key = %q, want %q", c.SoundKey, wantSoundKey)
 			}
-		case sha256Hex(webpOrd):
+		case sha256Hex(webpOrd), sha256Hex(webpB):
 			if c.SoundKey != "" {
 				t.Fatalf("ordinary candidate has sound key %q", c.SoundKey)
 			}
@@ -64,8 +62,8 @@ func TestFollowUpCandidatesPerChatSoundAndBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gotB) != 1 || gotB[0].SoundKey != "" || gotB[0].Hash != sha256Hex(webpB) {
-		t.Fatalf("chat B candidates = %+v, want only chat B's ordinary sticker", gotB)
+	if len(gotB) != 3 {
+		t.Fatalf("chat B candidates = %+v, want the same pool", gotB)
 	}
 	bounded, err := st.FollowUpCandidates(ctx, chatA, 1)
 	if err != nil || len(bounded) != 1 {
@@ -75,14 +73,14 @@ func TestFollowUpCandidatesPerChatSoundAndBound(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, webpA) {
 		t.Fatalf("sticker read = %d bytes, %v", len(raw), err)
 	}
-	if _, err := st.Sticker(ctx, chatB, sha256Hex(webpA)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cross-chat sticker read error = %v, want not-exist", err)
+	if _, err := st.Sticker(ctx, chatB, sha256Hex(webpA)); err != nil {
+		t.Fatalf("sticker read from another chat: %v", err)
 	}
 }
 
 // TestSoundForFindsPairedAudioByWebPHash proves the broadcast restore lookup:
 // the WebP's content hash (the leaf's FileSHA256) resolves to the audio sidecar
-// captured with it, and no other chat's scope is ever consulted.
+// captured with it, from any chat.
 func TestSoundForFindsPairedAudioByWebPHash(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(t.TempDir())
@@ -106,8 +104,8 @@ func TestSoundForFindsPairedAudioByWebPHash(t *testing.T) {
 	if !bytes.Equal(got.Audio, audio) || got.DurationMS != 1400 || !bytes.Equal(got.Waveform, waveform) {
 		t.Fatalf("sound payload mismatch: %+v", got)
 	}
-	if _, ok, err := st.SoundFor(ctx, chatB, sha256Hex(webp)); err != nil || ok {
-		t.Fatalf("cross-chat lookup = %v, %v", ok, err)
+	if _, ok, err := st.SoundFor(ctx, chatB, sha256Hex(webp)); err != nil || !ok {
+		t.Fatalf("other chat lookup = %v, %v", ok, err)
 	}
 	ordinary := variantSticker(t, 122)
 	if err := st.Capture(ctx, chatA, ordinary); err != nil {

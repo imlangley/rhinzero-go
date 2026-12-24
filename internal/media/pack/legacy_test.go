@@ -94,7 +94,7 @@ func TestLegacyAbsentKeepsBehavior(t *testing.T) {
 
 // ── shared legacy exposure ─────────────────────────────────────────────────
 
-func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
+func TestLegacyAndPoolAreSharedAcrossChats(t *testing.T) {
 	legacyA, legacyB := variantSticker(t, 21), variantSticker(t, 22)
 	dir := importFixture(t, []legacyFixtureItem{
 		{WebP: legacyA, Emoji: "😂"},
@@ -114,11 +114,11 @@ func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
 	if err != nil || len(la) != 2 {
 		t.Fatalf("chat A list = %+v err=%v", la, err)
 	}
-	if la[0].Total != 2 || la[0].Name != "legacy pack 1" || la[1].Total != 1 {
+	if la[0].Total != 2 || la[0].Name != "legacy pack 1" || la[1].Total != 2 {
 		t.Fatalf("chat A packs = %+v", la)
 	}
 	lb, err := s.List(ctx, chatB)
-	if err != nil || len(lb) != 2 || lb[0].Total != 2 {
+	if err != nil || len(lb) != 2 || lb[0].Total != 2 || lb[1].Total != 2 {
 		t.Fatalf("chat B list = %+v err=%v", lb, err)
 	}
 
@@ -127,8 +127,8 @@ func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bundle.Remove()
-	if bundle.Scope != ScopeKey(chatA) || bundle.StickerPackID != testLegacyUUID+"-1" || bundle.Name != "legacy pack" {
-		t.Fatalf("legacy bundle identity = %q %q %q", bundle.Scope, bundle.StickerPackID, bundle.Name)
+	if bundle.StickerPackID != testLegacyUUID+"-1" || bundle.Name != "legacy pack" {
+		t.Fatalf("legacy bundle identity = %q %q", bundle.StickerPackID, bundle.Name)
 	}
 	if len(bundle.Stickers) != 2 || bundle.Stickers[0].Hash != sha256Hex(legacyA) || bundle.Stickers[1].Hash != sha256Hex(legacyB) {
 		t.Fatalf("legacy bundle order = %+v", bundle.Stickers)
@@ -145,53 +145,28 @@ func TestLegacySharedAcrossChatsAndPrivateIsolation(t *testing.T) {
 	if _, err := bundle.StickerBytes(ctx, sha256Hex(privA)); err == nil {
 		t.Fatal("legacy bundle served a non-member private sticker")
 	}
-	// The next page starts the chat's private pages (legacy pages never mix).
+	// The next page starts the pool's own pages (legacy pages never mix).
 	privBundle, err := s.BuildBundle(ctx, chatA, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer privBundle.Remove()
-	if len(privBundle.Stickers) != 1 || privBundle.Stickers[0].Hash != sha256Hex(privA) {
+	if len(privBundle.Stickers) != 2 {
 		t.Fatalf("private bundle = %+v", privBundle.Stickers)
 	}
 	// Private sticker is only in chat A's private page.
 	if got, err := s.Sticker(ctx, chatB, sha256Hex(legacyA)); err != nil || !bytes.Equal(got, legacyA) {
 		t.Fatalf("chat B legacy read = %d bytes err=%v", len(got), err)
 	}
-	if _, err := s.Sticker(ctx, chatB, sha256Hex(privA)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("chat B read chat A private sticker: %v", err)
+	if _, err := s.Sticker(ctx, chatB, sha256Hex(privA)); err != nil {
+		t.Fatalf("chat B read chat A's sticker: %v", err)
 	}
 
-	fa, err := s.FollowUpCandidates(ctx, chatA, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawLegacy, sawPrivate bool
-	for _, c := range fa {
-		if c.Hash == sha256Hex(legacyA) || c.Hash == sha256Hex(legacyB) {
-			sawLegacy = true
+	for _, chat := range []string{chatA, chatB} {
+		got, err := s.FollowUpCandidates(ctx, chat, 10)
+		if err != nil || len(got) != 4 {
+			t.Fatalf("%s candidates = %+v, %v; want both legacy and both captured stickers", chat, got, err)
 		}
-		if c.Hash == sha256Hex(privA) {
-			sawPrivate = true
-		}
-		if c.Hash == sha256Hex(privB) {
-			t.Fatal("chat A follow-up leaked chat B private sticker")
-		}
-	}
-	if !sawLegacy || !sawPrivate {
-		t.Fatalf("chat A candidates = %+v", fa)
-	}
-	fb, err := s.FollowUpCandidates(ctx, chatB, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range fb {
-		if c.Hash == sha256Hex(privA) {
-			t.Fatal("chat B follow-up leaked chat A private sticker")
-		}
-	}
-	if len(fb) == 0 {
-		t.Fatal("chat B saw no legacy candidates")
 	}
 }
 

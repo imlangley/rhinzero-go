@@ -1,6 +1,6 @@
 // sticker_reply.go — v1's inbound sticker-response branch
 // (helpers/interactive.js:372-401, called at :870 before AI/custom routing).
-// A sticker-only frame is answered from this chat's cache or the opt-in legacy set, quoted
+// A sticker-only frame is answered from the shared pool or the opt-in legacy set, quoted
 // to the inbound message. It is a passive, cost-zero reply: no AI turn, no
 // pack capture, no sound, no delay and no command registration.
 package app

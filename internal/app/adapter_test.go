@@ -255,8 +255,8 @@ func TestSendStickerCapturesSuccessfulSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if other.Total != 0 {
-		t.Fatalf("other chat saw %d stickers, want 0 (no cross-chat capture)", other.Total)
+	if other.Total != 1 {
+		t.Fatalf("other chat saw %d stickers, want the shared 1", other.Total)
 	}
 }
 

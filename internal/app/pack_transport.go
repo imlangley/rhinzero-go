@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -23,9 +24,14 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// OpenPackCache opens the per-chat sticker cache the `.pack` family reads. The
-// parent calls this at boot (under the auth root, e.g. filepath.Join(authDir,
-// "sticker-pack")) and must Close it on shutdown.
+// stickerDir is data/stickers next to the auth directory: stickers are media,
+// not credentials, and the release backup already covers data.
+func stickerDir(authDir string) string {
+	return filepath.Join(filepath.Dir(filepath.Clean(authDir)), "data", "stickers")
+}
+
+// OpenPackCache opens the sticker cache the `.pack` family reads. The parent
+// calls this at boot with stickerDir and must Close it on shutdown.
 func OpenPackCache(dir string) (*pack.Store, error) {
 	store, err := pack.Open(dir)
 	if err != nil {
@@ -42,8 +48,7 @@ func OpenPackCache(dir string) (*pack.Store, error) {
 // The parent wires this after hand-off on the maker send paths (.s/.swm/.smeme/
 // .qc/.triggered). Only generated stickers belong here — never a user's raw
 // private photo — and a nil store is a no-op so headless boots stay safe.
-// Scoping by canonical chatID is what keeps one chat's stickers out of another
-// chat's packs.
+// Every chat can then list and send it.
 func CaptureSticker(ctx context.Context, store *pack.Store, chatID string, webp []byte) error {
 	if store == nil || len(webp) == 0 {
 		return nil
@@ -93,9 +98,8 @@ type packTransport struct {
 	sender nativePackSender
 }
 
-// SendStickerPack sends the bundle as one native pack to chatJID. A bundle
-// carries the hashed chat scope it was built for; a stale bundle cannot leak
-// chat A's pack into chat B. Errors preserve the sender's cause.
+// SendStickerPack sends the bundle as one native pack to chatJID. Errors
+// preserve the sender's cause.
 func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *pack.Bundle) error {
 	if t == nil {
 		return errors.New("pack transport: nil transport")
@@ -105,9 +109,6 @@ func (t *packTransport) SendStickerPack(ctx context.Context, chatJID string, b *
 	}
 	if b == nil || len(b.Stickers) == 0 {
 		return pack.ErrPackEmpty
-	}
-	if b.Scope != "" && b.Scope != pack.ScopeKey(chatJID) {
-		return errors.New("pack transport: bundle scope does not match chat")
 	}
 	return t.sender.SendStickerPack(ctx, chatJID, b)
 }

@@ -1,18 +1,12 @@
-// Package pack persists bot-produced stickers in a per-chat scoped cache and
-// builds WhatsApp sticker-pack bundles from it (v1 toolkit/media/stickerPool.js
-// + stickerPackStore.js, with that code's shared-global-pool privacy flaw
-// fixed).
+// Package pack persists bot-produced stickers and builds WhatsApp sticker-pack
+// bundles from them (v1 toolkit/media/stickerPool.js + stickerPackStore.js).
 //
-// Privacy contract — the whole reason this package exists:
-//   - Stickers are stored PER CHAT. The scope directory name is
-//     sha256(canonical chat id), so the chat id never touches disk and no PII
-//     appears in any file name or path.
-//   - A pack built for chat C can only ever contain stickers captured in chat
-//     C, EXCEPT for the opt-in immutable LEGACY collection (legacy.go) that the
-//     operator explicitly imports from v1. That collection is shared by design;
-//     it is never written by runtime capture, and no chat's private scope is
-//     ever exposed to another chat. (v1 shared every newly produced sticker
-//     across all users in one pool — that leak is not ported.)
+// Privacy contract:
+//   - Every sticker the bot makes, in a group or a private chat, goes into one
+//     shared pool that every chat can list and send. This is the operator's
+//     explicit choice. No chat id or sender is stored with it.
+//   - The immutable LEGACY collection (legacy.go), imported once from v1, is
+//     shown everywhere and never written by runtime capture.
 //   - Only stickers the bot itself produced are captured. Capture is a
 //     deliberate call on the maker send paths, never an automatic sweep of a
 //     user's raw photos.
@@ -47,11 +41,8 @@ import (
 )
 
 const (
-	// ActiveEntryCap bounds each chat scope's sticker count. Beyond the cap the
-	// oldest stickers (by mtime) and their files are evicted — this is the
-	// pack's own cache, never v1 data. This is a PER-CHAT entry cap: there is no
-	// global disk cap across chats, so total on-disk size grows with the number
-	// of chats that produce stickers.
+	// ActiveEntryCap bounds the shared pool. Beyond the cap the oldest stickers
+	// (by mtime) and their files are evicted — never the v1 legacy collection.
 	ActiveEntryCap = 500
 	// StickersPerPack is v1 STICKERS_PER_PACK: packs are consecutive slices of
 	// the ordered scope, never duplicated.
@@ -82,7 +73,7 @@ const (
 	animProbeBytes = 64
 )
 
-// Store is the per-chat content-addressed sticker cache rooted at one directory.
+// Store is the content-addressed sticker cache rooted at one directory.
 type Store struct {
 	dir  string
 	root *os.Root
@@ -113,18 +104,11 @@ func Open(dir string) (*Store, error) {
 // Callers stop writers first, then Close.
 func (s *Store) Close() error { return s.root.Close() }
 
-// scopeKey hashes a canonical chat id into the per-chat scope directory name.
-// The chat id never reaches disk: only this hex digest does, so scopes carry no
-// PII.
-func scopeKey(chatID string) string {
-	sum := sha256.Sum256([]byte(chatID))
-	return hex.EncodeToString(sum[:])
-}
+// sharedScope is the directory of the one pool every chat uses.
+const sharedScope = "_shared"
 
-// ScopeKey exposes scopeKey so a transport can reject a bundle whose Scope does
-// not belong to the chat it is asked to deliver to (cross-chat leak guard). The
-// caller supplies the canonical chat id; nothing here guesses a namespace.
-func ScopeKey(chatID string) string { return scopeKey(chatID) }
+// scopeKey names a chat's scope directory.
+func scopeKey(string) string { return sharedScope }
 
 // Capture stores one sticker the bot produced in chat chatID. Storage is
 // content addressed: identical bytes are stored once, so a re-capture in the

@@ -242,7 +242,6 @@ func stickerPackTestBundle(t *testing.T) (*pack.Bundle, []byte, []byte) {
 	cover := vectorCoverJPEG(t)
 	plainHash := sha256Of(zipPlain)
 	return &pack.Bundle{
-		Scope:          "scope",
 		PackNumber:     2,
 		StickerPackID:  "rhinzu-abcdef12-2",
 		Name:           pack.PackName,

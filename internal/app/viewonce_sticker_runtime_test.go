@@ -205,7 +205,7 @@ func assertImageLeaf(t *testing.T, got whatsmeow.DownloadableMessage, path strin
 }
 
 // assertDerivativeCaptured proves the pack cache holds exactly the sticker the
-// transport accepted, in the requesting chat only - never the source photo.
+// transport accepted, shared with every chat - never the source photo.
 func assertDerivativeCaptured(t *testing.T, st *packStoreTracker, chat string, sticker []byte) {
 	t.Helper()
 	cands, err := st.FollowUpCandidates(context.Background(), chat, 8)
@@ -223,7 +223,7 @@ func assertDerivativeCaptured(t *testing.T, st *packStoreTracker, chat string, s
 		t.Fatalf("captured %d bytes, want the %d byte sticker derivative", len(stored), len(sticker))
 	}
 	other := "120363000000000001@g.us"
-	if other, err := st.FollowUpCandidates(context.Background(), other, 8); err != nil || len(other) != 0 {
+	if other, err := st.FollowUpCandidates(context.Background(), other, 8); err != nil || len(other) != 1 {
 		t.Fatalf("other chat capture: %d candidates, err=%v", len(other), err)
 	}
 }
