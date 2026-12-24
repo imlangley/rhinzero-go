@@ -80,12 +80,28 @@ func last(s []string) string {
 	return s[len(s)-1]
 }
 
-func TestTagStaysOffUntilOwnerTurnsItOn(t *testing.T) {
-	f := newFixture(t)
-	f.chat(t, group, wib(5, 10, 0), 5, 10)
+func TestTagIsOnInEveryJoinedGroupUnlessOwnerTurnsItOff(t *testing.T) {
+	f, ctx := newFixture(t), context.Background()
+	const silent, muted = "120363000000000002@g.us", "120363000000000003@g.us"
+	f.Joined = func(context.Context) ([]string, error) { return []string{silent, muted}, nil }
+	if err := f.SetMode(ctx, muted, "off"); err != nil {
+		t.Fatal(err)
+	}
 	f.tick(t, wib(5, 10, 1))
-	if len(f.tags) != 0 {
-		t.Fatalf("tag sent without owner setting: %v", f.tags)
+	if last(f.tags[silent]) != DefaultTag || last(f.tags[muted]) != "" {
+		t.Fatalf("tags = %v", f.tags)
+	}
+	f.Joined = func(context.Context) ([]string, error) { return []string{silent, muted, group}, nil }
+	f.tick(t, wib(5, 10, 12))
+	if last(f.tags[group]) != DefaultTag {
+		t.Fatalf("newly joined group = %v", f.tags)
+	}
+	if err := f.SetMode(ctx, store.BotLabelAllGroups, "off"); err != nil {
+		t.Fatal(err)
+	}
+	f.tick(t, wib(5, 10, 13))
+	if last(f.tags[silent]) != "" || last(f.tags[group]) != "" {
+		t.Fatalf("all groups off = %v", f.tags)
 	}
 }
 

@@ -44,8 +44,8 @@ func TestBotLabelCommands(t *testing.T) {
 	if out := h.reply(dm("setabout", "off")); sent["about"] != "" || !strings.Contains(out, "Mati") {
 		t.Fatalf("off = %q", out)
 	}
-	if out := h.reply(in("")); !strings.Contains(out, "Mati (ikut semua grup)") {
-		t.Fatalf("tag starts off = %q", out)
+	if out := h.reply(in("")); !strings.Contains(out, "Otomatis (ikut semua grup)") {
+		t.Fatalf("tag starts on = %q", out)
 	}
 	h.reply(in("on"))
 	if sent[group] != botlabel.DefaultTag {

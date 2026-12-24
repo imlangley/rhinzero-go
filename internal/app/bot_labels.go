@@ -10,6 +10,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/botlabel"
 	"github.com/imlangley/rhinzero-go/internal/buildinfo"
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
@@ -22,7 +23,7 @@ import (
 
 // newBotLabels binds the About and group-tag service to the live client and the
 // fast model.
-func newBotLabels(db *store.DB, cfg *config.Manager, engine *pel.Engine, svc *wa.Service) *botlabel.Service {
+func newBotLabels(db *store.DB, cfg *config.Manager, engine *pel.Engine, svc *wa.Service, lister commands.GroupLister) *botlabel.Service {
 	s := &botlabel.Service{
 		DB: db,
 		SetAbout: func(ctx context.Context, text string) error {
@@ -36,6 +37,14 @@ func newBotLabels(db *store.DB, cfg *config.Manager, engine *pel.Engine, svc *wa
 			msg, extra := memberTagMessage(text, time.Now())
 			_, err = svc.Sender().SendProto(ctx, jid, msg, extra)
 			return err
+		},
+		Joined: func(ctx context.Context) ([]string, error) {
+			groups, err := lister.ListGroups(ctx)
+			jids := make([]string, 0, len(groups))
+			for _, g := range groups {
+				jids = append(jids, g.JID)
+			}
+			return jids, err
 		},
 		Offline: func() bool { return cfg != nil && cfg.Snapshot().Cfg.Offline != nil },
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ const (
 	keepDays       = 3
 	maxTagsPerTick = 3 // one tick a minute, so groups never change all at once
 	retryDelay     = time.Hour
+	joinedRefresh  = 10 * time.Minute
 )
 
 // Service owns every About and tag change. All work runs under one lock, so a
@@ -34,6 +36,8 @@ type Service struct {
 	DB       *store.DB
 	SetAbout func(ctx context.Context, text string) error
 	SetTag   func(ctx context.Context, groupJID, text string) error
+	// Joined lists every group the bot is in, so silent and new ones get a tag too.
+	Joined func(ctx context.Context) ([]string, error)
 	// Write asks the fast model for one About text.
 	Write   func(ctx context.Context, instruction string) (string, error)
 	Offline func() bool
@@ -41,6 +45,8 @@ type Service struct {
 
 	mu        sync.Mutex
 	prunedDay string
+	joined    []string
+	joinedAt  time.Time
 }
 
 // View is what the owner panel shows.
@@ -69,18 +75,16 @@ func (s *Service) load(ctx context.Context, scope string, now time.Time) (store.
 	return l, s.DB.SaveBotLabel(ctx, l)
 }
 
-// effective applies the defaults: About runs by itself, tags stay off until the
-// owner turns them on, and a group without its own setting follows all groups.
+// effective applies the defaults: About and tags run by themselves, and a group
+// without its own setting follows all groups.
 func (s *Service) effective(ctx context.Context, l store.BotLabel, now time.Time) (View, error) {
 	v := View{Mode: resolve(l), Text: l.Text, ExpiresAt: l.ExpiresAt, Shown: l.Shown}
 	if v.Mode != "" {
 		return v, nil
 	}
 	switch l.Scope {
-	case store.BotLabelAbout:
+	case store.BotLabelAbout, store.BotLabelAllGroups:
 		v.Mode = "on"
-	case store.BotLabelAllGroups:
-		v.Mode = "off"
 	default:
 		all, err := s.load(ctx, store.BotLabelAllGroups, now)
 		if err != nil {
@@ -88,7 +92,7 @@ func (s *Service) effective(ctx context.Context, l store.BotLabel, now time.Time
 		}
 		v.Mode, v.Text, v.ExpiresAt, v.Inherited = resolve(all), all.Text, all.ExpiresAt, true
 		if v.Mode == "" {
-			v.Mode = "off"
+			v.Mode = "on"
 		}
 	}
 	return v, nil
@@ -176,12 +180,26 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	mode := resolve(all)
-	groups, err := s.DB.BotLabelGroups(ctx, mode != "" && mode != "off")
+	allOn := resolve(all) != "off"
+	groups, err := s.DB.BotLabelGroups(ctx, allOn)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	if allOn && s.Joined != nil {
+		if now.Sub(s.joinedAt) >= joinedRefresh {
+			s.joinedAt = now
+			joined, err := s.Joined(ctx)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("botlabel: joined groups: %w", err))
+			} else {
+				s.joined = joined
+			}
+		}
+		groups = append(groups, s.joined...)
+		slices.Sort(groups)
+		groups = slices.Compact(groups)
+	}
 	sent := 0
 	for _, scope := range append([]string{store.BotLabelAbout}, groups...) {
 		if sent >= maxTagsPerTick || ctx.Err() != nil {

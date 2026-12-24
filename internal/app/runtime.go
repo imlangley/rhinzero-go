@@ -479,7 +479,7 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 	wiring.cmdDeps.AIMentionReply = a.aiMentionReply
 	wiring.cmdDeps.EphemeralToggle = buildEphemeralToggle(svc, wiring.cmdDeps.BotJID)
 	wiring.cmdDeps.InteractiveSender = adapter
-	wiring.cmdDeps.BotLabels = newBotLabels(a.Store, a.ConfigMgr, wiring.cmdDeps.AI, svc)
+	wiring.cmdDeps.BotLabels = newBotLabels(a.Store, a.ConfigMgr, wiring.cmdDeps.AI, svc, adapter)
 	wiring.cmdDeps.GameRenderer = adapter
 	// Live bulk reset goes through the scheduler barrier: queued/in-flight AI
 	// work for each chat finishes first, then the reset runs, and the handler
