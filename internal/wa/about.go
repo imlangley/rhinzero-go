@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,7 @@ const updateTextStatusQuery = "9152604461510864"
 // SetAbout changes the account's About; an empty text clears it. whatsmeow's
 // SetStatusMessage refuses every client that registers as macOS, as this bot
 // does, only because it cannot decode the argo reply format. This sends the
-// same query and, on an argo reply, reads the About back instead.
+// same query and only looks for the result word in an argo reply.
 func SetAbout(ctx context.Context, client *whatsmeow.Client, text string) error {
 	if client == nil {
 		return whatsmeow.ErrNotConnected
@@ -35,22 +36,7 @@ func SetAbout(ctx context.Context, client *whatsmeow.Client, text string) error 
 	if err != nil {
 		return fmt.Errorf("wa: set about: %w", err)
 	}
-	argo, err := aboutReply(resp)
-	if err != nil || !argo {
-		return err
-	}
-	if client.Store == nil || client.Store.ID == nil {
-		return whatsmeow.ErrNotLoggedIn
-	}
-	own := client.Store.ID.ToNonAD()
-	info, err := client.GetUserInfo(ctx, []types.JID{own})
-	if err != nil {
-		return fmt.Errorf("wa: read about back: %w", err)
-	}
-	if info[own].Status != text {
-		return errors.New("wa: about unchanged after update")
-	}
-	return nil
+	return aboutReply(resp)
 }
 
 // aboutPayload uses -1 for "until changed" and null to clear, like WhatsApp Web.
@@ -66,16 +52,20 @@ func aboutPayload(text string) ([]byte, error) {
 	return payload, nil
 }
 
-// aboutReply checks the JSON result and reports an argo one as unreadable.
-func aboutReply(resp *waBinary.Node) (argo bool, err error) {
+// aboutReply accepts only an explicit success. Argo keeps strings as plain
+// bytes, so the result word is readable without decoding the rest.
+func aboutReply(resp *waBinary.Node) error {
 	result, ok := resp.GetOptionalChildByTag("result")
 	if !ok {
-		return false, errors.New("wa: about reply has no result")
-	}
-	if result.AttrGetter().OptionalString("format") == "argo" {
-		return true, nil
+		return errors.New("wa: about reply has no result")
 	}
 	content, _ := result.Content.([]byte)
+	if result.AttrGetter().OptionalString("format") == "argo" {
+		if !bytes.Contains(content, []byte("SUCCESS")) {
+			return fmt.Errorf("wa: about reply without success: %.80q", content)
+		}
+		return nil
+	}
 	var reply struct {
 		Data struct {
 			Update struct {
@@ -85,13 +75,13 @@ func aboutReply(resp *waBinary.Node) (argo bool, err error) {
 		Errors types.GraphQLErrors `json:"errors"`
 	}
 	if err := json.Unmarshal(content, &reply); err != nil {
-		return false, fmt.Errorf("wa: about reply: %w", err)
+		return fmt.Errorf("wa: about reply: %w", err)
 	}
 	if len(reply.Errors) > 0 {
-		return false, fmt.Errorf("wa: about refused: %w", reply.Errors)
+		return fmt.Errorf("wa: about refused: %w", reply.Errors)
 	}
 	if reply.Data.Update.Result != "SUCCESS" {
-		return false, fmt.Errorf("wa: about refused: result %q", reply.Data.Update.Result)
+		return fmt.Errorf("wa: about refused: result %q", reply.Data.Update.Result)
 	}
-	return false, nil
+	return nil
 }
