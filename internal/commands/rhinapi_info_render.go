@@ -37,25 +37,29 @@ func infoItemField(it rhinapiInfoItem, keys ...string) string {
 	return infoField(it.Fields, keys...)
 }
 
+// infoFieldLabels are the provider fields worth showing. RhinAPI passes on every
+// field a source sends, so a key without a label here stays out of the reply.
+var infoFieldLabels = map[string]string{
+	"title": "Judul", "judul": "Judul", "name": "Nama", "nama": "Nama",
+	"date": "Tanggal", "tanggal": "Tanggal", "published_at": "Diterbitkan",
+	"time": "Waktu", "jam": "Jam", "day": "Hari", "hari": "Hari",
+	"type": "Jenis", "tipe": "Jenis", "category": "Kategori", "strcategory": "Kategori",
+	"country": "Negara", "strcountry": "Negara", "area": "Daerah", "strarea": "Daerah",
+	"youtube": "YouTube", "stryoutube": "YouTube", "idmeal": "ID",
+	"codec": "Codec", "bitrate": "Bitrate", "homepage": "Situs",
+	"popularity": "Popularitas", "tags": "Tag", "stream_url": "Stream",
+	"text": "Teks", "teks": "Teks", "translation": "Terjemahan", "terjemahan": "Terjemahan",
+	"description": "Deskripsi", "deskripsi": "Deskripsi", "synopsis": "Sinopsis",
+	"author": "Penulis", "artist": "Artis", "artis": "Artis",
+	"zodiak": "Zodiak", "arti": "Arti", "makna": "Makna",
+	"total_pasal": "Total pasal", "perjanjian": "Perjanjian", "singkatan": "Singkatan",
+	"nomor": "Nomor", "number": "Nomor", "score": "Skor", "status": "Status",
+	"neighbors":   "Negara tetangga",
+	"ingredients": "Bahan", "character": "Tokoh", "anime": "Anime",
+}
+
 func infoFieldLabel(key string) string {
-	labels := map[string]string{
-		"title": "Judul", "judul": "Judul", "name": "Nama", "nama": "Nama",
-		"date": "Tanggal", "tanggal": "Tanggal", "published_at": "Diterbitkan",
-		"time": "Waktu", "jam": "Jam", "day": "Hari", "hari": "Hari",
-		"type": "Jenis", "tipe": "Jenis", "category": "Kategori", "strcategory": "Kategori",
-		"country": "Negara", "strcountry": "Negara", "area": "Daerah", "strarea": "Daerah",
-		"youtube": "YouTube", "stryoutube": "YouTube", "idmeal": "ID",
-		"codec": "Codec", "bitrate": "Bitrate", "homepage": "Situs",
-		"popularity": "Popularitas", "tags": "Tag", "stream_url": "Stream",
-		"text": "Teks", "teks": "Teks", "translation": "Terjemahan", "terjemahan": "Terjemahan",
-		"description": "Deskripsi", "deskripsi": "Deskripsi", "synopsis": "Sinopsis",
-		"author": "Penulis", "artist": "Artis", "artis": "Artis",
-		"zodiak": "Zodiak", "arti": "Arti", "makna": "Makna",
-		"total_pasal": "Total pasal", "perjanjian": "Perjanjian", "singkatan": "Singkatan",
-		"nomor": "Nomor", "number": "Nomor", "score": "Skor", "status": "Status",
-		"neighbors": "Negara tetangga",
-	}
-	if label, ok := labels[strings.ToLower(strings.TrimSpace(key))]; ok {
+	if label, ok := infoFieldLabels[strings.ToLower(strings.TrimSpace(key))]; ok {
 		return label
 	}
 	key = strings.ReplaceAll(strings.TrimSpace(key), "_", " ")
@@ -203,6 +207,9 @@ func infoTitleCase(value string) string {
 	return string(r)
 }
 
+// krlCredit is required by the timetable's license wherever the data is shown.
+const krlCredit = "Data: ModaHub by PetakPeta (modahub.petakpeta.com) dan © kontributor OpenStreetMap, ODbL 1.0"
+
 // rhinapiInfoSections selects a schema-aware renderer for one info command.
 func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[string]string) (string, []string) {
 	title := "Hasil " + spec.name
@@ -226,6 +233,9 @@ func rhinapiInfoSections(spec rhinapiInfoSpec, data rhinapiInfoData, flags map[s
 			"tujuan": "Tujuan", "platform": "Peron", "peron": "Peron", "train_id": "Kereta",
 			"ka_name": "Kereta",
 		})
+		if len(sections) > 0 {
+			sections = append(sections, uiNote(krlCredit))
+		}
 	case "tv":
 		title = "Jadwal TV"
 		sections = infoTVSections(data)
@@ -499,6 +509,10 @@ func infoEarthquakeSections(data rhinapiInfoData) []string {
 		} else if v := infoClean(string(it.Potential)); v != "" {
 			lines = append(lines, uiFact("Potensi", v))
 		}
+		// Earthquake data must name its source; other replies name none.
+		if v := infoItemField(it, "attribution"); v != "" && len(lines) > 0 {
+			lines = append(lines, uiFact("Sumber data", v))
+		}
 		if len(lines) > 0 {
 			out = append(out, strings.Join(lines, "\n"))
 		}
@@ -569,11 +583,13 @@ func infoGenericItemSections(data rhinapiInfoData, labels map[string]string) []s
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			v := infoClean(string(it.Fields[k]))
-			if v == "" {
+			v := infoClean(fieldText(string(it.Fields[k])))
+			lk := strings.ToLower(strings.TrimSpace(k))
+			_, known := infoFieldLabels[lk]
+			if _, own := labels[lk]; v == "" || (!known && !own) ||
+				((lk == "train_id" || lk == "destination") && strings.Contains(name, v)) {
 				continue
 			}
-			lk := strings.ToLower(strings.TrimSpace(k))
 			if lk == "source" || lk == "sumber" || lk == "provider" || lk == "penyedia" {
 				continue
 			}
@@ -788,6 +804,9 @@ func infoQuranSections(data rhinapiInfoData) []string {
 		if tr := infoClean(it.Translation); tr != "" {
 			lines = append(lines, tr)
 		}
+		if notes := infoClean(string(it.Footnotes)); notes != "" {
+			lines = append(lines, "_"+notes+"_")
+		}
 		if len(lines) > 0 {
 			out = append(out, strings.Join(lines, "\n"))
 		} else if title != "" {
@@ -916,7 +935,7 @@ func infoPlaceSections(data rhinapiInfoData) []string {
 			lines = append(lines, "  "+subtitle)
 		}
 		for _, k := range sortedInfoFieldKeys(it.Fields) {
-			v := infoClean(string(it.Fields[k]))
+			v := infoClean(fieldText(string(it.Fields[k])))
 			if v == "" || strings.EqualFold(k, "source") || strings.EqualFold(k, "provider") {
 				continue
 			}
@@ -1228,8 +1247,8 @@ func infoRandomCaption(data rhinapiInfoData, item rhinapiInfoItem) string {
 		if lk == "source" || lk == "idmeal" || lk == "strtags" || lk == "provider" {
 			continue
 		}
-		v := infoClean(string(item.Fields[k]))
-		if v == "" {
+		v := infoClean(fieldText(string(item.Fields[k])))
+		if _, known := infoFieldLabels[lk]; !known || v == "" {
 			continue
 		}
 		if lk == "stryoutube" || catalogSecretKey(lk) || strings.Contains(v, "://") {

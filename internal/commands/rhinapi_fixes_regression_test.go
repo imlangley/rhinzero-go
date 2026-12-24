@@ -78,7 +78,7 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 		{"cuaca", []string{"--adm4", "31.71.01.1001"}, `{"items":[{"title":"Gambir","fields":{"adm4":"31.71.01.1001","kecamatan":"Gambir","kotkab":"Kota Adm. Jakarta Pusat","provinsi":"DKI Jakarta","lat":"-6.17","lon":"106.82","timezone":"Asia/Jakarta","weather_desc":"Hujan Ringan","local_datetime":"2026-12-18 13:00:00","temperature_c":"29","humidity":"81","ws":"4.6","wd":"N"}}]}`,
 			[]string{"*Lokasi*: Gambir", "*Provinsi*: DKI Jakarta", "- *18 Desember 2026 · 13.00*: Hujan Ringan, 29°C, kelembapan 81%, angin 4,6 km/jam dari utara"}, []string{"request", "provider:", "Cuaca:"}},
 		{"gempa", nil, `{"items":[{"title":"Pusat gempa di Kolaka Timur","date":"2026-12-17T02:48:19+00:00","fields":{"magnitude":"2.8","kedalaman":"10 km","tanggal":"17 Des 2026","jam":"09:48:19 WIB","lintang":"4.07 LS","bujur":"121.81 BT","dirasakan":"II - III Kolaka Timur","potensi":"Gempa ini dirasakan","attribution":"BMKG","datetime":"2026-12-17T02:48:19+00:00"}}]}`,
-			[]string{"*Magnitudo*: 2,8", "*Kedalaman*: 10 km", "*Dirasakan*: II - III Kolaka Timur", "*Potensi*: Gempa ini dirasakan"}, []string{"BMKG", "attribution", "datetime:"}},
+			[]string{"*Magnitudo*: 2,8", "*Kedalaman*: 10 km", "*Dirasakan*: II - III Kolaka Timur", "*Potensi*: Gempa ini dirasakan", "*Sumber data*: BMKG"}, []string{"attribution", "datetime:"}},
 		{"berita", []string{"kompas"}, `{"source":"kompas","items":[{"title":"Judul Berita","url":"https://example.com/news","type":"News","date":"18 Desember 2026","fields":{"published_at":"18 Desember 2026","summary":"Ringkasan berita singkat."}}]}`,
 			[]string{"Judul Berita", "18 Desember 2026", "Ringkasan berita singkat.", "https://example.com/news"}, []string{"published_at", "provider:"}},
 		{"berita fields only", []string{"cnn"}, `{"source":"cnn","items":[{"title":"Judul Lain","url":"https://example.com/other","fields":{"published_at":"19 Desember 2026","summary":"Isi ringkasan."}}]}`,
@@ -146,6 +146,10 @@ func TestRhinAPIInfoRenderLiveShapesAndNoAttribution(t *testing.T) {
 				if strings.Contains(joined, banned) {
 					t.Errorf("reply leaked %q:\n%s", banned, joined)
 				}
+			}
+			// BMKG must be named for earthquakes; nothing else may be.
+			if tc.name == "gempa" {
+				joined = strings.ReplaceAll(joined, "*Sumber data*: BMKG", "")
 			}
 			assertNoProviderAttribution(t, joined)
 		})

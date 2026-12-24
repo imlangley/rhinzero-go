@@ -1026,19 +1026,28 @@ func catalogLabel(k string) string {
 	return k
 }
 
+// catalogFieldLabels are the provider fields worth showing; see infoFieldLabels.
+var catalogFieldLabels = map[string]string{
+	"source": "Sumber", "title": "Judul", "episode": "Episode", "posted_at": "Diterbitkan",
+	"published_at": "Diterbitkan", "year": "Tahun", "rating": "Rating", "status": "Status",
+	"type": "Jenis", "genres": "Genre", "total_episodes": "Total episode",
+	"total_chapters": "Total bab", "release_date": "Rilis", "aired": "Tayang",
+	"duration": "Durasi", "studio": "Studio", "author": "Penulis", "artist": "Artis",
+	"album": "Album", "score": "Skor", "synonyms": "Nama lain", "description": "Deskripsi",
+	"license": "Lisensi", "poster": "Poster", "url": "Tautan", "youtube_id": "YouTube ID", "matched_title": "Judul cocok",
+	"scanlation_group": "Penerjemah", "attribution": "Sumber data", // MangaDex requires both credits
+	"director": "Sutradara", "cast": "Pemeran", "countries": "Negara", "runtime": "Durasi", "tagline": "Slogan",
+	"original_title": "Judul asli", "title_english": "Judul Inggris", "japanese": "Judul Jepang",
+	"synopsis": "Sinopsis", "studios": "Studio", "producers": "Produser", "authors": "Penulis", "artists": "Artis",
+	"start_date": "Mulai tayang", "end_date": "Selesai tayang", "release_day": "Hari tayang",
+	"next_episode": "Episode berikutnya", "number_of_seasons": "Jumlah musim", "volumes": "Jumlah volume", "volume": "Volume",
+	"trailer": "Cuplikan", "trailer_url": "Cuplikan",
+}
+
 // catalogFieldLabel maps provider field keys to Indonesian labels; raw
 // snake_case keys never reach a user card.
 func catalogFieldLabel(k string) string {
-	labels := map[string]string{
-		"source": "Sumber", "title": "Judul", "episode": "Episode", "posted_at": "Diterbitkan",
-		"published_at": "Diterbitkan", "year": "Tahun", "rating": "Rating", "status": "Status",
-		"type": "Jenis", "genres": "Genre", "total_episodes": "Total episode",
-		"total_chapters": "Total bab", "release_date": "Rilis", "aired": "Tayang",
-		"duration": "Durasi", "studio": "Studio", "author": "Penulis", "artist": "Artis",
-		"album": "Album", "score": "Skor", "synonyms": "Nama lain", "description": "Deskripsi",
-		"license": "Lisensi", "poster": "Poster", "url": "Tautan", "youtube_id": "YouTube ID", "matched_title": "Judul cocok",
-	}
-	if v, ok := labels[strings.ToLower(strings.TrimSpace(k))]; ok {
+	if v, ok := catalogFieldLabels[strings.ToLower(strings.TrimSpace(k))]; ok {
 		return v
 	}
 	key := strings.ReplaceAll(strings.TrimSpace(k), "_", " ")
@@ -1068,22 +1077,54 @@ func catalogSecretKey(k string) bool {
 	return false
 }
 
+// fieldText turns a JSON list of names or of people into prose and drops any
+// other raw JSON.
+func fieldText(v string) string {
+	v = strings.TrimSpace(v)
+	var list []any
+	if strings.HasPrefix(v, "[") && json.Unmarshal([]byte(v), &list) == nil {
+		names := make([]string, 0, len(list))
+		for _, e := range list {
+			name, _ := e.(string)
+			if person, ok := e.(map[string]any); ok {
+				name, _ = person["name"].(string)
+				if role, _ := person["character"].(string); name != "" && role != "" {
+					name += " (" + role + ")"
+				}
+			}
+			if name == "" {
+				return ""
+			}
+			names = append(names, name)
+		}
+		return strings.Join(names, ", ")
+	}
+	if strings.HasPrefix(v, "{") && json.Valid([]byte(v)) {
+		return ""
+	}
+	return v
+}
+
 func catalogAppendFields(p *catalogPaginator, f catalogFields) {
 	if len(f) == 0 {
 		return
 	}
 	keys := make([]string, 0, len(f))
 	for k := range f {
-		if catalogSecretKey(k) || catalogDuplicateFieldKeys[strings.ToLower(strings.TrimSpace(k))] {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if _, known := catalogFieldLabels[lk]; !known || catalogSecretKey(k) || catalogDuplicateFieldKeys[lk] {
 			continue
 		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		v := strings.TrimSpace(decodeProviderText(f[k].String()))
+		v := strings.TrimSpace(decodeProviderText(fieldText(f[k].String())))
 		if rhinapiPlaceholderValue(v) {
 			continue
+		}
+		if _, err := strconv.Atoi(v); err == nil && strings.EqualFold(k, "runtime") {
+			v += " menit"
 		}
 		if strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") {
 			if seg, ok := catalogLinkSegment(catalogFieldLabel(k), v); ok {

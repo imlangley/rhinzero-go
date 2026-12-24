@@ -78,6 +78,7 @@ type rhinapiInfoItem struct {
 	Text        string            `json:"text"`
 	Translation string            `json:"translation"`
 	Subtitle    string            `json:"subtitle"`
+	Footnotes   rhinapiInfoScalar `json:"footnotes"`
 	Description string            `json:"description"`
 	Channel     string            `json:"channel"`
 	Number      string            `json:"number"`
