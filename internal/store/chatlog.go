@@ -56,6 +56,18 @@ CREATE INDEX IF NOT EXISTS messages_expires ON messages (expires) WHERE expires 
 CREATE TABLE IF NOT EXISTS chats (chat TEXT PRIMARY KEY, last INTEGER NOT NULL, unread INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS chats_last ON chats (last);`
 
+// joinDeviceChats moves messages kept under the address of a sender's linked
+// device ("62…:7@…") to the chat of that person.
+const joinDeviceChats = `
+UPDATE OR IGNORE messages SET chat = substr(chat, 1, instr(chat, ':') - 1) || substr(chat, instr(chat, '@'))
+	WHERE chat IN (SELECT chat FROM chats WHERE chat LIKE '%:%@%');
+DELETE FROM messages WHERE chat IN (SELECT chat FROM chats WHERE chat LIKE '%:%@%');
+INSERT INTO chats (chat, last, unread)
+	SELECT substr(chat, 1, instr(chat, ':') - 1) || substr(chat, instr(chat, '@')) AS person, MAX(last), unread
+	FROM chats WHERE chat LIKE '%:%@%' GROUP BY person
+	ON CONFLICT (chat) DO UPDATE SET unread = CASE WHEN excluded.last > last THEN excluded.unread ELSE unread END, last = MAX(last, excluded.last);
+DELETE FROM chats WHERE chat LIKE '%:%@%';`
+
 // OpenChatLog opens or creates the log; ":memory:" keeps it until Close.
 func OpenChatLog(ctx context.Context, path string) (*ChatLog, error) {
 	// Deleted messages are overwritten, and a small cache is enough here.
@@ -73,6 +85,12 @@ func OpenChatLog(ctx context.Context, path string) (*ChatLog, error) {
 	l := &ChatLog{writer: writer, reader: writer}
 	if _, err := writer.ExecContext(ctx, chatLogSchema); err != nil {
 		return nil, errors.Join(fmt.Errorf("store: chat log schema: %w", err), writer.Close())
+	}
+	if err := l.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, joinDeviceChats)
+		return err
+	}); err != nil {
+		return nil, errors.Join(err, writer.Close())
 	}
 	if path != ":memory:" {
 		if l.reader, err = sql.Open("sqlite", dsn+"&_pragma=query_only(1)"); err != nil {

@@ -1161,3 +1161,14 @@ func TestNormalizeStatusReplyKeepsRemoteJID(t *testing.T) {
 			env.Quoted.Text, env.Quoted.Media.Kind)
 	}
 }
+
+// A message typed on a linked device carries that device's number, but the
+// chat is still the same person.
+func TestPrivateChatIgnoresTheSendersDevice(t *testing.T) {
+	phone := types.JID{User: "6281200000001", Device: 62, Server: types.DefaultUserServer}
+	lid := types.JID{User: "99", Device: 62, Server: types.HiddenUserServer}
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: lid.ToNonAD(), Sender: lid, SenderAlt: phone}}
+	if got := canonicalChatJID(info, phone); got != "6281200000001@s.whatsapp.net" {
+		t.Fatalf("chat = %q", got)
+	}
+}

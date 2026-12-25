@@ -546,7 +546,7 @@ func canonicalChatJID(info types.MessageInfo, senderPhone types.JID) string {
 		return info.Chat.String()
 	}
 	if !senderPhone.IsEmpty() {
-		return senderPhone.String()
+		return senderPhone.ToNonAD().String() // a linked device is the same chat
 	}
 	return info.Chat.String()
 }

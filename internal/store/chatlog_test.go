@@ -114,3 +114,39 @@ func TestChatLogSurvivesARestartAndForgets(t *testing.T) {
 		t.Fatalf("chats left = %+v", chats)
 	}
 }
+
+func TestChatLogJoinsAChatSplitByDevice(t *testing.T) {
+	ctx, now := t.Context(), time.Now()
+	path := filepath.Join(t.TempDir(), "chats.sqlite")
+	const plain, device = "6281200000001@s.whatsapp.net", "6281200000001:62@s.whatsapp.net"
+	l, err := OpenChatLog(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct {
+		chat, id string
+		mine     bool
+	}{{device, "q1", false}, {plain, "a1", true}, {device, "q2", false}, {"5@g.us", "g", false}} {
+		if _, err := l.Add(ctx, m.chat, ChatMessage{ID: m.id, Mine: m.mine, Kind: "text", Text: m.id, At: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // joining again changes nothing
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if l, err = OpenChatLog(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _ = l.Close() }()
+	chats, err := l.Chats(ctx, now, 10)
+	if err != nil || len(chats) != 2 || chats[1].Chat != plain || chats[1].Last.ID != "q2" || chats[1].Unread != 2 {
+		t.Fatalf("chats = %+v, %v", chats, err)
+	}
+	for _, id := range []string{"q1", "a1", "q2"} {
+		if _, err := l.Message(ctx, plain, now, id); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+}
