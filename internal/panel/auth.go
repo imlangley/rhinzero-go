@@ -83,21 +83,27 @@ func mac(key []byte, msg string) []byte {
 
 // seal turns a JID into the stable id used in addresses, so no phone number
 // reaches the browser history.
-func (a *auth) seal(jid string) string {
-	if jid == "" {
+func (a *auth) seal(jid string) string { return a.sealFor("id", jid) }
+
+func (a *auth) open(id string) (string, bool) { return a.openFor("id", id) }
+
+// sealFor binds the value to one purpose, so an id handed out for one thing
+// never opens as another.
+func (a *auth) sealFor(purpose, value string) string {
+	if value == "" {
 		return ""
 	}
-	nonce := mac(a.idKey, jid)[:a.ids.NonceSize()]
-	return base64.RawURLEncoding.EncodeToString(a.ids.Seal(nonce, nonce, []byte(jid), nil))
+	nonce := mac(a.idKey, purpose+"\x00"+value)[:a.ids.NonceSize()]
+	return base64.RawURLEncoding.EncodeToString(a.ids.Seal(nonce, nonce, []byte(value), []byte(purpose)))
 }
 
-func (a *auth) open(id string) (string, bool) {
+func (a *auth) openFor(purpose, id string) (string, bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(id)
 	if err != nil || len(raw) <= a.ids.NonceSize() {
 		return "", false
 	}
 	n := a.ids.NonceSize()
-	jid, err := a.ids.Open(nil, raw[:n], raw[n:], nil)
+	jid, err := a.ids.Open(nil, raw[:n], raw[n:], []byte(purpose))
 	return string(jid), err == nil
 }
 

@@ -313,7 +313,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 			return nil, err
 		}
 		until := time.Now().Add(backupLink).Unix()
-		return fmt.Sprintf("/api/v1/backup-files/%s", s.auth.seal(fmt.Sprintf("backup\n%d\n%s", until, name))), nil
+		return fmt.Sprintf("/api/v1/backup-files/%s", s.auth.sealFor(ticketFor(r), fmt.Sprintf("%d\n%s", until, name))), nil
 	})
 	mux.HandleFunc("GET /api/v1/backup-files/{ticket}", s.sendBackup)
 	s.change(mux, "DELETE /backups/{name}", "backup.delete", wordDelete, func(r *http.Request) (any, error) {
@@ -343,11 +343,14 @@ func (s *Server) backup(r *http.Request) (string, error) {
 	return name, nil
 }
 
+// ticketFor ties a download link to the browser that typed the word for it.
+func ticketFor(r *http.Request) string { return "backup " + sessionOf(r).TokenHash }
+
 func (s *Server) sendBackup(w http.ResponseWriter, r *http.Request) {
-	raw, _ := s.auth.open(r.PathValue("ticket"))
+	raw, _ := s.auth.openFor(ticketFor(r), r.PathValue("ticket"))
 	var until int64
 	var name string
-	if n, err := fmt.Sscanf(raw, "backup\n%d\n%s", &until, &name); n != 2 || err != nil || time.Now().Unix() > until || filepath.Base(name) != name {
+	if n, err := fmt.Sscanf(raw, "%d\n%s", &until, &name); n != 2 || err != nil || time.Now().Unix() > until || filepath.Base(name) != name {
 		s.writeError(w, r, notFound("Tautan unduhan sudah habis. Ulangi dari halaman Cadangan."))
 		return
 	}

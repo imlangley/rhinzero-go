@@ -146,7 +146,9 @@ func TestBackupIsAWorkingCopyBehindThePassword(t *testing.T) {
 	if err != nil || res.StatusCode != 200 || !strings.HasPrefix(string(raw), "SQLite format 3") {
 		t.Fatalf("download = %d, %d bytes, %v", res.StatusCode, len(raw), err)
 	}
-	for _, bad := range []string{c.s.auth.seal("backup\n1\n" + name), c.s.auth.seal("backup\n99999999999\n../../app.sqlite"), "x"} {
+	mine, soon := "backup "+tokenHash(c.cookie.Value), "99999999999\n"
+	for _, bad := range []string{c.s.auth.sealFor(mine, "1\n"+name), c.s.auth.sealFor(mine, soon+"../../app.sqlite"), "x",
+		c.s.auth.seal(soon + name), c.s.auth.sealFor("backup other browser", soon+name)} {
 		if res := c.request("GET", "/api/v1/backup-files/"+bad, "", nil); res.StatusCode != 404 {
 			t.Fatalf("bad ticket = %d", res.StatusCode)
 		}
