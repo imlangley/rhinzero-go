@@ -36,18 +36,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// bridgeMediaToolApp wires the media-tool family offline. The XTerm key is
-// present (v1 ships a public default key, so the legacy provider gate always
-// passes), and the base URL is a private literal so a keyed POST is refused by
-// the SSRF pre-check before any dial. The RhinAPI gateway stays unconfigured
+// bridgeMediaToolApp wires the media-tool family offline. The RhinAPI gateway stays unconfigured
 // (RHINAPI_BASE_URL empty): migrated tools refuse with the feature hint before
 // download; the legacy uploader refuses with its own upload hint, still before
 // any HTTP.
 func bridgeMediaToolApp(t *testing.T) (*App, *captureReply, *bridgeMedia) {
 	t.Helper()
 	a, replies, media := bridgeApp(t)
-	a.Env.XTermAPIKey = "test-xterm-key"
-	a.Env.XTermAPIURL = "http://127.0.0.1:9"
 	a.Env.RhinAPIBaseURL = ""
 	a.Env.RhinAPIAPIKey = ""
 	if a.pending.cmdDeps != nil {
@@ -243,7 +238,7 @@ func TestAIBridgeVideoEnhanceUsesQuotedVideo(t *testing.T) {
 		if text == "" || strings.Contains(text, "kredit") {
 			t.Fatalf("reply %q does not state the real refund", text)
 		}
-		if strings.Contains(text, "test-xterm-key") || strings.Contains(text, "SECRET") {
+		if strings.Contains(text, "SECRET") {
 			t.Fatalf("provider secret leaked into a reply: %q", text)
 		}
 	}
@@ -650,8 +645,6 @@ func bridgeProviderApp(t *testing.T) (*App, *captureReply, *bridgeSentMedia, *br
 	a, replies := e2eApp(t)
 	sent := &bridgeSentMedia{}
 	a.pending.cmdDeps.Media = sent
-	a.Env.XTermAPIKey = "test-xterm-key"
-	a.Env.XTermAPIURL = "http://93.184.216.34"
 	fake := &bridgeProviderHTTP{}
 	a.pending.cmdDeps.ProviderHTTPClient = &http.Client{Transport: fake}
 	a.pending.cmdDeps.ProviderLookup = bridgePublicLookup()

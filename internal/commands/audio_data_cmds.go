@@ -2,7 +2,7 @@
 // `getdata audio <list>` / `deldata audio <list> <url|all>` listing/removal
 // (v1 helpers/Events/owner.js:1337-1340,1346-1389,1453-1471). v1 pushed the
 // raw URL into Data.audio[list], or downloaded a quoted audio, uploaded it via
-// TermaiCdn, and pushed the returned path. Go keeps the same append/list/delete
+// a CDN, and pushed the returned path. Go keeps the same append/list/delete
 // semantics but bounds the payload and refuses private URLs.
 package commands
 
@@ -329,7 +329,7 @@ func audioDataIsMP3(data []byte) bool {
 }
 
 // audioDataRhinAPIUpload is the shared setdata audio upload binding: one raw
-// POST to RhinAPI tools.tourl; no legacy Termai CDN endpoint remains.
+// POST to RhinAPI tools.tourl.
 func audioDataRhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
 	return rhinAPIUpload(ctx, deps, data)
 }

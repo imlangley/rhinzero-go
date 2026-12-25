@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,38 +9,6 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/config"
 )
-
-func TestXTermEnvironmentPriorityIsIndependent(t *testing.T) {
-	h := newHarness(t)
-	if err := h.cfg.Update(func(c *config.FileConfig) error {
-		c.API.Xterm.URL, c.API.Xterm.Key = "https://config.example", "config-key"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.deps.Env = &config.Env{XTermAPIKey: "env-key"}
-	u := &utilRegistry{deps: h.deps}
-	if base, key, ok := u.xterm(); !ok || base != "https://config.example" || key != "env-key" {
-		t.Fatal("env key must not suppress configured URL")
-	}
-	h.deps.Env.XTermAPIURL = "https://env.example/"
-	if base, key, ok := u.xterm(); !ok || base != "https://env.example" || key != "env-key" {
-		t.Fatal("env URL/key must override config independently")
-	}
-	var got *http.Request
-	h.deps.RhinAPI = newVoiceRhinAPIClient(t, func(r *http.Request) (*http.Response, error) {
-		got = r
-		return voiceMP3Response(r, []byte("ID3fixture")), nil
-	})
-	v := &voiceCommands{deps: h.deps}
-	if _, err := v.client().ElevenLabs(context.Background(), "bella", "fixture", "1"); err != nil {
-		t.Fatal(err)
-	}
-	if got == nil || got.URL.Host != "rhinapi.test:8090" || got.URL.Path != "/v1/ai/tts" ||
-		got.URL.Query().Get("key") != "" || got.Header.Get("Authorization") != "Bearer synthetic-rhinapi-key" {
-		t.Fatal("voice provider must use injected RhinAPI, not xterm env/config")
-	}
-}
 
 func TestDownloaderEnvironmentCookieAndProxyConsumers(t *testing.T) {
 	fake := withFakeExec(t)

@@ -574,7 +574,7 @@ func TestGoogleImagesEmptyQueryCallsNoProvider(t *testing.T) {
 	}
 }
 
-func TestXTermUnconfiguredFailsTruthfully(t *testing.T) {
+func TestPinterestUnconfiguredFailsTruthfully(t *testing.T) {
 	c := NewClient(ClientOptions{Fetch: (&routeFunc{}).fetch})
 	_, err := c.Pinterest(context.Background(), "anime")
 	if !errors.Is(err, ErrProviderUnavailable) || !errors.Is(err, rhinapi.ErrNotConfigured) {

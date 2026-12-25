@@ -42,8 +42,6 @@ func TestEnvExampleMatchesTheCode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	delete(read, "TERMAI_API_KEY") // old names, in the comment above XTERM_API_KEY
-	delete(read, "TERMAI_API_URL")
 	for key := range read {
 		if !listed[key] {
 			t.Errorf("%s is read by the code but missing from .env.example", key)

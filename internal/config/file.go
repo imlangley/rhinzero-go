@@ -43,7 +43,6 @@ type FileConfig struct {
 	OwnerName   string     `json:"ownername"`
 	Locale      string     `json:"locale"`
 	Cfg         RuntimeCfg `json:"cfg"`
-	API         APICfg     `json:"api"`
 	// TTSVoices is the operator's TTS voice catalog (root tts_voices). Optional
 	// and typed so a save preserves it instead of leaving it in extras; empty
 	// means the built-in v1 default list applies.
@@ -231,16 +230,9 @@ type MenuChID struct {
 	ChannelURL      string `json:"channelUrl"`
 }
 
-type APICfg struct {
-	Xterm struct {
-		Key string `json:"key"`
-		URL string `json:"url"`
-	} `json:"xterm"`
-}
-
 var rootKnownKeys = map[string]bool{
 	"owner": true, "botname": true, "botfullname": true, "botnickname": true,
-	"ownername": true, "locale": true, "cfg": true, "api": true,
+	"ownername": true, "locale": true, "cfg": true,
 	"tts_voices": true,
 }
 

@@ -122,7 +122,7 @@ func TestRhinQuotedVoiceTranscriptEntersPromptOnce(t *testing.T) {
 		}
 	}
 	if providerCalls != 1 {
-		t.Errorf("XTerm calls = %d, want 1", providerCalls)
+		t.Errorf("provider calls = %d, want 1", providerCalls)
 	}
 	if downloads != 1 {
 		t.Errorf("downloads = %d, want 1", downloads)
@@ -169,7 +169,7 @@ func TestRhinQuotedVoiceWithTextAndCurrentImage(t *testing.T) {
 		t.Fatalf("image origin = %q, want current", got)
 	}
 	if downloads != 2 || providerCalls != 1 {
-		t.Fatalf("downloads=%d XTerm=%d, want 2 and 1", downloads, providerCalls)
+		t.Fatalf("downloads=%d provider=%d, want 2 and 1", downloads, providerCalls)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestRhinQuotedVoiceBadInputIsUsageNoAI(t *testing.T) {
 				wantDownloads = 0
 			}
 			if provider.called != 0 || providerCalls != 0 || downloads != wantDownloads {
-				t.Fatalf("AI=%d XTerm=%d downloads=%d, want 0/0/%d", provider.called, providerCalls, downloads, wantDownloads)
+				t.Fatalf("AI=%d provider=%d downloads=%d, want 0/0/%d", provider.called, providerCalls, downloads, wantDownloads)
 			}
 			if cc.MediaFailed() {
 				t.Fatal("bad quoted voice input marked as a real media failure")
@@ -230,7 +230,7 @@ func TestRhinQuotedVoiceProviderFailureMarksMediaFailed(t *testing.T) {
 	}
 	requireNotUsage(t, err)
 	if !cc.MediaFailed() || provider.called != 0 || providerCalls != 1 {
-		t.Fatalf("mediaFailed=%v AI=%d XTerm=%d, want true/0/1", cc.MediaFailed(), provider.called, providerCalls)
+		t.Fatalf("mediaFailed=%v AI=%d provider=%d, want true/0/1", cc.MediaFailed(), provider.called, providerCalls)
 	}
 }
 

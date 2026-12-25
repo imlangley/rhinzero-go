@@ -53,11 +53,5 @@
       "video": "",
       "activeType": "default"
     }
-  },
-  "api": {
-    "xterm": {
-      "key": "",
-      "url": "https://api.termai.cc"
-    }
   }
 }

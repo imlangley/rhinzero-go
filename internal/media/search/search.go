@@ -11,8 +11,7 @@
 //     `usedOriginalQueryFallback` path. Indonesian/UTF-8 text is preserved
 //     verbatim and url.Values does the encoding.
 //   - Pinterest, GoogleImages, PinterestVideos and PinterestVideoDownload use
-//     the shared RhinAPI service canonical contracts instead of the legacy
-//     Termai/XTerm endpoints. Queries are encoded once by url.Values.
+//     the shared RhinAPI service canonical contracts. Queries are encoded once by url.Values.
 //   - Pinterest local gallery-dl scraping (pinterest.js:96-112) is not
 //     ported; only the service remote contract is used.
 package search
@@ -218,7 +217,7 @@ type Client struct {
 	Fetch FetchFunc
 	// RhinAPI is the shared RhinAPI gateway client used by the Pinterest and
 	// Google image/video search adapters. Nil leaves those providers
-	// unconfigured instead of falling back to a direct Termai call.
+	// unconfigured.
 	RhinAPI *rhinapi.Client
 
 	// httpClient serves pixiv only: the image download needs a Referer

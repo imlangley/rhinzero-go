@@ -92,7 +92,7 @@ func engineDeps(t *testing.T, exec download.ExecRunner, env *config.Env, media M
 }
 
 func engineAPIEnv() *config.Env {
-	return &config.Env{XTermAPIURL: "https://api.example", XTermAPIKey: "key"}
+	return &config.Env{}
 }
 
 func withDownloadCookieDir(t *testing.T, dir string) {
@@ -650,8 +650,7 @@ func TestDownloadEngineLogsSanitizedSubprocessDiagnostic(t *testing.T) {
 			return fmt.Errorf("%w: %w", download.ErrSubprocessFailed, engineExitError{4})
 		},
 	}
-	env := &config.Env{DownloaderProxy: "socks5://proxy.invalid:1080",
-		XTermAPIURL: "http://127.0.0.1:1", XTermAPIKey: "test-only"}
+	env := &config.Env{DownloaderProxy: "socks5://proxy.invalid:1080"}
 	d := engineDeps(t, exec, env, &fakeMedia{}, logger)
 	err := d.downloadAndSend(context.Background(), "chat", "m1", "https://pin.it/59DX61nT8", planVideo)
 	if !errors.Is(err, download.ErrSubprocessFailed) {

@@ -13,10 +13,6 @@ func TestRhinAPIEnvironmentNoCrossFallback(t *testing.T) {
 	env := LoadEnv(lookupFrom(map[string]string{
 		"RHIN_API_KEY":      "rhinai-synthetic-key",
 		"RHIN_API_BASE_URL": "https://rhinai.example.test",
-		"XTERM_API_KEY":     "xterm-synthetic-key",
-		"XTERM_API_URL":     "https://xterm.example.test",
-		"TERMAI_API_KEY":    "termai-synthetic-key",
-		"TERMAI_API_URL":    "https://termai.example.test",
 		"RHINAPI_BASE_URL":  "",
 		"RHINAPI_API_KEY":   "",
 	}))

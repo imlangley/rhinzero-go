@@ -20,7 +20,7 @@ memproses input sebesar itu di semua perintah. `.vhd` menerima video sampai
 100 MB, memeriksa deklarasi dan hasil unduh, serta membaca hasil provider sampai
 200 MB. Di V1 `e368ae3`, `helpers/Events/tools.js:456,476` membatasi input 50 MiB,
 sedangkan `services/media/videoEnhancer.js:119-125` memiliki default 80 MiB.
-Keduanya batas klien; tidak ditemukan bukti batas byte resmi Termai. Guard status
+Keduanya batas klien; tidak ditemukan bukti batas byte resmi dari penyedianya. Guard status
 menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 `services/broadcast/broadcastService.js:460`, bukan menyalin batas dari V1.
 
@@ -40,7 +40,6 @@ menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 | Search / probe anime | 16 / 8 MiB | Beberapa gambar bisa diambil bersamaan; probe dikirim sebagai satu buffer. |
 | Media tool gambar/audio / stream event `.vhd` | 16 / 8 MiB | Buffer pemrosesan provider / data event, bukan byte hasil video. |
 | Screenshot thum.io / render emojimix | 8 / 10 MiB | Respons gambar provider yang langsung diteruskan sebagai satu still inline. |
-| Upload multipart | 16 MiB termasuk header dan boundary | Request dirakit sebagai salinan kedua; ukur badan tersandi sebelum alokasi. |
 | TTS / gTTS | 15 MiB / 4 MiB per potongan, 16 MiB total | Hasil suara dan penggabungan audio ditampung di RAM. |
 | Audio tersimpan / gambar cache status | 16 MiB masing-masing | Retensi terpisah dari kirim inline. |
 | Pack | Impor WebP 1 MiB, suara 2 MiB, ZIP 128 MiB | Penyimpanan lama dan perakitan arsip dalam memori, bukan izin mengirim stiker melebihi batas. |

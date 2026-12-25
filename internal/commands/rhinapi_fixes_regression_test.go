@@ -28,7 +28,7 @@ func TestRhinAPIUploadFailureNamesUploadPhaseWithoutAttribution(t *testing.T) {
 	}))
 	env := ingest.Envelope{ChatJID: "c", Command: "tourl", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-	err := u.uploadCmd("termaicdn")(context.Background(), cc)
+	err := u.uploadCmd("tourl")(context.Background(), cc)
 	if err == nil || !cc.MediaFailed() {
 		t.Fatalf("upload err=%v mediaFailed=%v, want honest failure", err, cc.MediaFailed())
 	}

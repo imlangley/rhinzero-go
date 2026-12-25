@@ -361,7 +361,6 @@ func (m *searchMemory) dropOldest() bool {
 // live provider client built from config/env:
 //
 //	sc := search.NewClient(search.ClientOptions{
-//	    XTermURL: cfg.API.Xterm.URL, XTermKey: <env XTERM_API_KEY or cfg key>,
 //	    PixivRefreshToken: env.PixivRefreshToken,
 //	})
 //	commands.RegisterSearchCommands(registry, deps, sc)
@@ -1515,7 +1514,7 @@ func (sc *searchCmds) sendPinterestVideoAlbum(ctx context.Context, cc *dispatch.
 
 // animeSearchCmd ports v1 search.js:725-790 (trace.moe). v1 uploaded the probe
 // image to a CDN first; this port POSTs the bytes straight to trace.moe, so no
-// third-party CDN and no TERMAI_CDN_KEY is needed. The image is the
+// third-party CDN is needed. The image is the
 // user-provided reply/attachment only — never an automatic chat photo.
 func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {

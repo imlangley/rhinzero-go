@@ -67,8 +67,6 @@ func TestRhinAPIGatewayEnvWiringRemoveBGStalkKBBI(t *testing.T) {
 	// Other providers stay independent and must never be used as a fallback.
 	env.APIBaseURL = "http://rhinai.invalid:1"
 	env.APIKey = "rhinai-chat-key"
-	env.XTermAPIKey = "xterm-key-must-not-be-used"
-	env.XTermAPIURL = "http://xterm.invalid:1"
 
 	a, replies := rhinAPINativeApp(t, env)
 	deps := a.pending.cmdDeps
@@ -149,8 +147,6 @@ func TestRhinAPIGatewayMissingEnvReportsUnavailableWithoutWork(t *testing.T) {
 	env := testEnv(t)
 	env.RhinAPIBaseURL = ""
 	env.RhinAPIAPIKey = ""
-	env.XTermAPIKey = "xterm-key-must-not-be-used"
-	env.XTermAPIURL = "http://127.0.0.1:1"
 
 	a, replies := rhinAPINativeApp(t, env)
 	deps := a.pending.cmdDeps
@@ -185,7 +181,7 @@ func TestRhinAPIGatewayMissingEnvReportsUnavailableWithoutWork(t *testing.T) {
 			if !strings.Contains(joined, tc.want) {
 				t.Fatalf("reply = %q, want %q", joined, tc.want)
 			}
-			if strings.Contains(joined, "RHINAPI_") || strings.Contains(joined, "XTERM") {
+			if strings.Contains(joined, "RHINAPI_") {
 				t.Fatalf("hint leaked env name: %q", joined)
 			}
 		})

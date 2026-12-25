@@ -44,7 +44,7 @@ const (
 	// v1 stubTypeMsg.js:96,112,115,182,198,202: fixed catalog identity.
 	noticeOrderID       = "530240676665078"
 	noticeProductID     = "8080277038663215"
-	noticeCurrencyCode  = "TERMAI"
+	noticeCurrencyCode  = "IDR"
 	noticeProductImages = 8
 
 	// v1 stubTypeMsg.js:68-80,154-166: exact link-preview card constants.

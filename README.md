@@ -77,7 +77,7 @@ internal/
   ai/                providers, prompt, tools, actions the AI may run
   credits/ store/    prices and SQLite data
   media/ download/   ffmpeg, stickers, documents, search, yt-dlp, gallery-dl
-  rhinapi/ xterm/    clients for external services
+  rhinapi/           client for the RhinAPI gateway
   groups/ jobs/      moderation rules, reminders, cleanup
   config/ health/    settings, readiness
   netguard/          blocks private and local addresses

@@ -548,12 +548,9 @@ func TestAIOutputRuntimeVoiceLimitOfferedOnlyTrustedState(t *testing.T) {
 // TestAIOutputRuntimeVoiceActionSendsOpusPTT.
 func TestAIOutputRuntimeVoiceActionReachesTTSFamily(t *testing.T) {
 	a, replies, media, _ := outputRuntimeApp(t)
-	// The harness has no RhinAPI client; legacy xterm keys must not unlock
-	// speech. This case pins the config-shaped usage outcome; the Opus happy
+	// The harness has no RhinAPI client. This case pins the config-shaped usage outcome; the Opus happy
 	// path is covered separately.
 	a.pending.cmdDeps.RhinAPI = nil
-	a.Env.XTermAPIKey = "legacy-key"
-	a.Env.XTermAPIURL = "https://legacy.invalid"
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_voice",
 		`{"msg":"halo, apa kabar"}`))
 	bridgeDispatch(t, a, dmEvent("voice-ai-1", passiveUser, passiveUser, "balas pake suara"))

@@ -625,7 +625,7 @@ func TestRhinAPIMediaToolsNilClientNoWorkBeforeDownload(t *testing.T) {
 			if !strings.Contains(hint.Message, "fitur ini belum aktif") {
 				t.Fatalf("nil RhinAPI hint = %q, want feature-unavailable usage", hint.Message)
 			}
-			for _, banned := range []string{"RHINAPI", "API_KEY", "XTERM"} {
+			for _, banned := range []string{"RHINAPI", "API_KEY"} {
 				if strings.Contains(hint.Message, banned) {
 					t.Fatalf("hint leaked env name %q: %q", banned, hint.Message)
 				}

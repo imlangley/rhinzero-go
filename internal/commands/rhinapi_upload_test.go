@@ -37,10 +37,9 @@ func TestRhinAPIUploadAliasesUseSharedTourlAndShowActualProvider(t *testing.T) {
 		actualProvider string
 		rawURL         string
 	}{
-		{"tourl", "termaicdn", "tmpfiles", "https://93.184.216.34/tourl.png"},
-		{"termaicdn", "termaicdn", "tmpfiles", "https://93.184.216.34/termaicdn.png"},
-		{"upload", "termaicdn", "tmpfiles", "https://93.184.216.34/upload.png"},
-		{"cdn", "termaicdn", "tmpfiles", "https://93.184.216.34/cdn.png"},
+		{"tourl", "tourl", "tmpfiles", "https://93.184.216.34/tourl.png"},
+		{"upload", "tourl", "tmpfiles", "https://93.184.216.34/upload.png"},
+		{"cdn", "tourl", "tmpfiles", "https://93.184.216.34/cdn.png"},
 		{"catbox", "catbox", "catbox", "https://93.184.216.34/catbox.png"},
 		{"tmpfile", "tmpfiles", "tmpfiles", "https://93.184.216.34/tmpfile.png"},
 		{"tmpfiles", "tmpfiles", "tmpfiles", "https://93.184.216.34/tmpfiles.png"},
@@ -48,11 +47,7 @@ func TestRhinAPIUploadAliasesUseSharedTourlAndShowActualProvider(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
 			u, _, msgr := newTestUtilDeps(t)
-			u.deps.Env = nil // no TERMAI_CDN_KEY/XTERM_API_KEY gate
-			u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-				t.Error("legacy multipart uploader must not be called")
-				return nil, errors.New("legacy")
-			}
+			u.deps.Env = nil // no provider key gate
 			mediaBytes := []byte("raw-media-" + tc.command)
 			u.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
 				return mediaBytes, "image/png", nil
@@ -107,7 +102,7 @@ func TestRhinAPIUploadUnconfiguredUsageError(t *testing.T) {
 	if _, err := rhinAPIUpload(context.Background(), nil, []byte("x")); !isUsageErr(err, "fitur upload") {
 		t.Fatalf("nil deps upload err = %v, want shared UsageError", err)
 	}
-	for _, provider := range []string{"termaicdn", "catbox", "tmpfiles"} {
+	for _, provider := range []string{"tourl", "catbox", "tmpfiles"} {
 		t.Run(provider, func(t *testing.T) {
 			u, _, msgr := newTestUtilDeps(t)
 			calls := 0
@@ -238,7 +233,7 @@ func TestRhinAPIUploadBadResultURLTerminalNoRetry(t *testing.T) {
 			}))
 			env := ingest.Envelope{ChatJID: "c", Command: "tourl", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 			cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-			err := u.uploadCmd("termaicdn")(context.Background(), cc)
+			err := u.uploadCmd("tourl")(context.Background(), cc)
 			if err == nil {
 				t.Fatal("bad result URL must be rejected")
 			}
@@ -291,7 +286,7 @@ func TestRhinAPIUploadStagingWrapperReturnsActualURL(t *testing.T) {
 		calls++
 		return rhinAPIJSONResponse(r, http.StatusOK, rhinAPIUploadJSON(wantURL, "tmpfiles")), nil
 	}))
-	got, err := u.upload(context.Background(), "termaicdn", []byte("bytes"), "image/png")
+	got, err := u.upload(context.Background(), []byte("bytes"))
 	if err != nil || got != wantURL {
 		t.Fatalf("staging upload = (%q, %v), want exact URL %q without provider suffix", got, err, wantURL)
 	}

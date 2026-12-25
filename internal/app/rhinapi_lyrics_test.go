@@ -65,8 +65,6 @@ func TestRhinAPILyricsRuntimeClientUsesRhinAPIEnv(t *testing.T) {
 	env.RhinAPIAPIKey = "rhinapi-runtime-key"
 	env.APIBaseURL = "http://rhinai.invalid:9999"
 	env.APIKey = "rhinai-chat-key"
-	env.XTermAPIKey = "xterm-must-not-be-used"
-	env.XTermAPIURL = "http://xterm.invalid"
 
 	a, replies := rhinAPINativeApp(t, env)
 	deps := a.pending.cmdDeps
@@ -176,8 +174,6 @@ func TestRhinAPILyricsNativeAIUnconfiguredNotOffered(t *testing.T) {
 	env := testEnv(t)
 	env.APIBaseURL = "http://rhinai.invalid:9999"
 	env.APIKey = "rhinai-chat-key"
-	env.XTermAPIKey = "xterm-key"
-	env.XTermAPIURL = "http://xterm.invalid"
 
 	a, replies := rhinAPINativeApp(t, env)
 	deps := a.pending.cmdDeps

@@ -51,12 +51,10 @@ type Deps struct {
 	Config  *config.Manager
 	// BotLabels owns the bot's About and group tags; nil without WhatsApp.
 	BotLabels *botlabel.Service
-	// Env carries the typed environment (provider keys: XTERM_API_KEY,
-	// TENOR_API_KEY) for the utility commands.
+	// Env carries the typed environment (provider key: TENOR_API_KEY) for the utility commands.
 	Env *config.Env
 	// RhinAPI is the one shared RhinAPI gateway client built once at boot from
-	// RHINAPI_BASE_URL/RHINAPI_API_KEY. nil ⇒ lyrics is unconfigured; there is
-	// no fallback to the old Termai/xterm credentials.
+	// RHINAPI_BASE_URL/RHINAPI_API_KEY. nil ⇒ lyrics is unconfigured.
 	RhinAPI *rhinapi.Client
 	// searchMem is the image search cursor shared by every search route.
 	searchMem *searchMemory

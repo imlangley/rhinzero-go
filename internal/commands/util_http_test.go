@@ -22,7 +22,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
-	"github.com/imlangley/rhinzero-go/internal/media"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
@@ -69,18 +68,6 @@ func TestHTTPGetBoundedBlocksPrivateTargets(t *testing.T) {
 	}
 }
 
-// TestHTTPPostFormBlocksPrivateTarget: the provider key rides the query string,
-// so an arbitrary/private host must be refused before any request is built.
-func TestHTTPPostFormBlocksPrivateTarget(t *testing.T) {
-	form := &formBody{Fields: []formField{{Name: "file", FileName: "f.bin", Data: []byte("x")}}}
-	if _, err := httpPostForm(context.Background(), "http://127.0.0.1:9/upload?key=SECRET", form); err == nil {
-		t.Fatal("httpPostForm to loopback must be blocked")
-	}
-	if _, err := httpPostForm(context.Background(), "http://10.1.2.3/upload?key=SECRET", form); err == nil {
-		t.Fatal("httpPostForm to RFC1918 must be blocked")
-	}
-}
-
 // ── byte-level media validation ────────────────────────────────────────────
 
 func TestIsAudioBytes(t *testing.T) {
@@ -109,74 +96,10 @@ func TestIsAudioBytes(t *testing.T) {
 
 // ── multipart body cap + cross-host 307/308 refusal ─────────────────────────
 
-// TestHTTPPostFormBodyCap: a body over maxUploadBody is refused before any
-// request is built (no request is issued; the private-target check runs first
-// only over the loopback literal). Uses a public literal host so the SSRF
-// pre-check passes and the body cap is what rejects.
-func TestHTTPPostFormBodyCap(t *testing.T) {
-	big := &formBody{Fields: []formField{
-		{Name: "file", FileName: "f.bin", Data: make([]byte, maxUploadBody+1024)},
-	}}
-	_, err := httpPostForm(context.Background(), "http://93.184.216.34/upload", big)
-	if err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("oversize body err = %v, want exceeds", err)
-	}
-	var size *media.SizeError
-	if !errors.As(err, &size) || size.Cap != maxUploadBody || size.Size <= uint64(len(big.Fields[0].Data)) {
-		t.Fatalf("missing encoded body size: %v", err)
-	}
-}
-
-// roundTripperFunc adapts a func to http.RoundTripper (test-only).
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// TestUploadPostNeverFollowsForeignRedirect drives a real POST through the
-// upload redirect policy over a fake RoundTripper (no dial, no DNS): the
-// provider answers 302 to another public origin. The keyed request must be
-// refused before the transport is asked to reach the foreign host, and the
-// error must not echo the URL/key.
-func TestUploadPostNeverFollowsForeignRedirect(t *testing.T) {
-	var hosts []string
-	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		hosts = append(hosts, r.URL.Host)
-		if r.URL.Host == "c.termai.cc" {
-			return &http.Response{
-				StatusCode: http.StatusFound,
-				Header:     http.Header{"Location": []string{"https://evil.example.com/api/upload?key=SECRET"}},
-				Body:       http.NoBody,
-				Request:    r,
-			}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
-	})
-	c := &http.Client{Transport: rt, CheckRedirect: uploadRedirectPolicy}
-	req, _ := http.NewRequest(http.MethodPost, "https://c.termai.cc/api/upload?key=SECRET", strings.NewReader("payload"))
-	// Mirror the production composition: httpPostForm wraps the Do error in
-	// sanitizeFetchError before returning it.
-	resp, doErr := c.Do(req)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if doErr == nil {
-		t.Fatal("foreign-origin redirect must fail")
-	}
-	err := sanitizeFetchError(doErr)
-	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "key=") {
-		t.Fatalf("error leaked the key: %q", err.Error())
-	}
-	for _, h := range hosts {
-		if h == "evil.example.com" {
-			t.Fatalf("keyed request reached the foreign host; hosts=%v", hosts)
-		}
-	}
-}
-
 // TestSanitizeFetchErrorHidesKey: a *url.Error echoes the full URL (query key);
 // the sanitizer must return the cause only, keeping errors.Is(sentinel).
 func TestSanitizeFetchErrorHidesKey(t *testing.T) {
-	wrapped := &url.Error{Op: "Post", URL: "http://c.termai.cc/api/upload?key=SECRET", Err: tools.ErrPrivateAddress}
+	wrapped := &url.Error{Op: "Post", URL: "http://provider.example/api/upload?key=SECRET", Err: tools.ErrPrivateAddress}
 	got := sanitizeFetchError(wrapped)
 	if strings.Contains(got.Error(), "SECRET") || strings.Contains(got.Error(), "?key=") {
 		t.Fatalf("sanitized error leaked the URL/key: %q", got.Error())
@@ -253,14 +176,9 @@ func TestGttsSendsNormalAudioNotPtt(t *testing.T) {
 	}
 }
 
-// TestTermaiCDNUsesRhinAPIWithoutLegacyKey: the upload aliases require no
-// TERMAI_CDN_KEY/XTERM_API_KEY; one raw POST goes to RhinAPI tools.tourl.
-func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
+// TestTourlUsesRhinAPI: one raw POST goes to RhinAPI tools.tourl.
+func TestTourlUsesRhinAPI(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-		t.Error("legacy multipart uploader must not be called")
-		return nil, errors.New("legacy")
-	}
 	var gotPath, gotQuery string
 	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
@@ -269,8 +187,8 @@ func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
 	}))
 	env := ingest.Envelope{ChatJID: "c", Command: "tourl", Media: ingest.MediaInfo{Kind: ingest.MediaImage, MimeType: "image/png"}}
 	cc := &dispatch.CommandContext{Envelope: env, Reply: msgr}
-	if err := u.uploadCmd("termaicdn")(context.Background(), cc); err != nil {
-		t.Fatalf("termaicdn: %v", err)
+	if err := u.uploadCmd("tourl")(context.Background(), cc); err != nil {
+		t.Fatalf("tourl: %v", err)
 	}
 	if gotPath != "/v1/tools/tourl" || gotQuery != "" {
 		t.Fatalf("upload request path=%q query=%q, want /v1/tools/tourl without key query", gotPath, gotQuery)
@@ -286,14 +204,12 @@ func TestTermaiCDNUsesRhinAPIWithoutLegacyKey(t *testing.T) {
 }
 
 // TestLyricsParsesStatusDataEnvelope: the .lyrics command now reads the
-// canonical RhinAPI GET /v1/search/lyrics envelope through the injected client;
-// the old xterm fetch seam must not be used.
+// canonical RhinAPI GET /v1/search/lyrics envelope through the injected client.
 func TestLyricsParsesStatusDataEnvelope(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used"}
 	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		t.Error("legacy xterm lyrics fetch must not be called")
-		return nil, errors.New("xterm fallback")
+		t.Error("a direct lyrics fetch must not be called")
+		return nil, errors.New("direct fetch")
 	}
 	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/v1/search/lyrics" || r.URL.Query().Get("q") != "Lagu Artis" {
@@ -575,60 +491,7 @@ func TestViewOnceSendsOnlyToInvokingChat(t *testing.T) {
 	}
 }
 
-// TestUploadRedirectPolicySameOrigin checks the keyed-POST redirect policy:
-// any origin change (scheme or host) is refused; a same-origin hop is allowed
-// and re-validated through the SSRF guard (public literal, no live DNS).
-func TestUploadRedirectPolicySameOrigin(t *testing.T) {
-	c := uploadClient()
-	hop := func(fromRaw, toRaw string) error {
-		from, _ := url.Parse(fromRaw)
-		to, _ := url.Parse(toRaw)
-		prev, _ := http.NewRequest(http.MethodPost, from.String(), nil)
-		next, _ := http.NewRequest(http.MethodPost, to.String(), nil)
-		next.Response = &http.Response{StatusCode: http.StatusFound} // 302: body dropped, URL (key) kept
-		return c.CheckRedirect(next, []*http.Request{prev})
-	}
-
-	refused := []struct{ name, from, to string }{
-		{"cross-host", "https://c.termai.cc/u?key=SECRET", "https://evil.example.com/u?key=SECRET"},
-		{"scheme-downgrade", "https://c.termai.cc/u?key=SECRET", "http://c.termai.cc/u?key=SECRET"},
-		{"cross-port", "https://c.termai.cc/u?key=SECRET", "https://c.termai.cc:8443/u?key=SECRET"},
-	}
-	for _, tc := range refused {
-		if err := hop(tc.from, tc.to); err == nil {
-			t.Errorf("%s: redirect allowed, want refused", tc.name)
-		} else if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "key=") {
-			t.Errorf("%s: refusal leaked the key: %q", tc.name, err.Error())
-		}
-	}
-
-	// Same origin (public literal IP): allowed by this policy; the SSRF guard
-	// re-validates the literal without touching DNS.
-	if err := hop("http://93.184.216.34/u?key=SECRET", "http://93.184.216.34/v?key=SECRET"); err != nil {
-		t.Fatalf("same-origin redirect err = %v, want nil", err)
-	}
-}
-
 // ── dial-time IP pin (delegated to tools.NewPublicHTTPClient) ──────────────
-
-// TestUploadClientDialPinsPrivate: the upload client now gets its transport
-// from the shared factory, so its dial-time pin is the factory's. A literal
-// private address must be refused before any connect (no DNS consulted).
-func TestUploadClientDialPinsPrivate(t *testing.T) {
-	tr, ok := uploadClient().Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("upload transport = %T, want *http.Transport", uploadClient().Transport)
-	}
-	dial := tr.DialContext
-	if dial == nil {
-		t.Fatal("upload transport has no dial-time pin")
-	}
-	for _, addr := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.5:443", "[::1]:80"} {
-		if _, err := dial(context.Background(), "tcp", addr); err == nil {
-			t.Errorf("dial(%q) = nil err, want blocked", addr)
-		}
-	}
-}
 
 // ── context propagation ─────────────────────────────────────────────────────
 
@@ -642,18 +505,6 @@ func TestHTTPGetBoundedHonorsCanceledContext(t *testing.T) {
 	}
 }
 
-// TestHTTPPostFormHonorsCanceledContext: the multipart POST path must likewise
-// fail fast on a canceled/timed-out caller ctx (timer cancel), before building
-// or sending any request.
-func TestHTTPPostFormHonorsCanceledContext(t *testing.T) {
-	form := &formBody{Fields: []formField{{Name: "file", FileName: "f.bin", Data: []byte("x")}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := httpPostForm(ctx, "http://93.184.216.34/upload", form); err == nil {
-		t.Fatal("canceled ctx must fail fast before upload")
-	}
-}
-
 // TestHTTPGetBoundedPropagatesContextCause: a canceled ctx must surface the
 // context cause (errors.Is), not a generic string. SafeFetch wraps ctx.Err()
 // with %w; this seam must not replace it.
@@ -661,17 +512,6 @@ func TestHTTPGetBoundedPropagatesContextCause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := httpGetBounded(ctx, "http://93.184.216.34/x", 1<<20, nil)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want errors.Is context.Canceled", err)
-	}
-}
-
-// TestHTTPPostFormPropagatesContextCause: same contract on the POST seam.
-func TestHTTPPostFormPropagatesContextCause(t *testing.T) {
-	form := &formBody{Fields: []formField{{Name: "file", FileName: "f.bin", Data: []byte("x")}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := httpPostForm(ctx, "http://93.184.216.34/upload", form)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want errors.Is context.Canceled", err)
 	}

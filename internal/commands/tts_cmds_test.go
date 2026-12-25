@@ -1,7 +1,7 @@
 // tts_cmds_test.go — offline coverage for the voice/elevenlabs family:
 // registration (aliases, collisions), the catalog cards, argument parsing,
 // the shared RhinAPI GET /v1/ai/tts wire contract, strict MP3 output, size cap,
-// cancellation, legacy Termai independence, and the audio-not-ptt send shape.
+// cancellation, and the audio-not-ptt send shape.
 //
 // Contract under test: the handler NEVER replies. No-work paths return
 // *dispatch.UsageError (dispatcher refunds in FULL and sends the single message); real
@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media/tts"
@@ -289,18 +288,12 @@ func TestElevenLabsMissingArgsIsUsage(t *testing.T) {
 	h.wantUsage(t, "elevenlabs", "nobody|halo", "*Pilihan Suara*")
 }
 
-// TestVoiceLegacyDefaultKeyDoesNotUnlock proves legacy xterm env/config keys no
-// longer unlock speech; only the shared injected RhinAPI client does.
-func TestVoiceLegacyDefaultKeyDoesNotUnlock(t *testing.T) {
+// TestVoiceWithoutRhinAPIIsUsage: speech needs the injected RhinAPI client.
+func TestVoiceWithoutRhinAPIIsUsage(t *testing.T) {
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	cfg := &config.FileConfig{}
-	cfg.API.Xterm.Key = "config-key"
-	cfg.API.Xterm.URL = "https://cfg.example"
-	h.deps.Config = config.NewManager("unused.json", cfg)
-	h.deps.Env = &config.Env{XTermAPIKey: "env-key", XTermAPIURL: "https://env.example"}
 	h.wantUsage(t, "prabowo", "halo dunia", "fitur suara belum aktif")
 	if len(h.media.audios) != 0 {
-		t.Fatal("legacy keys must not send audio")
+		t.Fatal("unconfigured speech must not send audio")
 	}
 }
 
@@ -312,7 +305,6 @@ func TestVoiceLegacyDefaultKeyDoesNotUnlock(t *testing.T) {
 func TestVoiceAliasSendsOrdinaryAudio(t *testing.T) {
 	var req *http.Request
 	h := newVoiceHarness(t, VoiceOptions{Voices: syntheticVoices})
-	h.deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used", XTermAPIURL: "https://xterm.invalid"}
 	h.deps.RhinAPI = voiceMP3Client(t, &req, sampleMP3)
 	h.wantOK(t, "bella", "halo wkwk  dunia")
 	if len(h.media.audios) != 1 {
@@ -356,18 +348,12 @@ func TestElevenLabsPipeArgSendsAudio(t *testing.T) {
 	}
 }
 
-// TestVoiceIgnoresLegacyXTermEnvAndConfig pins the new independence contract:
-// old env/config xterm values are ignored; the injected RhinAPI client is the
-// only speech path and receives the bearer key (never query).
-func TestVoiceIgnoresLegacyXTermEnvAndConfig(t *testing.T) {
+// TestVoiceSendsBearerKeyNeverInQuery: the injected RhinAPI client is the only
+// speech path and receives the bearer key (never query).
+func TestVoiceSendsBearerKeyNeverInQuery(t *testing.T) {
 	var req *http.Request
-	cfg := &config.FileConfig{}
-	cfg.API.Xterm.Key = "config-key"
-	cfg.API.Xterm.URL = "https://cfg.example"
-
 	media := &fakeMedia{}
-	deps := &Deps{Media: media, Config: config.NewManager("unused.json", cfg)}
-	deps.Env = &config.Env{XTermAPIKey: "env-key", XTermAPIURL: "https://env.example"}
+	deps := &Deps{Media: media}
 	deps.RhinAPI = voiceMP3Client(t, &req, sampleMP3)
 	reg := dispatch.NewRegistry()
 	if err := RegisterVoiceCommands(reg, deps, VoiceOptions{Voices: syntheticVoices}); err != nil {
@@ -387,34 +373,6 @@ func TestVoiceIgnoresLegacyXTermEnvAndConfig(t *testing.T) {
 	q := req.URL.Query()
 	if q.Has("key") || q.Get("voice") != "prabowo" || q.Get("text") != "halo" {
 		t.Fatalf("query = %v", q)
-	}
-}
-
-// TestVoiceLegacyConfigOnlyDoesNotUnlock covers the old config-only path: it
-// must now be an honest unconfigured usage outcome, never a request.
-func TestVoiceLegacyConfigOnlyDoesNotUnlock(t *testing.T) {
-	cfg := &config.FileConfig{}
-	cfg.API.Xterm.Key = "config-key"
-	cfg.API.Xterm.URL = "https://cfg.example"
-	media := &fakeMedia{}
-	deps := &Deps{Media: media, Config: config.NewManager("unused.json", cfg)}
-	reg := dispatch.NewRegistry()
-	if err := RegisterVoiceCommands(reg, deps, VoiceOptions{Voices: syntheticVoices}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	route, _ := reg.Freeze().Lookup("prabowo")
-	env := ingest.Envelope{
-		MessageID: "legacy-config", ChatJID: userJID, SenderJID: userJID,
-		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "prabowo", RawArgs: "halo",
-	}
-	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("prabowo", observability.ChatDM), Reply: media}
-	err := route.Spec.Handler(context.Background(), cc)
-	var ue *dispatch.UsageError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "fitur suara belum aktif") {
-		t.Fatalf("legacy config-only err = %v, want usage unavailable", err)
-	}
-	if len(media.audios) != 0 || len(media.replies) != 0 {
-		t.Fatalf("legacy config-only sent audio/reply: audios=%d replies=%v", len(media.audios), media.replies)
 	}
 }
 
@@ -505,49 +463,6 @@ func TestVoiceCancelledContextIsPlainError(t *testing.T) {
 	}
 	if len(media.replies) != 0 || len(media.audios) != 0 {
 		t.Fatalf("handler must not reply/send on failure: replies=%v audios=%d", media.replies, len(media.audios))
-	}
-}
-
-// TestVoiceLegacyXTermURLNeverContacted proves an old configured xterm URL/key
-// is never dialed now that speech requires the injected RhinAPI client.
-func TestVoiceLegacyXTermURLNeverContacted(t *testing.T) {
-	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&hits, 1)
-		_, _ = w.Write(sampleMP3)
-	}))
-	defer srv.Close()
-
-	media := &fakeMedia{}
-	cfg := &config.FileConfig{}
-	cfg.API.Xterm.URL = srv.URL
-	deps := &Deps{Media: media, Config: config.NewManager("unused.json", cfg)}
-	deps.Env = &config.Env{XTermAPIKey: "super-secret-key"}
-	reg := dispatch.NewRegistry()
-	if err := RegisterVoiceCommands(reg, deps, VoiceOptions{
-		Voices: syntheticVoices,
-	}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	route, _ := reg.Freeze().Lookup("prabowo")
-	env := ingest.Envelope{
-		MessageID: "legacy-url", ChatJID: userJID, SenderJID: userJID,
-		Timestamp: time.Now(), Kind: ingest.KindMessage, Command: "prabowo", RawArgs: "halo",
-	}
-	cc := &dispatch.CommandContext{Envelope: env, Timer: observability.StartTiming("prabowo", observability.ChatDM), Reply: media}
-	err := route.Spec.Handler(context.Background(), cc)
-	var ue *dispatch.UsageError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "fitur suara belum aktif") {
-		t.Fatalf("err = %v, want unconfigured usage hint", err)
-	}
-	if strings.Contains(err.Error(), "super-secret-key") {
-		t.Fatalf("handler error leaked the key: %v", err)
-	}
-	if atomic.LoadInt32(&hits) != 0 {
-		t.Fatalf("legacy xterm URL contacted %d times, want 0", hits)
-	}
-	if len(media.audios) != 0 || len(media.replies) != 0 {
-		t.Fatalf("legacy URL path sent audio/reply: audios=%d replies=%v", len(media.audios), media.replies)
 	}
 }
 

@@ -574,7 +574,7 @@ func TestStatsDeterministicMemoryNonEmpty(t *testing.T) {
 		}
 	}
 	// No system secrets leak: no path/env values.
-	for _, bad := range []string{"/opt/", "XTERM", "secret"} {
+	for _, bad := range []string{"/opt/", "secret"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("stats leaked %q", bad)
 		}

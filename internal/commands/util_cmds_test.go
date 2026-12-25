@@ -12,7 +12,7 @@ func TestUtilUnavailableCopyHidesEnvNames(t *testing.T) {
 		"upload": uploadUnavailableHint,
 		"lyrics": errLyricsUnconfigured.Error(),
 	} {
-		for _, banned := range []string{"TERMAI", "XTERM", "API_KEY"} {
+		for _, banned := range []string{"API_KEY"} {
 			if strings.Contains(msg, banned) {
 				t.Errorf("%s copy %q still names %q", name, msg, banned)
 			}

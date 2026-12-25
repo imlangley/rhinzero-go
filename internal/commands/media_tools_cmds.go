@@ -421,10 +421,10 @@ func (m *mediaToolsRegistry) rhinAPIClient() (*rhinapi.Client, error) {
 	return m.deps.RhinAPI, nil
 }
 
-// termaiCDNURL stages media through the shared RhinAPI tools.tourl uploader
+// stagedURL stages media through the shared RhinAPI tools.tourl uploader
 // (utilRegistry.upload) and returns the public URL the image tools need.
-func (m *mediaToolsRegistry) termaiCDNURL(ctx context.Context, data []byte, mime string) (string, error) {
-	link, err := m.u.upload(ctx, "termaicdn", data, mime)
+func (m *mediaToolsRegistry) stagedURL(ctx context.Context, data []byte) (string, error) {
+	link, err := m.u.upload(ctx, data)
 	if err != nil {
 		return "", fmt.Errorf("upload: %w", err)
 	}
@@ -506,14 +506,14 @@ func (m *mediaToolsRegistry) hdCmd() dispatch.HandlerFunc {
 		if mode == "list" {
 			return &dispatch.UsageError{Message: enhanceInfo(prefix)}
 		}
-		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
+		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: hdUsage(prefix), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
 		}
-		link, err := m.termaiCDNURL(ctx, data, mime)
+		link, err := m.stagedURL(ctx, data)
 		if err != nil {
 			return mediaToolProviderFailed(cc, "hd", err)
 		}
@@ -697,14 +697,14 @@ func removeBgUsage(prefix string) string {
 
 func (m *mediaToolsRegistry) removeBgCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
+		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: removeBgUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
 		}
-		link, err := m.termaiCDNURL(ctx, data, mime)
+		link, err := m.stagedURL(ctx, data)
 		if err != nil {
 			return mediaToolProviderFailed(cc, "removebg", err)
 		}
@@ -735,14 +735,14 @@ func objectDetectionUsage(prefix string) string {
 
 func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
+		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: objectDetectionUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
 		}
-		link, err := m.termaiCDNURL(ctx, data, mime)
+		link, err := m.stagedURL(ctx, data)
 		if err != nil {
 			return mediaToolProviderFailed(cc, "objectdetection", err)
 		}
@@ -764,7 +764,7 @@ func (m *mediaToolsRegistry) objectDetectionCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("objectdetection download: %w", err)
 		}
-		caption := m.redactKey(det.Caption())
+		caption := det.Caption()
 		ctx = resultRefContext(ctx, "image", caption, "")
 		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, img); err != nil {
 			return mediaSendFailed(cc, "objectdetection send", err)
@@ -877,14 +877,14 @@ func img2PromptUsage(prefix string) string {
 
 func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
+		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: img2PromptUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
 			return err
 		}
-		link, err := m.termaiCDNURL(ctx, data, mime)
+		link, err := m.stagedURL(ctx, data)
 		if err != nil {
 			return mediaToolProviderFailed(cc, "img2prompt", err)
 		}
@@ -901,7 +901,6 @@ func (m *mediaToolsRegistry) img2PromptCmd() dispatch.HandlerFunc {
 			cc.MarkMediaFailed()
 			return errors.New("img2prompt: layanan tidak mengembalikan deskripsi")
 		}
-		prompt = m.redactKey(prompt)
 		if _, ok := boundReply(prompt); !ok {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("img2prompt: deskripsi provider terlalu panjang (%d byte)", len(prompt))
@@ -946,7 +945,6 @@ func (m *mediaToolsRegistry) whatMusicCmd() dispatch.HandlerFunc {
 				ExplainNoop: true,
 			}
 		}
-		title = m.redactKey(title)
 		if _, ok := boundReply(title); !ok {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("whatmusic: judul provider terlalu panjang (%d byte)", len(title))
@@ -1005,7 +1003,6 @@ func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 				ExplainNoop: true,
 			}
 		}
-		text = m.redactKey(text)
 		if _, ok := boundReply(text); !ok {
 			cc.MarkMediaFailed()
 			return fmt.Errorf("transcribe: transkrip provider terlalu panjang (%d byte)", len(text))
@@ -1337,20 +1334,6 @@ func mediaToolProviderFailed(cc *dispatch.CommandContext, op string, err error) 
 		return wrapped
 	}
 	return providerFailureNote(wrapped)
-}
-
-// redactKey removes the configured XTerm provider key — raw and url-escaped —
-// from any provider-derived text before it is rendered, so an echo of the key
-// can never reach the user. It delegates to the shared redactor.
-func (m *mediaToolsRegistry) redactKey(text string) string {
-	if m == nil || m.u == nil || text == "" {
-		return text
-	}
-	_, key, ok := m.u.xterm()
-	if !ok {
-		return text
-	}
-	return redactKey(text, key)
 }
 
 // boundReply reports whether one provider-derived text reply fits the outbound

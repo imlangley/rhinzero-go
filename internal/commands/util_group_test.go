@@ -689,10 +689,6 @@ func TestSSWebFetchesAndSendsImage(t *testing.T) {
 // shared RhinAPI tools.tourl and replies with the actual URL + provider.
 func TestUploadTmpFilesUsesRhinAPI(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-		t.Error("legacy multipart uploader must not be called")
-		return nil, errors.New("legacy")
-	}
 	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/tools/tourl" {
 			t.Fatalf("upload request = %s %s, want POST /v1/tools/tourl", r.Method, r.URL.Path)
@@ -719,10 +715,6 @@ func TestUploadTmpFilesUsesRhinAPI(t *testing.T) {
 
 func TestUploadCatboxUsesRhinAPI(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.ud.fetchPostForm = func(context.Context, string, *formBody) ([]byte, error) {
-		t.Error("legacy multipart uploader must not be called")
-		return nil, errors.New("legacy")
-	}
 	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/tools/tourl" {
 			t.Fatalf("upload request = %s %s, want POST /v1/tools/tourl", r.Method, r.URL.Path)
@@ -855,10 +847,9 @@ func TestTTSUsageOnMissingPipe(t *testing.T) {
 func TestLyricsRendersTrack(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
 	deps := u.deps
-	deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used"}
 	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		t.Error("legacy xterm lyrics fetch must not be called")
-		return nil, errors.New("xterm fallback")
+		t.Error("a direct lyrics fetch must not be called")
+		return nil, errors.New("direct fetch")
 	}
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/v1/search/lyrics" || r.URL.Query().Get("q") != "Lagu Artis" {

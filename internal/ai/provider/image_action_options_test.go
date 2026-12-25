@@ -237,8 +237,6 @@ func TestAIParityImageGenerationInvalidNoRequest(t *testing.T) {
 	defer fallback.Close()
 
 	env := testEnv(main.URL)
-	env.XTermAPIURL = fallback.URL
-	env.XTermAPIKey = "k"
 	c := New(env)
 	image := pngFixture(t)
 	cases := []struct {

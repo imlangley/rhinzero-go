@@ -78,8 +78,6 @@ var envSettings = []struct {
 	{"AI_TOOL_RESULT_CHAR_BUDGET", "AI budgets", false},
 	{"RHINAPI_BASE_URL", "RhinAPI capability gateway", true},
 	{"RHINAPI_API_KEY", "RhinAPI capability gateway", true},
-	{"XTERM_API_KEY", "Provider keys", true},
-	{"XTERM_API_URL", "Provider keys", true},
 	{"TENOR_API_KEY", "Provider keys", true},
 	{"YTDLP_CONCURRENCY", "Downloaders", false},
 	{"YTDLP_MAX_QUEUE", "Downloaders", false},

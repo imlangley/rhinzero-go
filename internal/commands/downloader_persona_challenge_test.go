@@ -19,7 +19,6 @@ import (
 func TestDownloadEngineYouTubeBotChallengeSkipsProxyRetry(t *testing.T) {
 	env := &config.Env{
 		DownloaderProxy: "socks5://proxy.example:1080",
-		XTermAPIURL:     "https://api.example", XTermAPIKey: "key",
 	}
 	exec := &engineExec{run: func(_ int, _ download.ExecOptions) error {
 		return fmt.Errorf("%w: ERROR: [youtube] x: Sign in to confirm you're not a bot", download.ErrAccessChallenge)

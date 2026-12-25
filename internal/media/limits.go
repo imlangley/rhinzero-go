@@ -39,7 +39,6 @@ const (
 	MaxTTSBytes             = 15 << 20
 	MaxGTTSPartBytes        = 4 << 20
 	MaxGTTSTotalBytes       = 16 << 20
-	MaxMultipartBytes       = 16 << 20
 	MaxStoredAudioBytes     = 16 << 20
 	MaxPackStickerBytes     = 1 << 20
 	MaxPackSoundBytes       = 2 << 20

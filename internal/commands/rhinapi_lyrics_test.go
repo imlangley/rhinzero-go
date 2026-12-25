@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
@@ -44,10 +43,9 @@ const rhinAPILyricsCanonical = `{"data":{"title":"Lagu","artist":"Artis","text":
 
 func TestRhinAPILyricsManualCanonicalAndMetadata(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "xterm-must-not-be-used", XTermAPIURL: "http://xterm.invalid"}
 	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		t.Error("legacy xterm lyrics fetch must not be called")
-		return nil, errors.New("xterm fallback")
+		t.Error("a direct lyrics fetch must not be called")
+		return nil, errors.New("direct fetch")
 	}
 	var calls int
 	u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -200,8 +198,8 @@ func TestRhinAPILyricsManualErrorsPreserved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u, _, msgr := newTestUtilDeps(t)
 			u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-				t.Error("legacy xterm lyrics fallback must not be called on service error")
-				return nil, errors.New("xterm fallback")
+				t.Error("a direct lyrics fetch must not be called on service error")
+				return nil, errors.New("direct fetch")
 			}
 			var calls int
 			u.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -326,20 +324,19 @@ func TestRhinAPILyricsCanceledContextPreserved(t *testing.T) {
 	}
 }
 
-func TestRhinAPILyricsUnconfiguredDoesNotUseXTerm(t *testing.T) {
+func TestRhinAPILyricsUnconfiguredFetchesNothing(t *testing.T) {
 	u, _, msgr := newTestUtilDeps(t)
-	u.deps.Env = &config.Env{XTermAPIKey: "xterm-key", XTermAPIURL: "http://xterm.invalid"}
-	var xtermHits int
+	var directHits int
 	u.ud.fetchGet = func(context.Context, string, int64, *regexp.Regexp) ([]byte, error) {
-		xtermHits++
-		return nil, errors.New("xterm must not be called")
+		directHits++
+		return nil, errors.New("direct fetch must not be called")
 	}
 	cc := &dispatch.CommandContext{Envelope: ingest.Envelope{ChatJID: "c", Command: "lyrics", RawArgs: "Lagu Artis"}, Reply: msgr}
 	if hint := requireUsage(t, u.lyricsCmd()(context.Background(), cc)); !strings.Contains(hint.Message, "fitur lirik belum aktif") || len(msgr.replies) != 0 {
 		t.Fatalf("unconfigured lyrics usage = %+v replies=%v", hint, msgr.replies)
 	}
-	if xtermHits != 0 {
-		t.Fatalf("xterm fetch called %d times, want 0", xtermHits)
+	if directHits != 0 {
+		t.Fatalf("direct fetch called %d times, want 0", directHits)
 	}
 	if _, err := LyricsLookupText(context.Background(), u.deps, "Lagu Artis"); !errors.Is(err, errLyricsUnconfigured) {
 		t.Fatalf("LyricsLookupText unconfigured err = %v, want errLyricsUnconfigured", err)

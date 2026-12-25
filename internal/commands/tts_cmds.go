@@ -47,8 +47,7 @@ var DefaultVoices = []string{
 }
 
 // VoiceOptions carries the operator-resolved voice catalog. Speech always uses
-// the shared injected Deps.RhinAPI client; legacy xterm env/config keys do not
-// unlock this family.
+// the shared injected Deps.RhinAPI client.
 type VoiceOptions struct {
 	Voices []string
 }
@@ -119,7 +118,6 @@ type voiceCommands struct {
 }
 
 // client builds the speech client over the shared injected RhinAPI client.
-// No legacy Termai/xterm key or URL can configure or unlock speech.
 func (v *voiceCommands) client() *tts.Client {
 	if v.deps == nil {
 		return tts.NewClient(tts.Options{})

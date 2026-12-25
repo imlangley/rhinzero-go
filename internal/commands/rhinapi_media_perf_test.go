@@ -19,7 +19,6 @@ import (
 
 	"github.com/HugoSmits86/nativewebp"
 
-	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -59,7 +58,6 @@ func newMediaPerfHarness(b *testing.B) *mediaPerfHarness {
 				return h.png, "image/png", nil
 			}
 		},
-		Env: &config.Env{XTermAPIKey: "perf-xterm-key", XTermAPIURL: "http://93.184.216.34"},
 		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
@@ -341,10 +339,9 @@ func BenchmarkRhinAPIPerfUploadAlias(b *testing.B) {
 		name     string
 		provider string
 	}{
-		{"tourl", "termaicdn"},
-		{"termaicdn", "termaicdn"},
-		{"upload", "termaicdn"},
-		{"cdn", "termaicdn"},
+		{"tourl", "tourl"},
+		{"upload", "tourl"},
+		{"cdn", "tourl"},
 		{"catbox", "catbox"},
 		{"tmpfile", "tmpfiles"},
 		{"tmpfiles", "tmpfiles"},

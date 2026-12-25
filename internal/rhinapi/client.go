@@ -1,6 +1,6 @@
 // Package rhinapi is a small stdlib HTTP client for the RhinAPI gateway.
 // Base URL and key come only from RHINAPI_BASE_URL/RHINAPI_API_KEY, never from
-// RhinAI, Termai or other provider settings.
+// RhinAI or other provider settings.
 package rhinapi
 
 import (

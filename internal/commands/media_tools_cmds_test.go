@@ -105,8 +105,7 @@ func toolJPEG() []byte {
 	return buf.Bytes()
 }
 
-// newMediaToolsHarness wires the registry with a configured XTerm key + CDN key
-// and fake GET/POST/filter seams.
+// newMediaToolsHarness wires the registry with fake GET/POST/filter seams.
 func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
 	t.Helper()
 	media := &fakeMedia{}
@@ -114,12 +113,6 @@ func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
 	deps := &Deps{
 		Media:         media,
 		DownloadMedia: h.harnessDownload,
-		Env: &config.Env{
-			XTermAPIKey: "test-xterm-key",
-			// A public literal IP: the POST seam's SSRF pre-check resolves no
-			// DNS for a literal, so the offline fake never touches the network.
-			XTermAPIURL: "http://93.184.216.34",
-		},
 		ProviderLookup: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
@@ -366,8 +359,6 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 	}
 }
 
-// TestMediaToolsUnconfiguredKeyIsUsage proves a missing XTERM_API_KEY is a
-// single usage hint with no provider call — never a ghost success.
 // ── per-command provider contracts ─────────────────────────────────────────
 
 func (h *mediaToolsHarness) hd() dispatch.HandlerFunc { return h.m.hdCmd() }
@@ -538,7 +529,7 @@ func TestHDFetchErrorHidesKey(t *testing.T) {
 	boom := errors.New("dial refused")
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/v1/ai/image-edit" {
-			return nil, &url.Error{Op: "Get", URL: "http://rhinapi.test:8090/v1/ai/image-edit?key=test-xterm-key", Err: boom}
+			return nil, &url.Error{Op: "Get", URL: "http://rhinapi.test:8090/v1/ai/image-edit?key=test-key", Err: boom}
 		}
 		return h.routeRhinAPI(r), nil
 	}))
@@ -548,7 +539,7 @@ func TestHDFetchErrorHidesKey(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want errors.Is the transport cause", err)
 	}
-	for _, secret := range []string{"test-xterm-key", "key=", "image-edit?"} {
+	for _, secret := range []string{"test-key", "key=", "image-edit?"} {
 		if strings.Contains(err.Error(), secret) {
 			t.Fatalf("error leaked %q: %v", secret, err)
 		}
@@ -1607,54 +1598,6 @@ func TestMediaToolsReplyFailureMarksMediaFailed(t *testing.T) {
 
 // ── secret hygiene ─────────────────────────────────────────────────────────
 
-// TestMediaToolsRedactsKeyInRenderedText: a provider reply that echoes the
-// configured key (raw or url-escaped) must be redacted before it reaches the
-// user.
-func TestMediaToolsRedactsKeyInRenderedText(t *testing.T) {
-	h := newMediaToolsHarness(t)
-	key := "test-xterm-key"
-	leaky := "desc mentions " + key + " and " + url.QueryEscape(key)
-	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/v1/ai/image-text" {
-			return rhinAPIJSONResponse(r, http.StatusOK,
-				`{"data":{"text":"`+leaky+`","mode":"prompt"},"meta":{"request_id":"req-leak","provider":"termai"}}`), nil
-		}
-		return h.routeRhinAPI(r), nil
-	}))
-	cc := h.cc("img2prompt", ingest.MediaImage, "")
-	if err := h.m.img2PromptCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("img2prompt: %v", err)
-	}
-	got := strings.Join(h.msgr.replies, "\n")
-	if strings.Contains(got, key) || strings.Contains(got, url.QueryEscape(key)) {
-		t.Fatalf("rendered reply leaked the key: %q", got)
-	}
-}
-
-// TestMediaToolsRedactsKeyInObjectDetectionCaption: same for the detection
-// caption, including a key hidden inside a provider label.
-func TestMediaToolsRedactsKeyInObjectDetectionCaption(t *testing.T) {
-	h := newMediaToolsHarness(t)
-	captioner := &captionMedia{}
-	h.m.deps.Media = captioner
-	key := "test-xterm-key"
-	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/v1/ai/detect" {
-			return rhinAPIJSONResponse(r, http.StatusOK,
-				`{"data":{"mode":"object","status":"ok","image_url":"https://cdn.termai.cc/obj.png",`+
-					`"items":[{"label":"cat `+key+`","score":0.9,"bounds":{}}]},"meta":{"request_id":"req-leak","provider":"termai"}}`), nil
-		}
-		return h.routeRhinAPI(r), nil
-	}))
-	cc := h.cc("objectdetection", ingest.MediaImage, "")
-	if err := h.m.objectDetectionCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("objectdetection: %v", err)
-	}
-	if strings.Contains(captioner.lastCaption, key) {
-		t.Fatalf("caption leaked the key: %q", captioner.lastCaption)
-	}
-}
-
 // ── maker text/flag caps ───────────────────────────────────────────────────
 
 // TestMediaToolsMakerTextCap: over-long text is REFUSED (usage) before any
@@ -1720,7 +1663,7 @@ func TestParseIQCArgs(t *testing.T) {
 }
 
 // TestIQCLocalSticker: .iqc and .iqc-wa both render the same square local
-// sticker now — no provider call, no key, no image send. The old Xterm
+// sticker now — no provider call, no key, no image send. The old provider
 // emojiType split is gone with the remote renderer.
 func TestIQCLocalSticker(t *testing.T) {
 	for _, cmd := range []string{"iqc", "iqc-wa"} {
@@ -1929,9 +1872,6 @@ func TestMediaToolsHDAliasUsesReminiPrice(t *testing.T) {
 			// A successful provider round-trip so the lease COMMITS (a usage
 			// refund would leave the reserved cost unobservable).
 			DownloadMedia: fakeDownloader,
-			Env: &config.Env{
-				XTermAPIKey: "k", XTermAPIURL: "http://93.184.216.34",
-			},
 			ProviderLookup: func(context.Context, string) ([]net.IP, error) {
 				return []net.IP{net.ParseIP("93.184.216.34")}, nil
 			},
@@ -2071,18 +2011,5 @@ func TestSplitIQCArgsTooLongKeepsSpace(t *testing.T) {
 	ue := requireUsage(t, err)
 	if !strings.Contains(ue.Message, "maks 512 karakter") || strings.Contains(ue.Message, "maks512") {
 		t.Fatalf("too-long copy = %q, want spaced limit", ue.Message)
-	}
-}
-
-// TestMediaToolsRedactKeyDelegates proves the method keeps the existing raw and
-// URL-escaped redaction after moving the body into the shared free function.
-func TestMediaToolsRedactKeyDelegates(t *testing.T) {
-	m := &mediaToolsRegistry{u: &utilRegistry{deps: &Deps{Env: &config.Env{XTermAPIKey: "k&y"}}}}
-	got := m.redactKey("raw k&y esc k%26y")
-	if strings.Contains(got, "k&y") || strings.Contains(got, "k%26y") {
-		t.Fatalf("redactKey leaked the key: %q", got)
-	}
-	if strings.Count(got, "[redacted]") != 2 {
-		t.Fatalf("redactKey = %q, want raw and escaped both redacted", got)
 	}
 }

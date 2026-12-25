@@ -2,25 +2,6 @@ package config
 
 import "testing"
 
-// TestTermaiAliasEnvironment proves the v1 TERMAI_* aliases resolve when the
-// XTERM_* names are absent, and that XTERM_* wins when both are set
-// (v1 xtermApi.js:12-20).
-func TestTermaiAliasEnvironment(t *testing.T) {
-	alias := LoadEnv(lookupFrom(map[string]string{
-		"TERMAI_API_URL": "https://termai.example", "TERMAI_API_KEY": "termai-key",
-	}))
-	if alias.XTermAPIURL != "https://termai.example" || alias.XTermAPIKey != "termai-key" {
-		t.Fatal("TERMAI_* alias not applied")
-	}
-	both := LoadEnv(lookupFrom(map[string]string{
-		"XTERM_API_URL": "https://xterm.example", "XTERM_API_KEY": "xterm-key",
-		"TERMAI_API_URL": "https://termai.example", "TERMAI_API_KEY": "termai-key",
-	}))
-	if both.XTermAPIURL != "https://xterm.example" || both.XTermAPIKey != "xterm-key" {
-		t.Fatal("XTERM_* must win over TERMAI_*")
-	}
-}
-
 // TestEpochMSEnv pins the WA_PROCESS_AFTER_MS parsing contract (0 = disabled).
 func TestEpochMSEnv(t *testing.T) {
 	if got := LoadEnv(lookupFrom(nil)).ProcessAfterMS; got != 0 {
@@ -36,13 +17,12 @@ func TestEpochMSEnv(t *testing.T) {
 	}
 }
 
-func TestLegacyProviderAndCookieEnvironment(t *testing.T) {
+func TestCookieEnvironment(t *testing.T) {
 	env := LoadEnv(lookupFrom(map[string]string{
-		"XTERM_API_URL": " https://relay.example/ ", "XTERM_API_KEY": "fixture-key",
 		"YTDLP_COOKIES": " .cookies/custom.txt ", "GALLERY_DL_COOKIES": " .cookies/gallery.txt ",
 	}))
-	if env.XTermAPIURL != "https://relay.example/" || env.XTermAPIKey != "fixture-key" || env.YTDLPCookies != ".cookies/custom.txt" || env.GalleryDLCookies != ".cookies/gallery.txt" {
-		t.Fatal("provider/cookie environment contract not parsed")
+	if env.YTDLPCookies != ".cookies/custom.txt" || env.GalleryDLCookies != ".cookies/gallery.txt" {
+		t.Fatal("cookie environment contract not parsed")
 	}
 }
 

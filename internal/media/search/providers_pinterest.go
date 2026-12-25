@@ -7,8 +7,7 @@ package search
 //	GET /v1/search/video?q=&platform=pinterest
 //	GET /v1/download/social?platform=pinterest&url=
 //
-// One service call per operation, no retries and no direct Termai fallback.
-// The old XTerm endpoints are gone.
+// One service call per operation, no retries.
 
 import (
 	"bytes"

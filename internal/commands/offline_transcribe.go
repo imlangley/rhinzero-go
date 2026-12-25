@@ -74,7 +74,6 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 			ExplainNoop: true,
 		}
 	}
-	text = strings.TrimSpace(m.redactKey(text))
 	if _, ok := boundReply(text); !ok {
 		return "", providerFailureNote(fmt.Errorf("offline transcribe: transcript too long (%d bytes)", len(text)))
 	}

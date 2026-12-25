@@ -1,7 +1,7 @@
 package commands
 
 // ios_quote.go is the shared local .qc/.iqc renderer. It replaces the old
-// placeholder bubble and the Xterm API call with one in-process Canvas-style
+// placeholder bubble and a provider call with one in-process Canvas-style
 // draw, so both commands produce the same square iOS sticker.
 
 import (

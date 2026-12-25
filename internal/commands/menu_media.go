@@ -5,7 +5,7 @@
 //
 // Storage is local only, inside the app data dir (config.Env.AuthDir — the
 // directory that already holds config.json and the WA session). v1 uploaded
-// videos to TermaiCdn and stored the URL; that third-party round trip is a
+// videos to a CDN and stored the URL; that third-party round trip is a
 // recorded deviation, not ported.
 //
 // One authoritative record: exactly one file (menu-media.bin) holds the active

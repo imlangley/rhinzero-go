@@ -21,7 +21,6 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
-	"github.com/imlangley/rhinzero-go/internal/xterm"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -37,25 +36,10 @@ type utilDeps struct {
 	// fetchGetUA GETs a URL with a caller-supplied User-Agent (bounded,
 	// same SSRF policy as fetchGet). gTTS rotates one per chunk.
 	fetchGetUA func(ctx context.Context, url, ua string, maxBytes int64) ([]byte, error)
-	// fetchPostForm POSTs a multipart form and returns the body.
-	fetchPostForm func(ctx context.Context, url string, form *formBody) ([]byte, error)
-}
-
-// formBody is the transport-agnostic multipart payload (tests build it
-// without net/http).
-type formBody struct {
-	Fields []formField
-}
-
-type formField struct {
-	Name     string
-	FileName string
-	MimeType string
-	Data     []byte
 }
 
 func newUtilDeps(deps *Deps) *utilDeps {
-	ud := &utilDeps{fetchGet: httpGetBounded, fetchGetUA: httpGetUA, fetchPostForm: httpPostForm}
+	ud := &utilDeps{fetchGet: httpGetBounded, fetchGetUA: httpGetUA}
 	if deps == nil {
 		return ud
 	}
@@ -66,9 +50,6 @@ func newUtilDeps(deps *Deps) *utilDeps {
 	}
 	ud.fetchGetUA = func(ctx context.Context, rawURL, ua string, maxBytes int64) ([]byte, error) {
 		return httpGetUAVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, rawURL, ua, maxBytes)
-	}
-	ud.fetchPostForm = func(ctx context.Context, rawURL string, form *formBody) ([]byte, error) {
-		return httpPostFormVia(ctx, deps.ProviderHTTPClient, deps.ProviderLookup, rawURL, form)
 	}
 	return ud
 }
@@ -84,8 +65,8 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 	specs := []dispatch.RouteSpec{
 		{Name: "ssweb", Category: "download", AllowReaction: true,
 			Description: "Tangkapan layar halaman web", Handler: u.ssCmd()},
-		{Name: "tourl", Aliases: []string{"termaicdn", "upload", "cdn"}, Category: "utility", AllowReaction: true,
-			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("termaicdn")},
+		{Name: "tourl", Aliases: []string{"upload", "cdn"}, Category: "utility", AllowReaction: true,
+			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("tourl")},
 		{Name: "catbox", Category: "utility",
 			Description: "Ubah media jadi tautan", Handler: u.uploadCmd("catbox")},
 		{Name: "tmpfile", Aliases: []string{"tmpfiles"}, Category: "utility",
@@ -105,22 +86,6 @@ func registerUtilCommands(reg *dispatch.Registry, deps *Deps) error {
 		}
 	}
 	return nil
-}
-
-// xterm resolves the XTerm/Termai API base URL + key (v1 xtermApi.js: env
-// first, then config.json api.xterm, then the public defaults).
-func (u *utilRegistry) xterm() (baseURL, key string, ok bool) {
-	var envURL, envKey, cfgURL, cfgKey string
-	if u.deps != nil && u.deps.Config != nil {
-		if snap := u.deps.Config.Snapshot(); snap != nil {
-			cfgURL, cfgKey = snap.API.Xterm.URL, snap.API.Xterm.Key
-		}
-	}
-	if u.deps != nil && u.deps.Env != nil {
-		envURL, envKey = u.deps.Env.XTermAPIURL, u.deps.Env.XTermAPIKey
-	}
-	baseURL, key = xterm.Resolve(envURL, envKey, cfgURL, cfgKey)
-	return baseURL, key, key != ""
 }
 
 // ── .ssweb — webpage screenshot; .ss belongs to sound stickers. ────────────
@@ -160,7 +125,7 @@ func (u *utilRegistry) ssCmd() dispatch.HandlerFunc {
 	}
 }
 
-// ── uploaders: .tourl/.termaicdn/.upload/.cdn, .catbox, .tmpfile/.tmpfiles ──
+// ── uploaders: .tourl/.upload/.cdn, .catbox, .tmpfile/.tmpfiles ──
 
 const (
 	// uploadServiceMaxInput mirrors RhinAPI tools.tourl's 64 MiB upload cap.
@@ -183,8 +148,8 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
 		usages := map[string]string{
-			"termaicdn": usageText("Lampirkan atau balas media untuk membuat tautan.",
-				[]string{prefix + "tourl (balas media)"}, []string{prefix + "termaicdn (balas media)", prefix + "upload (balas media)", prefix + "cdn (balas media)"}),
+			"tourl": usageText("Lampirkan atau balas media untuk membuat tautan.",
+				[]string{prefix + "tourl (balas media)"}, []string{prefix + "upload (balas media)", prefix + "cdn (balas media)"}),
 			"catbox": usageText("Lampirkan atau balas media untuk membuat tautan.",
 				[]string{prefix + "catbox (balas media)"}, nil),
 			"tmpfiles": usageText("Lampirkan atau balas media untuk membuat tautan.",
@@ -220,9 +185,8 @@ func (u *utilRegistry) uploadCmd(provider string) dispatch.HandlerFunc {
 	}
 }
 
-// upload keeps the staging helper signature; the legacy provider argument no
-// longer selects a host, every caller uses the shared RhinAPI tools.tourl.
-func (u *utilRegistry) upload(ctx context.Context, _ string, data []byte, _ string) (string, error) {
+// upload stages media through RhinAPI tools.tourl and returns its URL.
+func (u *utilRegistry) upload(ctx context.Context, data []byte) (string, error) {
 	res, err := rhinAPIUpload(ctx, u.deps, data)
 	if err != nil {
 		return "", err

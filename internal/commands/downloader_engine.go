@@ -469,7 +469,7 @@ func (e *downloadEngine) dropPendingCache() { e.pendingCacheSet = false }
 
 // resolveAPI uses the shared RhinAPI client injected into Deps; nil stays
 // unconfigured (APIClient returns ErrAPINoEndpoint + rhinapi.ErrNotConfigured)
-// with no xterm/Termai fallback and no extra client construction per call.
+// with no extra client construction per call.
 func (e *downloadEngine) resolveAPI(ctx context.Context, dir string) (downloadResolution, error) {
 	api := newDownloadAPI(e.deps.RhinAPI)
 	// Single-media plans materialize one best item for the requested shape so

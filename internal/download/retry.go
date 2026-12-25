@@ -7,7 +7,7 @@ import (
 )
 
 // ChainBudget bounds one whole resolver chain: both local CLI attempts plus the
-// Termai resolve. It stays above one yt-dlp attempt (180s) so a single long
+// RhinAPI resolve. It stays above one yt-dlp attempt (180s) so a single long
 // video still completes, while a stacked retry tail cannot run.
 var ChainBudget = 5 * time.Minute
 

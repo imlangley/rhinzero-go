@@ -135,7 +135,7 @@ func extraDeps(t *testing.T, media MediaMessenger) *Deps {
 	t.Helper()
 	deps, _, _ := newGroupTestDeps(t)
 	deps.Media = media
-	deps.Env = &config.Env{XTermAPIKey: "xterm-key"}
+	deps.Env = &config.Env{}
 	return deps
 }
 
@@ -1297,7 +1297,7 @@ func TestDocumentMimeMapping(t *testing.T) {
 }
 
 func TestDownloadExtraCopyHidesEnvAndLeadingSpaces(t *testing.T) {
-	if strings.Contains(spotifyUnavailableHint, "XTERM") || strings.Contains(spotifyUnavailableHint, "API_KEY") {
+	if strings.Contains(spotifyUnavailableHint, "API_KEY") {
 		t.Fatalf("spotify unavailable copy leaks an env name: %q", spotifyUnavailableHint)
 	}
 	for name, s := range map[string]string{
