@@ -53,23 +53,6 @@ type ChatSend struct {
 	Quote *ChatMessage
 }
 
-// HeardOlder keeps messages from the main phone, newest first, that are still
-// within the time the owner chose. False means the chat is not known.
-func (s *Server) HeardOlder(ctx context.Context, chat string, list []ChatMessage) (bool, error) {
-	keep := s.keepFrom(time.Now())
-	kept := make([]ChatMessage, 0, len(list))
-	for _, m := range list {
-		if m.At.Before(keep) {
-			continue
-		}
-		if len(m.Text) > chatTextBytes {
-			m.Text = strings.ToValidUTF8(m.Text[:chatTextBytes], "") + "…"
-		}
-		kept = append(kept, m)
-	}
-	return s.opts.Chats.AddOlder(ctx, chat, kept)
-}
-
 // chatViews remembers which chats a session opened lately.
 type chatViews struct {
 	mu     sync.Mutex
@@ -228,25 +211,6 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 		_, _ = w.Write(data)
 	})
 	s.change(mux, "POST /inbox/{id}", "chat.send", s.sendChat)
-	s.change(mux, "POST /inbox/{id}/older", "chat.older", func(r *http.Request) (any, error) {
-		jid, err := s.chatID(r)
-		if err != nil {
-			return nil, err
-		}
-		noteOf(r).target = jid
-		rt := s.runtime.Load()
-		if rt == nil || rt.Older == nil {
-			return nil, errOffline
-		}
-		first, err := s.opts.Chats.Oldest(r.Context(), jid)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, notFound("Belum ada pesan di chat ini.")
-		}
-		if err != nil {
-			return nil, err
-		}
-		return true, rt.Older(r.Context(), jid, *first)
-	})
 	s.change(mux, "DELETE /inbox/{id}", "chat.forget", func(r *http.Request) (any, error) {
 		jid, err := s.chatID(r)
 		if err != nil {

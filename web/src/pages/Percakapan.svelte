@@ -48,31 +48,6 @@
     }
     fetching = false;
   }
-  /** Asks the main phone, then looks for its answer a few times. */
-  async function askPhone() {
-    asking = true;
-    error = '';
-    try {
-      await send('POST', `/inbox/${id}/older`, undefined, { key: newKey() });
-      const first = lines[0]?.seq;
-      for (let i = 0; i < 10 && gone.signal.aborted === false; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const page = await get<Conversation>(`/inbox/${id}` + query({ before: first }), gone.signal);
-        if (!page.messages.length) continue;
-        more = page.more;
-        older = [...page.messages, ...older];
-        asking = false;
-        return;
-      }
-      error = 'Belum ada pesan lama yang masuk. HP utama bot mungkin offline atau tidak mengirim pesan lama. Pesan yang melewati lama simpan tidak ikut diambil.';
-    } catch (err) {
-      if (!gone.signal.aborted) error = say(err);
-    }
-    asking = false;
-  }
-  const gone = new AbortController();
-  $effect(() => () => gone.abort());
-  let asking = $state(false);
   let text = $state('');
   let quote = $state.raw<ChatLine | null>(null);
   let file = $state.raw<{ blob: Blob; name: string } | null>(null);
@@ -148,7 +123,7 @@
         {#snippet children(c)}
           {#if lines.length}
             {#if more && (c.more || older.length)}<p class="mb-2 text-center"><button class="btn btn-quiet" disabled={fetching} onclick={earlier}>{fetching ? 'Memuat…' : 'Muat pesan lama'}</button></p>
-            {:else}<p class="mb-2 text-center"><button class="btn btn-quiet" disabled={asking} onclick={askPhone}>{asking ? 'Menunggu HP utama…' : 'Minta pesan lama ke HP utama'}</button></p>{/if}
+            {:else}<p class="mb-2 text-center text-[0.8125rem] text-soft">Riwayat yang tersimpan mulai dari sini.</p>{/if}
             <ol class="flex flex-col">{#each lines as m, i (m.id)}
               {#if day(m) !== day(lines[i - 1])}<li class="my-3 self-center rounded-full bg-raised px-3 py-1 text-[0.8125rem] font-medium text-soft">{day(m)}</li>{/if}
               <li class="group flex max-w-[min(38rem,90%)] items-center gap-1 {m.mine ? 'flex-row-reverse self-end' : 'self-start'} {joined(lines[i - 1], m) ? 'mt-1' : 'mt-3'}">

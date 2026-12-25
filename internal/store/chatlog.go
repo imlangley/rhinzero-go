@@ -153,39 +153,6 @@ func (l *ChatLog) Add(ctx context.Context, chat string, m ChatMessage) (added bo
 	return added && err == nil, err
 }
 
-// AddOlder puts messages, newest first, before the oldest one kept of a chat.
-// A chat the log does not know, or no longer knows, stays unknown.
-func (l *ChatLog) AddOlder(ctx context.Context, chat string, list []ChatMessage) (known bool, err error) {
-	err = l.tx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chats WHERE chat = ?)`, chat).Scan(&known); err != nil || !known {
-			return err
-		}
-		var seq int64
-		if err := tx.QueryRowContext(ctx, `SELECT MIN(seq) FROM messages`).Scan(&seq); err != nil {
-			return err
-		}
-		seq = min(seq, 0) // older messages count down from -1
-		for _, m := range list {
-			seq--
-			if _, err := tx.ExecContext(ctx, insertMessage, seq, chat, m.ID, m.Sender, m.Name, m.Mine, m.Kind, m.Text, m.Quote, m.At.UnixMilli(), expiry(m), m.Media); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return known, err
-}
-
-// Oldest returns the oldest message kept of a chat, or sql.ErrNoRows.
-func (l *ChatLog) Oldest(ctx context.Context, chat string) (*ChatMessage, error) {
-	m := &ChatMessage{}
-	err := l.reader.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages m WHERE m.chat = ? ORDER BY m.seq LIMIT 1`, chat).Scan(scanMessage(m)...)
-	if err != nil {
-		return nil, fmt.Errorf("store: oldest chat message: %w", err)
-	}
-	return m, nil
-}
-
 // alive leaves out disappearing messages whose time is up.
 const (
 	alive       = `(m.expires = 0 OR m.expires > ?)`

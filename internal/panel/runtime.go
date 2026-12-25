@@ -19,9 +19,6 @@ type Runtime struct {
 	Lanes func() []health.QueueStatus
 	// Send sends one message as the bot; nil without WhatsApp.
 	Send func(ctx context.Context, m ChatSend) error
-	// Older asks the main phone for messages before the given one. They
-	// arrive later through HeardOlder; nil without WhatsApp.
-	Older func(ctx context.Context, chat string, before ChatMessage) error
 	// Tools reads and updates the downloader programs.
 	Tools Tools
 }

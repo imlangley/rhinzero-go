@@ -85,24 +85,6 @@ func TestChatHistoryPagesFilesAndForgetting(t *testing.T) {
 	if _, err := c.s.opts.Chats.Message(t.Context(), testJID, now, "ancient"); err == nil {
 		t.Fatal("a message from 91 days ago is still kept")
 	}
-	if code, _ := c.call("POST", path+"/older", "", nil, nil); code != 503 {
-		t.Fatalf("asked a phone that is not there: %d", code)
-	}
-	rt := *c.s.runtime.Load()
-	rt.Older = func(ctx context.Context, chat string, before ChatMessage) error {
-		if chat != testJID || before.ID != "m0" {
-			t.Errorf("asked %s before %s", chat, before.ID)
-		}
-		_, err := c.s.HeardOlder(ctx, chat, []ChatMessage{{ID: "p1", Kind: "text", At: now.AddDate(0, 0, -1)}, {ID: "p0", Kind: "text", At: now.AddDate(0, 0, -91)}})
-		return err
-	}
-	c.s.Attach(rt)
-	if code, e := c.call("POST", path+"/older", "", nil, nil); code != 200 {
-		t.Fatalf("older = %d %s", code, e)
-	}
-	if c.call("GET", path+"?before=1", "", &got, nil); len(got.Messages) != 1 || got.Messages[0].ID != "p1" {
-		t.Fatalf("from the phone = %+v", got.Messages)
-	}
 	if code, e := c.call("DELETE", path, "", nil, nil); code != 200 {
 		t.Fatalf("forget = %d %s", code, e)
 	}

@@ -84,7 +84,7 @@ func (a *App) attachPanel(sched *scheduler) {
 		tools = toolsupdate.New(toolsupdate.Options{BinDir: a.Env.ToolBinDir, Logger: a.Logger, GalleryDLBinary: a.Env.GalleryDLBinary})
 	}
 	rt := panel.Runtime{Deps: a.pending.cmdDeps, Dispatcher: a.pending.dispatcher, Tools: tools}
-	rt.Send, rt.Older = a.sendFromPanel, a.askOlder
+	rt.Send = a.sendFromPanel
 	if sched != nil {
 		rt.Lanes = sched.lanes
 	}

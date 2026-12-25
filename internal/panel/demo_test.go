@@ -95,13 +95,7 @@ func demoData(t *testing.T, s *Server) {
 		s.Heard(m.Chat, ChatMessage{ID: newID("x"), Quote: quote, Mine: true, Name: "Bot", Kind: map[bool]string{true: "image", false: "text"}[len(m.Media) > 0], Text: m.Text, At: time.Now()})
 		return nil
 	}
-	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}, Send: send, Older: func(ctx context.Context, chat string, first ChatMessage) error {
-		time.AfterFunc(3*time.Second, func() {
-			_, err := s.HeardOlder(context.WithoutCancel(ctx), chat, []ChatMessage{{ID: newID("p"), Name: "Sari", Kind: "text", Text: "pesan lama dari HP", At: first.At.Add(-time.Hour)}})
-			t.Log("older", err)
-		})
-		return nil
-	}})
+	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}, Send: send})
 	s.opts.Config.SetOnChange(func(_ string, _, after *config.FileConfig) { credits.SetPrices(after.Cfg.Prices) })
 	var drawing bytes.Buffer
 	if err := png.Encode(&drawing, image.NewNRGBA(image.Rect(0, 0, 480, 300))); err != nil {

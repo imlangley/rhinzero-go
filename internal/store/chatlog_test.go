@@ -91,19 +91,6 @@ func TestChatLogSurvivesARestartAndForgets(t *testing.T) {
 	if err := l.reader.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&left); err != nil || left != 6 {
 		t.Fatalf("%d rows left, %v", left, err)
 	}
-	older := []ChatMessage{{ID: "p2", Text: "dua", At: now}, {ID: "m9", At: now}, {ID: "p1", Text: "satu", At: now}}
-	if known, err := l.AddOlder(ctx, "a", older); err != nil || !known {
-		t.Fatalf("older = %v, %v", known, err)
-	}
-	if list := page("a", 0, 10); len(list) != 7 || list[0].ID != "p1" || list[1].ID != "p2" || list[2].ID != "m9" || list[0].Seq >= 0 {
-		t.Fatalf("with older = %+v", list)
-	}
-	if m, err := l.Oldest(ctx, "a"); err != nil || m.ID != "p1" {
-		t.Fatalf("oldest = %+v, %v", m, err)
-	}
-	if known, err := l.AddOlder(ctx, "c", older); err != nil || known {
-		t.Fatalf("a chat nobody kept = %v, %v", known, err)
-	}
 	if err := l.Forget(ctx, "a"); err != nil {
 		t.Fatal(err)
 	}

@@ -117,4 +117,4 @@ its own rules:
 - View-once content and commands with credentials are stored without text or file.
 - Files are not stored, only what is needed to fetch them from WhatsApp again.
 - Not encrypted, and left out of release backups. Views are recorded in the audit log.
-- Older messages come from the main phone only when the owner asks for them.
+- Starts when the bot first saw the chat; the phone does not send what came before.
