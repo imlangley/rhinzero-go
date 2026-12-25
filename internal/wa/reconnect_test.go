@@ -3,7 +3,10 @@ package wa
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"go.mau.fi/whatsmeow/proto/waAdv"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -42,5 +45,40 @@ func TestLinkedBotStartsAgainOnceConfirmed(t *testing.T) {
 	s.pairDone() // the timer finds it done
 	if len(reasons) != 1 || reasons[0] != "paired" {
 		t.Fatalf("ended = %v", reasons)
+	}
+}
+
+// Ending before whatsmeow deleted the session starts the bot with a dead one,
+// again and again until systemd gives up.
+func TestLogoutWaitsUntilTheSessionIsGone(t *testing.T) {
+	ended := make(chan bool, 1)
+	var s *Service
+	gone := func() bool {
+		d, err := s.opts.Store.Whatsmeow().GetFirstDevice(t.Context())
+		return err == nil && d.ID == nil
+	}
+	s = newTestService(t, Options{OnTerminal: func(string) { ended <- gone() }})
+	device := s.opts.Store.Whatsmeow().NewDevice()
+	id := types.NewJID("6281200000009", types.DefaultUserServer)
+	device.ID, device.LID, device.Account = &id, types.NewJID("99", types.HiddenUserServer), &waAdv.ADVSignedDeviceIdentity{
+		Details: []byte{1}, AccountSignatureKey: make([]byte, 32), AccountSignature: make([]byte, 64), DeviceSignature: make([]byte, 64)}
+	if err := device.Save(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if gone() {
+		t.Fatal("the session was not stored")
+	}
+	go s.handleEvent(&events.LoggedOut{OnConnect: true})
+	time.Sleep(200 * time.Millisecond)
+	if err := device.Delete(t.Context()); err != nil { // whatsmeow's own delete
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-ended:
+		if !ok {
+			t.Fatal("ended while the dead session was still stored")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("never ended")
 	}
 }

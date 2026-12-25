@@ -588,6 +588,25 @@ func (s *Service) Reconnect() error {
 	return nil
 }
 
+// waitSessionGone waits, for a while, until whatsmeow deleted a dead session.
+// Starting again with it would only log out once more.
+func (s *Service) waitSessionGone() {
+	ctx, cancel := context.WithTimeout(s.rootCtx, 5*time.Second)
+	defer cancel()
+	for {
+		device, err := s.opts.Store.Whatsmeow().GetFirstDevice(ctx)
+		if err == nil && device.ID == nil {
+			return
+		}
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			s.opts.Logger.Error("wa_dead_session_kept", "err", err)
+			return
+		}
+	}
+}
+
 // pairConfirmWait is how long WhatsApp gets to confirm a pairing.
 const pairConfirmWait = 10 * time.Second
 
@@ -687,15 +706,12 @@ func (s *Service) handleEvent(evt any) {
 		return
 
 	case *events.LoggedOut:
-		// Terminal: session can never resume. Notify FIRST (non-blocking, no
-		// network/DB work in the callback), then clean credentials during the
-		// orderly shutdown. whatsmeow already deletes the store for both of its
-		// own LoggedOut paths (connectionevents.go device_removed and
-		// IsLoggedOut), so this is only the defensive tail for a logout event
-		// that arrived without local deletion.
+		// Terminal: session can never resume. whatsmeow deletes it while this
+		// runs, and the end of the process would cut that off.
 		fired := s.markTerminal(StateLoggedOut)
 		s.opts.Logger.Error("wa_logged_out", "on_connect", e.OnConnect, "reason", int(e.Reason))
 		if fired && s.opts.OnTerminal != nil {
+			s.waitSessionGone()
 			s.opts.OnTerminal("logged_out")
 		}
 
