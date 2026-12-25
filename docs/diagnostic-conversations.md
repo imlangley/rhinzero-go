@@ -105,3 +105,16 @@ Go before this change (`3859f0f855a9`) logs inbound metadata without chat conten
 new recording is intended to close that diagnostic gap while leaving ordinary
 log redaction, history, credit accounting and send/retry behavior unchanged.
 No speed, full-archive or universal secret-redaction claim is made.
+
+## Not the same: the panel's chat history
+
+With the owner panel on, private and group messages the bot sees and sends are
+kept in `data/chats/chats.sqlite` for the Chat page. This is a separate store with
+its own rules:
+
+- Kept 90 days by default; the owner picks 30, 90, 365 days or for ever in the panel.
+  Disappearing messages go when their time is up.
+- View-once content and commands with credentials are stored without text or file.
+- Files are not stored, only what is needed to fetch them from WhatsApp again.
+- Not encrypted, and left out of release backups. Views are recorded in the audit log.
+- Older messages come from the main phone only when the owner asks for them.

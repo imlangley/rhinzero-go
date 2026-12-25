@@ -175,6 +175,7 @@ type SendSnapshot struct {
 	Interactive    *SnapshotInteractive `json:"interactive,omitempty"`
 	ViewOnce       bool                 `json:"view_once,omitempty"`
 	Ephemeral      bool                 `json:"ephemeral,omitempty"`
+	Expiration     uint32               `json:"-"` // seconds a disappearing message may stay
 	Truncated      bool                 `json:"truncated,omitempty"`
 	ContentOmitted bool                 `json:"content_omitted,omitempty"`
 }
@@ -423,7 +424,8 @@ func fillMedia(snap *SendSnapshot, caption, mime, fileName string, size uint64) 
 }
 
 func extractQuote(ci *waE2E.ContextInfo, snap *SendSnapshot) {
-	if ci == nil || ci.GetStanzaID() == "" {
+	snap.Expiration = max(snap.Expiration, ci.GetExpiration())
+	if ci.GetStanzaID() == "" {
 		return
 	}
 	q := &SnapshotQuote{ID: boundText(ci.GetStanzaID(), &snap.Truncated)}

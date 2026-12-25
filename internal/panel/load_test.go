@@ -42,6 +42,26 @@ func heapNow() int64 {
 	return int64(m.HeapInuse + m.StackInuse)
 }
 
+// seedChats fills the chat log as 90 busy days would.
+func seedChats(t *testing.T, s *Server) {
+	t.Helper()
+	log, err := store.OpenChatLog(t.Context(), s.path("data/chats/chats.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	s.opts.Chats = log
+	start := time.Now()
+	const kept = 40_000
+	for i := range kept {
+		m := ChatMessage{ID: fmt.Sprint(i), Name: "Sari", Kind: "text", Text: "pesan biasa di grup yang panjangnya kira-kira segini saja", At: start}
+		if _, err := log.Add(t.Context(), fmt.Sprintf("1203630000%08d@g.us", i%300+1), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("chat log: %v for one message", time.Since(start)/kept)
+}
+
 // TestLoadLimits measures the panel against its limits with data the size of
 // the real bot: PANEL_LOAD=1 GOMAXPROCS=2 go test -run TestLoadLimits -v ./internal/panel
 func TestLoadLimits(t *testing.T) {
@@ -64,6 +84,7 @@ func TestLoadLimits(t *testing.T) {
 		before = heapLive()
 	})
 	c.s.Attach(Runtime{Deps: deps, Tools: fakeTools{}})
+	seedChats(t, c.s)
 	idle := heapLive() - before
 	c.signIn()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +115,7 @@ func TestLoadLimits(t *testing.T) {
 	user, group := c.s.auth.seal(testJID), c.s.auth.seal("120363000000000001@g.us")
 	for _, path := range []string{"/overview", "/users", "/users?q=sari", "/users/" + user, "/transactions", "/groups", "/groups/" + group,
 		"/commands", "/settings", "/stickers", "/answers", "/broadcasts", "/audit", "/logs", "/queues", "/about", "/ai", "/ai/chats", "/storage", "/downloads", "/env",
-		"/report?days=90", "/agenda", "/health-history?hours=720", "/broadcast-plans", "/inbox", "/pricing", "/sticker-choices"} {
+		"/report?days=90", "/agenda", "/health-history?hours=720", "/broadcast-plans", "/inbox", "/inbox?text=tidak+ada", "/inbox/" + c.s.auth.seal("120363000000000001@g.us"), "/pricing", "/sticker-choices"} {
 		took := make([]time.Duration, 60)
 		var wg sync.WaitGroup
 		for worker := range 3 {

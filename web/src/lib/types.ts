@@ -436,13 +436,23 @@ export interface RecentChat {
   last: ChatLine;
 }
 
+export interface Inbox {
+  list: RecentChat[];
+  more: boolean;
+  /** How long messages are kept, 0 for ever. */
+  days: number;
+}
+
 export interface ChatLine {
   id: string;
+  seq: number;
   from: string;
   mine: boolean;
   kind: string;
   text: string;
   quote?: string;
+  reply?: ChatLine;
+  media?: boolean;
   at: number;
 }
 
@@ -451,4 +461,5 @@ export interface Conversation {
   detail: string;
   group: boolean;
   messages: ChatLine[];
+  more: boolean;
 }

@@ -44,6 +44,8 @@ func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 	}
 	write(t, filepath.Join(root, ".tmp", "old.mp4"), 10, 2*day)
 	write(t, filepath.Join(root, ".tmp", "busy.mp4"), 10, 0)
+	write(t, filepath.Join(root, ".updates", "rhinzero-abc.bin"), 10, 30*day)
+	write(t, filepath.Join(root, ".updates", "check", "check.json"), 10, 30*day) // the service needs it to start
 	write(t, filepath.Join(root, ".auth", "session.sqlite"), 10, 9*day)
 	write(t, filepath.Join(root, "misteri", "apa.bin"), 10, 9*day)
 
@@ -71,6 +73,9 @@ func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 	}
 	if _, list := names("temp"); !slices.Equal(list, []string{"old.mp4"}) {
 		t.Fatalf("temp = %v", list)
+	}
+	if _, list := names("updates"); !slices.Equal(list, []string{"rhinzero-abc.bin"}) {
+		t.Fatalf("updates = %v", list)
 	}
 	for _, bad := range []storedItem{{Name: "update-5", Bytes: 100}, {Name: "../.auth"}, {Name: "session.sqlite"}, {Name: "update-1", Bytes: 1, At: old[1].At}} {
 		if code, name := clean("releases", []storedItem{old[0], bad}); code != 409 {

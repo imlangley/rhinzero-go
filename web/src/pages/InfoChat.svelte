@@ -23,6 +23,7 @@
     await act({ label: on ? 'Blokir' : 'Buka blokir', done: on ? 'User diblokir 24 jam.' : 'Blokir dibuka.', run: (o) => (on ? send('POST', `${path}/ban`, { hours: 24 }, o) : send('DELETE', `${path}/ban`, undefined, o)) });
     await info.reload();
   }
+  const forget = () => act({ title: `Hapus riwayat chat ${name}?`, detail: 'Hanya salinan di panel yang terhapus, bukan pesan di WhatsApp. Tidak bisa dikembalikan.', label: 'Hapus riwayat', danger: true, done: 'Riwayat dihapus.', run: (o) => send('DELETE', `/inbox/${id}`, undefined, o) });
 </script>
 
 {#snippet user(u: UserDetail)}
@@ -49,4 +50,5 @@
   <button class="btn btn-icon self-end" aria-label="Tutup info" onclick={onclose}><Icon name="close" size={18} /></button>
   <div class="mb-4 flex flex-col items-center gap-3"><Avatar {name} {group} size={84} /><h2 class="text-center text-xl wrap-anywhere">{name}</h2></div>
   <Load from={info} rows={4}>{#snippet children(d)}{#if group}{@render room(d as GroupInfo)}{:else}{@render user(d as UserDetail)}{/if}{/snippet}</Load>
+  <button class="btn btn-quiet mt-2 text-bad" onclick={forget}>Hapus riwayat chat</button>
 </aside>

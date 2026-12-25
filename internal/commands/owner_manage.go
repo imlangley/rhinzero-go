@@ -99,7 +99,7 @@ func SettingNames() map[string]string {
 		"cfg.ephemeral": "Pesan sementara", "cfg.ephemeralGroup": "Pesan sementara di grup", "cfg.ephemeralPrivate": "Pesan sementara di chat pribadi",
 		"cfg.batch_style": "Tampilan banyak media", "cfg.menu.activeType": "Tipe menu", "cfg.prefixes": "Awalan perintah",
 		"cfg.menu.chId.channelUrl": "Kanal menu", "cfg.gcurl": "Tautan grup", "cfg.call.block": "Blokir penelepon", "cfg.call.reject": "Tolak panggilan",
-		"cfg.owner_alerts": "Peringatan ke WhatsApp owner", "cfg.offline.reason": "Alasan offline", "cfg.offline.time": "Mode offline", "cfg.offline": "Mode offline",
+		"cfg.owner_alerts": "Peringatan ke WhatsApp owner", "cfg.chat_days": "Lama simpan riwayat chat (hari)", "cfg.offline.reason": "Alasan offline", "cfg.offline.time": "Mode offline", "cfg.offline": "Mode offline",
 		"cfg.ai_voice": "Suara AI", "tts_voices": "Pilihan suara AI", "owner": "Daftar owner", "cfg.menu.ownerContacts": "Kontak owner",
 		"cfg.reactsw.on": "Reaksi status WhatsApp", "cfg.reactsw.emojis": "Emoji reaksi status",
 		"WelcomeText": "Teks sambutan", "LeaveText": "Teks perpisahan", "AntilinkMode": "Antitautan", "BannedCmdsJSON": "Perintah yang dimatikan",

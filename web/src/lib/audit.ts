@@ -19,6 +19,8 @@ const names: Record<string, string> = {
   'view.ai_chat': 'Obrolan AI dibuka',
   'view.chat': 'Chat dibuka',
   'view.inbox': 'Daftar chat dibuka',
+  'chat.older': 'Pesan lama diminta ke HP',
+  'chat.forget': 'Riwayat chat dihapus',
   'price.change': 'Harga diubah',
   'env.change': 'Setelan server diubah',
   'chat.send': 'Pesan dikirim dari panel',

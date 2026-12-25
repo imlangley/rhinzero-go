@@ -76,6 +76,7 @@ type App struct {
 	diagBase *slog.Logger
 	// panel is the optional web panel; panelLogs is its log tail.
 	panel     *panel.Server
+	chats     *store.ChatLog
 	panelLogs *panel.LogRing
 	// Addr is the actual listen address after Boot (useful with :0).
 	Addr string

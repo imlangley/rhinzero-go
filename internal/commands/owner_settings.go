@@ -57,6 +57,8 @@ var liveSettingChoices = map[string][]SettingChoice{
 	"call":   {{"off", "Biarkan"}, {"reject", "Tolak"}, {"block", "Blokir"}, {"block-reject", "Tolak dan blokir"}},
 }
 
+var chatDayChoices = []SettingChoice{{"30", "30 hari"}, {"90", "90 hari"}, {"365", "1 tahun"}, {"0", "Selamanya"}}
+
 type nameSetting struct {
 	key, label, hint string
 	field            func(*config.FileConfig) *string
@@ -115,6 +117,7 @@ func (d *Deps) Settings() []Setting {
 	)
 	if d.Env != nil && d.Env.PanelEnabled { // the panel is what watches
 		out = append(out, Setting{Key: "owner_alerts", Group: "Peringatan", Label: "Peringatan ke WhatsApp owner", Hint: "Kabar kalau ada layanan, disk, atau antrean yang bermasalah", Kind: "toggle", Value: rawOnOff(cfg.OwnerAlerts == nil || *cfg.OwnerAlerts)})
+		out = append(out, Setting{Key: "chat_days", Group: "Chat", Label: "Simpan riwayat chat", Hint: "Untuk halaman Chat. Yang lebih lama terhapus sendiri dan tidak bisa dikembalikan", Kind: "choice", Value: strconv.Itoa(cfg.KeepChatDays()), Choices: chatDayChoices})
 	}
 	menu := Setting{Key: "menu", Group: "Tampilan", Label: "Tipe menu", Hint: settingPurposes["menu"], Kind: "choice", Value: d.activeMenuType()}
 	for _, m := range menuTypeLabels {
@@ -229,6 +232,18 @@ func (d *Deps) otherSetting(ctx context.Context, key, value string) (func(*confi
 			return refuse("Pilih nyala atau mati.")
 		}
 		return func(fc *config.FileConfig) error { fc.Cfg.OwnerAlerts = &on; return nil }, nil
+	case "chat_days":
+		if !slices.ContainsFunc(chatDayChoices, func(c SettingChoice) bool { return c.Value == value }) {
+			return refuse("Pilih salah satu lama simpan yang ada.")
+		}
+		days, err := strconv.Atoi(value)
+		if err != nil {
+			return refuse("Pilih salah satu lama simpan yang ada.")
+		}
+		if days == 0 {
+			days = -1 // 0 in the file means the default
+		}
+		return func(fc *config.FileConfig) error { fc.Cfg.ChatDays = days; return nil }, nil
 	case "menu":
 		if !menuTypes[value] || value == "rich" {
 			return refuse("Tipe menu itu tidak ada.")

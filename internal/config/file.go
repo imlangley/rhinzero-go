@@ -94,6 +94,9 @@ type RuntimeCfg struct {
 	// OwnerAlerts sends trouble found by the web panel to the first owner; nil
 	// means on.
 	OwnerAlerts *bool `json:"owner_alerts,omitempty"`
+	// ChatDays is how long the panel keeps chat messages: 0 means
+	// DefaultChatDays, -1 for ever.
+	ChatDays int `json:"chat_days,omitempty"`
 	// Prices replaces built-in prices one by one; see credits.SetPrices.
 	Prices *PriceCfg `json:"prices,omitempty"`
 
@@ -244,7 +247,7 @@ var rootKnownKeys = map[string]bool{
 var cfgKnownKeys = map[string]bool{
 	"public": true, "ai_interactive": true, "autotyping": true, "autoreadsw": true,
 	"autoreadpc": true, "autoreadgc": true, "linkpreview": true, "welcome": true,
-	"batch_style": true, "owner_alerts": true, "prices": true, "prefixes": true, "ai_voice": true, "ai_config": true,
+	"batch_style": true, "owner_alerts": true, "prices": true, "chat_days": true, "prefixes": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "menu": true,
 	// Typed in this struct (see the field comments above) — explicit so the
@@ -311,6 +314,17 @@ func (c *RuntimeCfg) SetPublicAccessMode(mode string) error {
 	}
 	c.Public, c.PublicMode = true, mode
 	return nil
+}
+
+// DefaultChatDays is how long chat messages are kept unless the owner chose.
+const DefaultChatDays = 90
+
+// KeepChatDays is how long the panel keeps chat messages, 0 for ever.
+func (c *RuntimeCfg) KeepChatDays() int {
+	if c.ChatDays == 0 {
+		return DefaultChatDays
+	}
+	return max(c.ChatDays, 0)
 }
 
 // BatchStyleMode reports the saved batch delivery mode, or "" when unset so

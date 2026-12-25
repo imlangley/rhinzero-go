@@ -23,6 +23,8 @@ const (
 	// panelStopBound leaves most of the shutdown budget to the bot itself.
 	panelStopBound = 5 * time.Second
 	auditBound     = 5 * time.Second
+	// chatLogPath has a folder of its own, which release backups leave out.
+	chatLogPath = "data/chats/chats.sqlite"
 )
 
 // startPanel brings the web panel up when it is enabled. A panel that cannot
@@ -43,6 +45,12 @@ func (a *App) startPanel(ctx context.Context, opts panel.Options) {
 		return a.WA
 	}
 	opts.Restart = func() { a.notifyTerminal("panel_restart") }
+	// Without its file the chat page still works, until the next restart.
+	chats, err := store.OpenChatLog(ctx, chatLogPath)
+	if err != nil {
+		a.Logger.Error("panel_chat_log_not_opened", "err", err)
+	}
+	opts.Chats, a.chats = chats, chats
 	p, err := panel.New(opts)
 	if err == nil {
 		err = p.Start(ctx)
@@ -76,7 +84,7 @@ func (a *App) attachPanel(sched *scheduler) {
 		tools = toolsupdate.New(toolsupdate.Options{BinDir: a.Env.ToolBinDir, Logger: a.Logger, GalleryDLBinary: a.Env.GalleryDLBinary})
 	}
 	rt := panel.Runtime{Deps: a.pending.cmdDeps, Dispatcher: a.pending.dispatcher, Tools: tools}
-	rt.Send = a.sendFromPanel
+	rt.Send, rt.Older = a.sendFromPanel, a.askOlder
 	if sched != nil {
 		rt.Lanes = sched.lanes
 	}
@@ -181,6 +189,11 @@ func (a *App) stopPanel(ctx context.Context) {
 	defer cancel()
 	if err := a.panel.Shutdown(ctx); err != nil {
 		a.Logger.Warn("panel_stop_failed", "err", err)
+	}
+	if a.chats != nil {
+		if err := a.chats.Close(); err != nil {
+			a.Logger.Warn("panel_chat_log_close_failed", "err", err)
+		}
 	}
 }
 

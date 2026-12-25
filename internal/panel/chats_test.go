@@ -11,29 +11,103 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
-func TestRecentChatsStayBounded(t *testing.T) {
-	var c recentChats
+func TestChatHistoryPagesFilesAndForgetting(t *testing.T) {
+	c := newPanel(t, withConfig(t)).signIn()
+	file, dead := []byte("\x89PNG\r\n\x1a\n"), error(nil)
+	attachDeps(t, c, func(d *commands.Deps) {
+		d.DownloadMedia = func(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
+			if env.Raw.GetImageMessage().GetDirectPath() != "/v/a" {
+				t.Errorf("asked for %+v", env.Raw)
+			}
+			return file, "text/html", dead
+		}
+	})
+	note, err := proto.Marshal(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v/a")}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
-	for i := range chatsKept + 5 {
-		c.add(fmt.Sprint(i, "@g.us"), ChatMessage{ID: "1", At: now.Add(time.Duration(i) * time.Second)})
+	for i := range chatPage + 5 {
+		c.s.Heard(testJID, ChatMessage{ID: fmt.Sprint("m", i), Name: "Sari", Kind: "text", Text: fmt.Sprint("pesan ", i), At: now})
 	}
-	if c.chats["0@g.us"] != nil || len(c.chats) != chatsKept {
-		t.Fatalf("%d chats, the oldest is still there", len(c.chats))
+	c.s.Heard(testJID, ChatMessage{ID: "pic", Name: "Sari", Kind: "image", Media: note, Quote: "m0", At: now})
+	path := "/api/v1/inbox/" + c.s.auth.seal(testJID)
+	var got struct {
+		Messages []chatLine
+		More     bool
 	}
-	last := fmt.Sprint(chatsKept, "@g.us")
-	for i := range chatMessages + 5 {
-		c.add(last, ChatMessage{ID: fmt.Sprint("m", i)})
+	c.call("GET", path, "", &got, nil)
+	last := got.Messages[len(got.Messages)-1]
+	if len(got.Messages) != chatPage || !got.More || last.ID != "pic" || !last.Media || last.Reply == nil || last.Reply.Text != "pesan 0" {
+		t.Fatalf("newest page = %d, more %v, last %+v", len(got.Messages), got.More, last)
 	}
-	if c.add(last, ChatMessage{ID: "m60"}) {
-		t.Fatal("a repeated delivery was kept twice")
+	c.call("GET", fmt.Sprint(path, "?before=", got.Messages[0].Seq), "", &got, nil)
+	if len(got.Messages) != 6 || got.More || got.Messages[0].ID != "m0" {
+		t.Fatalf("older page = %d, more %v", len(got.Messages), got.More)
 	}
-	if list := c.messages(last); len(list) != chatMessages || list[0].ID != "m5" {
-		t.Fatalf("%d messages from %s", len(list), list[0].ID)
+	var found struct {
+		List []chatView
+		Days int
+	}
+	if c.call("GET", "/api/v1/inbox?text=pesan+12", "", &found, nil); len(found.List) != 1 || found.List[0].Last.ID != "m12" || found.Days != config.DefaultChatDays {
+		t.Fatalf("search = %+v", found)
+	}
+
+	res := c.request("GET", path+"/media/pic", "", nil)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Content-Disposition") != "" {
+		t.Fatalf("picture = %d %v", res.StatusCode, res.Header)
+	}
+	file = []byte("<html><script>alert(1)</script>")
+	if res := c.request("GET", path+"/media/pic", "", nil); res.Header.Get("Content-Type") != "application/octet-stream" || res.Header.Get("Content-Disposition") != "attachment" {
+		t.Fatalf("a page opens in the panel: %v", res.Header)
+	}
+	dead = commands.ErrMediaUnavailable
+	for _, id := range []string{"pic", "m1", "nope"} {
+		if res := c.request("GET", path+"/media/"+id, "", nil); res.StatusCode != 404 {
+			t.Fatalf("%s = %d", id, res.StatusCode)
+		}
+	}
+
+	c.s.Heard(testJID, ChatMessage{ID: "ancient", Kind: "text", Text: "x", At: now.AddDate(0, 0, -91)})
+	if err := c.s.purgeChats(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.s.opts.Chats.Message(t.Context(), testJID, now, "ancient"); err == nil {
+		t.Fatal("a message from 91 days ago is still kept")
+	}
+	if code, _ := c.call("POST", path+"/older", "", nil, nil); code != 503 {
+		t.Fatalf("asked a phone that is not there: %d", code)
+	}
+	rt := *c.s.runtime.Load()
+	rt.Older = func(ctx context.Context, chat string, before ChatMessage) error {
+		if chat != testJID || before.ID != "m0" {
+			t.Errorf("asked %s before %s", chat, before.ID)
+		}
+		_, err := c.s.HeardOlder(ctx, chat, []ChatMessage{{ID: "p1", Kind: "text", At: now.AddDate(0, 0, -1)}, {ID: "p0", Kind: "text", At: now.AddDate(0, 0, -91)}})
+		return err
+	}
+	c.s.Attach(rt)
+	if code, e := c.call("POST", path+"/older", "", nil, nil); code != 200 {
+		t.Fatalf("older = %d %s", code, e)
+	}
+	if c.call("GET", path+"?before=1", "", &got, nil); len(got.Messages) != 1 || got.Messages[0].ID != "p1" {
+		t.Fatalf("from the phone = %+v", got.Messages)
+	}
+	if code, e := c.call("DELETE", path, "", nil, nil); code != 200 {
+		t.Fatalf("forget = %d %s", code, e)
+	}
+	if c.call("GET", path, "", &got, nil); len(got.Messages) != 0 {
+		t.Fatalf("%d messages left", len(got.Messages))
 	}
 }
 
@@ -47,11 +121,12 @@ func TestChatReadAndAnswer(t *testing.T) {
 	c.s.Attach(rt)
 	c.s.Heard(testJID, ChatMessage{ID: "A1", Sender: testJID, Name: "Sari", Kind: "text", Text: "halo bot", At: time.Now()})
 
-	var chats []chatView
-	if code, e := c.call("GET", "/api/v1/inbox", "", &chats, nil); code != 200 || len(chats) != 1 || chats[0].Unread != 1 || chats[0].Last.Text != "halo bot" {
+	var inbox struct{ List []chatView }
+	code, e := c.call("GET", "/api/v1/inbox", "", &inbox, nil)
+	if chats := inbox.List; code != 200 || len(chats) != 1 || chats[0].Unread != 1 || chats[0].Last.Text != "halo bot" {
 		t.Fatalf("inbox = %d %s %+v", code, e, chats)
 	}
-	path := "/api/v1/inbox/" + chats[0].ID
+	path := "/api/v1/inbox/" + inbox.List[0].ID
 	var got struct{ Messages []chatLine }
 	for range 3 {
 		c.call("GET", path, "", &got, nil)

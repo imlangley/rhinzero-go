@@ -63,6 +63,14 @@ func olderThan(age time.Duration) func([]storedItem) []storedItem {
 	}
 }
 
+// stagedPrograms picks only the program files a release leaves behind: the
+// service itself uses other things in that folder to start.
+func stagedPrograms(entries []storedItem) []storedItem {
+	return olderThan(stagedAge)(slices.DeleteFunc(entries, func(e storedItem) bool {
+		return !strings.HasPrefix(e.Name, "rhinzero-") || !strings.HasSuffix(e.Name, ".bin")
+	}))
+}
+
 func (s *Server) areas() []area {
 	temp := area{id: "temp", dir: s.inside(cmp.Or(s.opts.Env.TempRoot, ".tmp")), label: "File sementara", hint: "Hanya yang lebih tua dari 24 jam."}
 	if filepath.IsLocal(temp.dir) { // a shared temp folder holds other programs' files
@@ -70,10 +78,10 @@ func (s *Server) areas() []area {
 	}
 	return []area{
 		{id: "session", dir: s.inside(cmp.Or(s.opts.Env.AuthDir, ".auth")), label: "Database dan sesi WhatsApp", hint: "Tidak pernah dihapus dari panel."},
-		{id: "data", dir: "data", label: "Stiker dan data bot", hint: "Stiker dihapus lewat halaman Stiker."},
+		{id: "data", dir: "data", label: "Stiker, chat, dan data bot", hint: "Stiker dihapus lewat halaman Stiker, chat lewat info chat."},
 		{id: "releases", dir: ".backups", label: "Cadangan rilis", hint: "Tiga yang terbaru selalu disisakan.",
 			clean: func(entries []storedItem) []storedItem { return entries[min(keepRelease, len(entries)):] }},
-		{id: "updates", dir: ".updates", label: "Sisa pembaruan", hint: "File program dari rilis yang sudah terpasang.", clean: olderThan(stagedAge)},
+		{id: "updates", dir: ".updates", label: "Sisa pembaruan", hint: "File program dari rilis yang sudah terpasang.", clean: stagedPrograms},
 		temp,
 		{id: "tools", dir: ".bin", label: "Program unduhan", hint: "Dipakai untuk mengunduh dan mengolah media."},
 		{id: "cookies", dir: ".cookies", label: "Cookie unduhan", hint: "Diatur lewat halaman Unduhan."},

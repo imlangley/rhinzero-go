@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +21,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestDemoServer serves the built panel with invented data for a look in a
@@ -92,12 +95,27 @@ func demoData(t *testing.T, s *Server) {
 		s.Heard(m.Chat, ChatMessage{ID: newID("x"), Quote: quote, Mine: true, Name: "Bot", Kind: map[bool]string{true: "image", false: "text"}[len(m.Media) > 0], Text: m.Text, At: time.Now()})
 		return nil
 	}
-	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}, Send: send})
+	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}, Send: send, Older: func(ctx context.Context, chat string, first ChatMessage) error {
+		time.AfterFunc(3*time.Second, func() {
+			_, err := s.HeardOlder(context.WithoutCancel(ctx), chat, []ChatMessage{{ID: newID("p"), Name: "Sari", Kind: "text", Text: "pesan lama dari HP", At: first.At.Add(-time.Hour)}})
+			t.Log("older", err)
+		})
+		return nil
+	}})
 	s.opts.Config.SetOnChange(func(_ string, _, after *config.FileConfig) { credits.SetPrices(after.Cfg.Prices) })
-	for i := range 90 {
+	var drawing bytes.Buffer
+	if err := png.Encode(&drawing, image.NewNRGBA(image.Rect(0, 0, 480, 300))); err != nil {
+		t.Fatal(err)
+	}
+	deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) { return drawing.Bytes(), "", nil }
+	note, err := proto.Marshal(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/v/a")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 400 {
 		chat := []string{testJID, "120363000000000001@g.us", "120363000000000002@g.us", "6281234007919@s.whatsapp.net"}[i%4]
 		s.Heard(chat, ChatMessage{ID: fmt.Sprint("d", i), Sender: testJID, Name: []string{"Sari", "Dewi Lestari", "Agus"}[i%3], Quote: map[bool]string{true: fmt.Sprint("d", i-8)}[i%9 == 0], Mine: i%5 == 4, Kind: []string{"text", "text", "image", "text", "view_once", "text", "sticker"}[i%7],
-			Text: []string{"halo bot", "tolong bikinin stiker dari foto ini ya, yang tulisannya di bawah", "", "ok makasih\nnanti gue coba lagi", "", "https://contoh.example/alamat-yang-panjang-sekali-tanpa-spasi-supaya-kelihatan-terpotong-atau-tidak", ""}[i%7], At: time.Now().Add(time.Duration(i-90) * time.Minute)})
+			Text: []string{"halo bot", "tolong bikinin stiker dari foto ini ya, yang tulisannya di bawah", "", "ok makasih\nnanti gue coba lagi", "", "https://contoh.example/alamat-yang-panjang-sekali-tanpa-spasi-supaya-kelihatan-terpotong-atau-tidak", ""}[i%7], At: time.Now().Add(time.Duration(i-400) * 20 * time.Minute), Media: map[bool][]byte{true: note}[i%7 == 2 || i%7 == 6]})
 	}
 	seedUsers(t, c)
 	demoContent(t, s, deps)

@@ -115,6 +115,9 @@ type NormalizeOptions struct {
 	// AllowFromMeCommands lets the bot's own messages run commands (e.g. .d)
 	// while all other loopback echoes still drop.
 	AllowFromMeCommands bool
+	// KeepFromMe returns the bot account's own messages too, for a reader that
+	// only shows them and never acts on them.
+	KeepFromMe bool
 }
 
 // Absolute http(s) URL scanner (v1: URL_REGEX_PRIMARY); trailing closing
@@ -369,7 +372,7 @@ func Normalize(evt *events.Message, opts NormalizeOptions) (Envelope, Decision, 
 	env.RawText = text
 
 	// Loopback: our own messages are noise unless self-commands are allowed.
-	if env.IsFromMe {
+	if env.IsFromMe && !opts.KeepFromMe {
 		if !opts.AllowFromMeCommands {
 			return Envelope{}, DecisionSkip, "from_me"
 		}

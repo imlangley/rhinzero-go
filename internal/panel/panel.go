@@ -29,6 +29,8 @@ type Options struct {
 	Env    config.Env
 	Config *config.Manager
 	DB     *store.DB
+	// Chats keeps the messages of the chat page; nil keeps them in memory.
+	Chats  *store.ChatLog
 	Logger *slog.Logger
 	// Root is the bot's working directory (storage, cookies, backups).
 	Root string
@@ -61,7 +63,7 @@ type Server struct {
 	runtime atomic.Pointer[Runtime]
 	replays *replayCache
 	groups  groupCache
-	recent  recentChats
+	views   chatViews
 	// snapshots holds each group's live state for a minute, by group id.
 	snapshots sync.Map
 	// overrides holds the commands switched off for every chat.
@@ -117,6 +119,11 @@ func New(opts Options) (*Server, error) {
 	a, err := newAuth(opts.Env, opts.DB)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Chats == nil {
+		if opts.Chats, err = store.OpenChatLog(context.Background(), ":memory:"); err != nil {
+			return nil, err
+		}
 	}
 	s := &Server{opts: opts, auth: a, hub: newHub(), started: time.Now(), replays: newReplayCache(), drawing: make(chan struct{}, 2), life: context.Background()}
 	s.stats = newRecorder(opts.DB, s.hub)
@@ -289,6 +296,7 @@ func (s *Server) watch(ctx context.Context) {
 			if now.Sub(sampled) >= sampleEvery {
 				sampled = now
 				warn("panel_health_sample_failed", s.sample(ctx, now))
+				warn("panel_chat_purge_failed", s.purgeChats(ctx, now))
 			}
 		}
 	}

@@ -81,7 +81,7 @@
     &:hover { @apply bg-fill; }
   }
   button.row { width: calc(100% + 2rem); }
-  .tag { @apply inline-flex items-center gap-1 rounded-full bg-fill px-2 py-0.5 text-[0.8125rem] leading-tight font-medium text-soft; }
+  .tag { @apply inline-flex shrink-0 items-center whitespace-nowrap gap-1 rounded-full bg-fill px-2 py-0.5 text-[0.8125rem] leading-tight font-medium text-soft; }
   .tag-good { @apply bg-tint text-good; }
   .tag-warn { @apply bg-warnbg text-warn; }
   .tag-bad { @apply bg-badbg text-bad; }

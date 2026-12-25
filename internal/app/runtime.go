@@ -537,6 +537,8 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 		case *events.Message:
 			a.autoRead(svc.Sender().MarkRead, evt)
 			_ = a.HandleInboundMessage(ctx, evt)
+		case *events.HistorySync:
+			a.panelOlder(ctx, evt)
 		case *events.Connected:
 			adapter.admins.reset()
 		case *events.JoinedGroup:
@@ -557,6 +559,30 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 			cancel()
 		}
 	})
+}
+
+// normalizeOptions tells ingest which words are commands.
+func (a *App) normalizeOptions(router *dispatch.Router) ingest.NormalizeOptions {
+	var prefixes []string
+	if a.ConfigMgr != nil {
+		prefixes = a.ConfigMgr.Snapshot().Cfg.Prefixes
+	}
+	// KnownCommand backs no-prefix mode: only a first token the frozen router
+	// actually serves becomes a command (v1 isKnownCommand, utils.js:256-257);
+	// an unknown plain word stays prose for the AI lane. nil prefixes ->
+	// ingest defaults to "."; an explicit empty list -> no-prefix mode.
+	var knownCommand func(string) bool
+	if router != nil {
+		knownCommand = func(token string) bool {
+			_, ok := router.Lookup(token)
+			return ok
+		}
+	}
+	return ingest.NormalizeOptions{
+		Prefixes:            prefixes,
+		KnownCommand:        knownCommand,
+		AllowFromMeCommands: true, // owner self-commands (.d) keep working
+	}
 }
 
 // autoRead fire-and-forgets a read receipt per v1 client.js:210 — gated on
@@ -629,33 +655,17 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 		return dispatch.ResultOK // filtered, not a dispatch failure
 	}
 
-	var prefixes []string
-	if a.ConfigMgr != nil {
-		prefixes = a.ConfigMgr.Snapshot().Cfg.Prefixes
-	}
-	// KnownCommand backs no-prefix mode: only a first token the frozen router
-	// actually serves becomes a command (v1 isKnownCommand, utils.js:256-257);
-	// an unknown plain word stays prose for the AI lane. nil prefixes ->
-	// ingest defaults to "."; an explicit empty list -> no-prefix mode.
-	var knownCommand func(string) bool
-	if router != nil {
-		knownCommand = func(token string) bool {
-			_, ok := router.Lookup(token)
-			return ok
-		}
-	}
 	// Normalize EXACTLY ONCE. ChatJID is canonical here, so the dedupe key is
 	// never Acquire( "", id).
-	env, decision, reason := ingest.Normalize(evt, ingest.NormalizeOptions{
-		Prefixes:            prefixes,
-		KnownCommand:        knownCommand,
-		AllowFromMeCommands: true, // owner self-commands (.d) keep working
-	})
+	env, decision, reason := ingest.Normalize(evt, a.normalizeOptions(router))
 	switch decision {
 	case ingest.DecisionError:
 		a.Logger.Warn("ingest_error", "reason", reason)
 		return dispatch.ResultFailed
 	case ingest.DecisionSkip:
+		if reason == "from_me" {
+			a.panelOwn(evt, router)
+		}
 		return dispatch.ResultOK // not actionable; not a dispatch failure
 	}
 	a.mu.Lock()
