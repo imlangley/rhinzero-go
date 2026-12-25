@@ -63,8 +63,14 @@ type Options struct {
 	// Logger for service events.
 	Logger *slog.Logger
 	// OnTerminal fires exactly once per terminal condition: "logged_out",
-	// "replaced" or "max_reconnect". The app layer exits/relaunches on it.
+	// "replaced", "max_reconnect" or "paired". The app layer exits/relaunches on it.
 	OnTerminal func(reason string)
+	// HistoryDays is how much history the phone is asked for when this number is
+	// linked, 0 for all it gives. It has no effect on a linked session.
+	HistoryDays int
+	// OnHistory keeps one part of the history the phone sends after linking. The
+	// next part is fetched when it returns, so only one is in memory.
+	OnHistory func(ctx context.Context, evt *events.HistorySync)
 	// CallPolicy resolves the live cfg.call {block, reject} (v1 index.js:637).
 	// Nil = never react to calls.
 	CallPolicy func() (block, reject bool)
@@ -339,6 +345,7 @@ func (s *Service) Boot(ctx context.Context) error {
 
 	// Android identity needs a fresh pair; unset env keeps the default web identity.
 	applyDeviceOverrides(s.opts.Env)
+	askFullHistory(s.opts.HistoryDays)
 
 	device, err := container.GetFirstDevice(s.rootCtx)
 	if err != nil {
@@ -355,6 +362,7 @@ func (s *Service) Boot(ctx context.Context) error {
 	}
 	client := whatsmeow.NewClient(device, &waLogger{s.opts.Logger})
 	client.UseRetryMessageStore = true
+	client.DisableLoginAutoReconnect = unpaired // see pairDone
 	if strings.EqualFold(s.opts.Env.DeviceBrowser, "smb_android") {
 		// Baileys #2782 pairs SMB Android using a Chrome-typed QR.
 		client.QRClientType = whatsmeow.PairClientChrome
@@ -464,6 +472,20 @@ func applyDeviceOverrides(env config.Env) {
 	}
 }
 
+// allHistoryDays is about the most a phone sends, by mautrix-whatsapp's notes.
+const allHistoryDays = 3 * 365
+
+// askFullHistory makes the next pairing ask for a year or more of messages
+// instead of about three months.
+func askFullHistory(days int) {
+	if days <= 0 {
+		days = allHistoryDays
+	}
+	store.DeviceProps.RequireFullSync = proto.Bool(true)
+	store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(uint32(min(days, allHistoryDays)))
+	store.DeviceProps.HistorySyncConfig.FullSyncSizeMbLimit = proto.Uint32(store.DeviceProps.HistorySyncConfig.GetStorageQuotaMb())
+}
+
 // needsPairing reports whether the stored device is genuinely unpaired. The
 // decision is the stored credential itself (device ID), not IsLoggedIn right
 // after ConnectContext: an existing device must never start the pairing
@@ -553,7 +575,10 @@ func (s *Service) Reconnect() error {
 	if client == nil || over {
 		return ErrNotReconnectable
 	}
-	if client.IsConnected() {
+	if pm := s.pairingManager(); pm != nil && !pm.isPaired() {
+		client.Disconnect() // whatsmeow only reconnects a linked session by itself
+		pm.Expire()
+	} else if client.IsConnected() {
 		client.ResetConnection()
 		return nil
 	}
@@ -563,25 +588,63 @@ func (s *Service) Reconnect() error {
 	return nil
 }
 
+// pairConfirmWait is how long WhatsApp gets to confirm a pairing.
+const pairConfirmWait = 10 * time.Second
+
+// pairDone starts the bot again once it is linked, so everything knows the new
+// account before its history arrives.
+func (s *Service) pairDone() {
+	if s.markTerminal(StateConnecting) && s.opts.OnTerminal != nil {
+		s.opts.OnTerminal("paired")
+	}
+}
+
 // ErrNotReconnectable means only a restart can bring this session back.
 var ErrNotReconnectable = errors.New("wa: session cannot reconnect")
 
+// pairWait bounds how long a new connection may take before a code is asked for.
+const pairWait = 20 * time.Second
+
+// PairCode asks for a link code on a new connection, so it works as long as
+// possible: about 160 seconds.
+func (s *Service) PairCode(ctx context.Context) error {
+	pm := s.pairingManager()
+	if pm == nil || pm.isPaired() {
+		return ErrNotReconnectable
+	}
+	select {
+	case <-pm.freshCh:
+	default:
+	}
+	if err := s.Reconnect(); err != nil {
+		return err
+	}
+	select {
+	case <-pm.freshCh: // the server is ready for a code once it has sent the QR
+	case <-time.After(pairWait):
+		return errors.New("wa: no answer from WhatsApp")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return pm.attemptCode(ctx)
+}
+
 // Pairing returns what the owner's phone needs to link this bot: a code or the
-// current QR text. Both are empty once paired.
-func (s *Service) Pairing() (code, qr string) {
+// current QR text. Both are empty when they ran out; waiting is false once paired.
+func (s *Service) Pairing() (code, qr string, waiting bool) {
 	pm := s.pairingManager()
 	if pm == nil {
-		return "", ""
+		return "", "", false
 	}
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if pm.paired {
-		return "", ""
+		return "", "", false
 	}
 	if pm.code != "" {
 		code = groupCode(pm.code)
 	}
-	return code, pm.lastQR
+	return code, pm.lastQR, true
 }
 
 // callBlockNotice is the neutral pre-block message. It deliberately does not
@@ -612,7 +675,16 @@ func (s *Service) handleEvent(evt any) {
 		s.opts.Logger.Info("wa_connected")
 
 	case *events.Disconnected:
+		if pm := s.pairingManager(); pm != nil && !pm.isPaired() {
+			pm.Expire()
+		}
 		s.superviseDisconnect()
+
+	case *events.HistorySync:
+		if s.opts.OnHistory != nil {
+			s.opts.OnHistory(s.rootCtx, e)
+		}
+		return
 
 	case *events.LoggedOut:
 		// Terminal: session can never resume. Notify FIRST (non-blocking, no
@@ -638,22 +710,32 @@ func (s *Service) handleEvent(evt any) {
 
 	case *events.QR:
 		// Bridge QR rotations to the pairing supervisor.
-		s.mu.Lock()
-		pm := s.pairMgr
-		s.mu.Unlock()
-		if pm != nil && len(e.Codes) > 0 {
-			pm.PushQR(e.Codes[0])
+		if pm := s.pairingManager(); pm != nil && len(e.Codes) > 0 {
+			s.setState(StatePairing)
+			pm.ShowQRs(s.rootCtx, e.Codes)
+		}
+
+	case *events.RotateADVSecret:
+		if pm := s.pairingManager(); pm != nil {
+			pm.SwapSecret(e.OldSecret, e.NewSecret)
 		}
 
 	case *events.PairSuccess:
-		// Genuine pairing completion: stop the pairing loop and let the real
-		// Connected event own the connected state.
+		// Genuine pairing completion. WhatsApp still has to confirm it, which
+		// it does by asking for a new connection.
 		s.opts.Logger.Info("wa_pair_success", "jid", e.ID.String())
 		if pm := s.pairingManager(); pm != nil {
 			pm.MarkPaired()
 		}
+		time.AfterFunc(pairConfirmWait, s.pairDone)
+
+	case *events.ManualLoginReconnect:
+		s.pairDone()
 
 	case *events.PairError:
+		if pm := s.pairingManager(); pm != nil {
+			pm.Expire() // whatsmeow closed the connection
+		}
 		s.opts.Logger.Warn("wa_pair_error", "err", fmt.Sprint(e.Error))
 
 	case *events.CallOffer:

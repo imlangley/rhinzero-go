@@ -525,7 +525,9 @@ func TestPairManagerCodeIssuedIsNotPaired(t *testing.T) {
 		Phone:      "628123456789",
 		CodeClient: stubCodeClient{code: "ABCD1234"},
 	})
-	pm.attemptCode(context.Background())
+	if err := pm.attemptCode(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if got := pm.Status(); got != "code_issued" {
 		t.Fatalf("status after code issuance = %q, want code_issued", got)
 	}

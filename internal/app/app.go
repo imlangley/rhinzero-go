@@ -413,6 +413,13 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			Env:        a.Env,
 			Logger:     a.Logger,
 			OnTerminal: a.notifyTerminal,
+			OnHistory:  a.panelHistory,
+			HistoryDays: func() int {
+				if a.ConfigMgr == nil {
+					return config.DefaultChatDays
+				}
+				return a.ConfigMgr.Snapshot().Cfg.KeepChatDays()
+			}(),
 			CallPolicy: func() (block, reject bool) {
 				if a.ConfigMgr == nil {
 					return false, false

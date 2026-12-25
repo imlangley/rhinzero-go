@@ -12,6 +12,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -174,4 +175,76 @@ func (a *App) sendFromPanel(ctx context.Context, m panel.ChatSend) error {
 		_, err = svc.Sender().SendText(ctx, to, m.Text)
 	}
 	return err
+}
+
+// panelHistory keeps one part of the history the phone sends after the bot is
+// linked. It may arrive before the commands are ready, which decide what to hide.
+func (a *App) panelHistory(ctx context.Context, evt *events.HistorySync) {
+	var svc *wa.Service
+	var router *dispatch.Router
+	for {
+		a.mu.Lock()
+		svc, router = a.WA, a.Router
+		a.mu.Unlock()
+		if svc != nil && router != nil {
+			break
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return
+		}
+	}
+	client := svc.Client()
+	if a.panel == nil || client == nil {
+		return
+	}
+	got, kept := 0, 0
+	for _, conv := range evt.Data.GetConversations() {
+		jid, err := types.ParseJID(conv.GetID())
+		if err != nil {
+			a.Logger.Warn("panel_history_bad_chat", "err", err)
+			continue
+		}
+		switch jid.Server {
+		case types.GroupServer, types.DefaultUserServer:
+		case types.HiddenUserServer: // private chats are kept under the phone number
+			if pn, err := types.ParseJID(conv.GetPnJID()); err == nil && pn.Server == types.DefaultUserServer {
+				jid = pn
+			} else if pn, err := client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+				jid = pn
+			}
+		default:
+			continue
+		}
+		n, err := a.panel.HeardHistory(ctx, jid.ToNonAD().String(), historyMessages(client, jid, conv.GetMessages(), a.normalizeOptions(router)))
+		if err != nil {
+			a.Logger.Warn("panel_history_not_kept", "err", err)
+		}
+		got, kept = got+len(conv.GetMessages()), kept+n
+	}
+	a.Logger.Info("panel_history", "type", evt.Data.GetSyncType().String(), "progress", evt.Data.GetProgress(), "chats", len(evt.Data.GetConversations()), "messages", got, "kept", kept)
+}
+
+// historyMessages reads one chat of a history sync, hiding the
+// same things as a message that arrives now.
+func historyMessages(client *whatsmeow.Client, chat types.JID, found []*waHistorySync.HistorySyncMsg, opts ingest.NormalizeOptions) []panel.ChatMessage {
+	opts.KeepFromMe = true
+	out := []panel.ChatMessage{}
+	for _, f := range found {
+		evt, err := client.ParseWebMessage(chat, f.GetMessage())
+		if err != nil || evt.Message == nil {
+			continue // a notice such as "joined the group" has no message
+		}
+		env, decision, _ := ingest.Normalize(evt, opts)
+		if decision != ingest.DecisionNext || env.Kind != ingest.KindMessage || env.MessageID == "" {
+			continue
+		}
+		m := heardMessage(env, evt.Message)
+		if m.Kind == "" && m.Text == "" {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }

@@ -117,4 +117,5 @@ its own rules:
 - View-once content and commands with credentials are stored without text or file.
 - Files are not stored, only what is needed to fetch them from WhatsApp again.
 - Not encrypted, and left out of release backups. Views are recorded in the audit log.
-- Starts when the bot first saw the chat; the phone does not send what came before.
+- Starts when the bot first saw the chat. Linking the number again also stores the history
+  the phone sends then, at most as far back as messages are kept.

@@ -53,6 +53,33 @@ type ChatSend struct {
 	Quote *ChatMessage
 }
 
+// HeardHistory keeps messages the phone sent after linking that are still
+// within the time the owner chose, and returns how many were new.
+func (s *Server) HeardHistory(ctx context.Context, chat string, list []ChatMessage) (int, error) {
+	now := time.Now()
+	keep := s.keepFrom(now)
+	kept := make([]ChatMessage, 0, len(list))
+	for _, m := range list {
+		if m.At.Before(keep) || (!m.Expires.IsZero() && m.Expires.Before(now)) {
+			continue
+		}
+		kept = append(kept, shorten(m))
+	}
+	if len(kept) == 0 {
+		return 0, nil
+	}
+	n, err := s.opts.Chats.AddHistory(ctx, chat, kept)
+	s.history.Add(int64(n))
+	return n, err
+}
+
+func shorten(m ChatMessage) ChatMessage {
+	if len(m.Text) > chatTextBytes {
+		m.Text = strings.ToValidUTF8(m.Text[:chatTextBytes], "") + "…"
+	}
+	return m
+}
+
 // chatViews remembers which chats a session opened lately.
 type chatViews struct {
 	mu     sync.Mutex
@@ -61,9 +88,7 @@ type chatViews struct {
 
 // Heard keeps one message for the chat page.
 func (s *Server) Heard(chat string, m ChatMessage) {
-	if len(m.Text) > chatTextBytes {
-		m.Text = strings.ToValidUTF8(m.Text[:chatTextBytes], "") + "…"
-	}
+	m = shorten(m)
 	ctx, cancel := context.WithTimeout(context.Background(), chatWriteBound)
 	defer cancel()
 	added, err := s.opts.Chats.Add(ctx, chat, m)

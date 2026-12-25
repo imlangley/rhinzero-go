@@ -362,6 +362,10 @@ export interface WhatsApp {
   changes: { at: number; state: string }[];
   code: string;
   qr: boolean;
+  /** The bot is not linked to a phone yet. */
+  waiting: boolean;
+  /** Messages the phone sent after linking, since the bot started. */
+  history: number;
 }
 
 /** How one item of a change to many went. */

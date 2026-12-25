@@ -64,6 +64,7 @@ type Server struct {
 	replays *replayCache
 	groups  groupCache
 	views   chatViews
+	history atomic.Int64 // messages the phone sent since this start
 	// snapshots holds each group's live state for a minute, by group id.
 	snapshots sync.Map
 	// overrides holds the commands switched off for every chat.

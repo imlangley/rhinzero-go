@@ -1,12 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -153,6 +155,82 @@ func (l *ChatLog) Add(ctx context.Context, chat string, m ChatMessage) (added bo
 	return added && err == nil, err
 }
 
+// AddHistory puts messages from the phone, in any order, where they belong in
+// time and returns how many were new. They do not count as unread.
+func (l *ChatLog) AddHistory(ctx context.Context, chat string, list []ChatMessage) (added int, err error) {
+	err = l.tx(ctx, func(tx *sql.Tx) error {
+		var seq int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(seq), 0) FROM messages`).Scan(&seq); err != nil {
+			return err
+		}
+		seq = min(seq, 0) // history counts down from -1
+		for _, m := range slices.SortedStableFunc(slices.Values(list), func(x, y ChatMessage) int { return y.At.Compare(x.At) }) {
+			res, err := tx.ExecContext(ctx, insertMessage, seq-1, chat, m.ID, m.Sender, m.Name, m.Mine, m.Kind, m.Text, m.Quote, m.At.UnixMilli(), expiry(m), m.Media)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n > 0 {
+				seq--
+				added++
+			}
+		}
+		if added == 0 {
+			return nil
+		}
+		if err := sortChat(ctx, tx, chat); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO chats (chat, last, unread) SELECT ?1, MAX(seq), 0 FROM messages WHERE chat = ?1
+			ON CONFLICT (chat) DO UPDATE SET last = excluded.last`, chat)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+// sortChat hands the places a chat has to its messages by time, for history
+// that falls between messages already kept.
+func sortChat(ctx context.Context, tx *sql.Tx, chat string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT seq, at FROM messages WHERE chat = ? ORDER BY seq`, chat)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type place struct{ seq, at int64 }
+	var places []place
+	for rows.Next() {
+		var p place
+		if err := rows.Scan(&p.seq, &p.at); err != nil {
+			return err
+		}
+		places = append(places, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	byTime := slices.SortedStableFunc(slices.Values(places), func(x, y place) int { return cmp.Compare(x.at, y.at) })
+	const aside = int64(1) << 60 // out of the way first, as a place holds one message
+	for _, back := range []bool{false, true} {
+		for i, p := range byTime {
+			from, to := p.seq, places[i].seq-aside
+			if from == places[i].seq {
+				continue
+			}
+			if back {
+				from, to = to, places[i].seq
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET seq = ? WHERE seq = ?`, to, from); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // alive leaves out disappearing messages whose time is up.
 const (
 	alive       = `(m.expires = 0 OR m.expires > ?)`
@@ -195,20 +273,20 @@ func (l *ChatLog) summaries(ctx context.Context, query string, args ...any) ([]C
 func (l *ChatLog) Chats(ctx context.Context, now time.Time, limit int) ([]ChatSummary, error) {
 	return l.summaries(ctx, `SELECT c.chat, c.unread, `+messageCols+` FROM chats c JOIN messages m ON m.seq =
 		(SELECT m.seq FROM messages m WHERE m.chat = c.chat AND `+alive+` ORDER BY m.seq DESC LIMIT 1)
-		ORDER BY c.last DESC LIMIT ?`, now.UnixMilli(), limit)
+		ORDER BY m.at DESC, m.seq DESC LIMIT ?`, now.UnixMilli(), limit)
 }
 
 // Search finds messages holding text in any chat, the newest first.
 func (l *ChatLog) Search(ctx context.Context, now time.Time, text string, limit int) ([]ChatSummary, error) {
 	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text) + "%"
 	return l.summaries(ctx, `SELECT m.chat, 0, `+messageCols+` FROM messages m WHERE m.text LIKE ? ESCAPE '\' AND `+alive+`
-		ORDER BY m.seq DESC LIMIT ?`, like, now.UnixMilli(), limit)
+		ORDER BY m.at DESC, m.seq DESC LIMIT ?`, like, now.UnixMilli(), limit)
 }
 
 // Page returns up to limit messages of a chat before seq (0 is the newest),
 // oldest first, each with the message it answers.
 func (l *ChatLog) Page(ctx context.Context, chat string, now time.Time, before int64, limit int) ([]ChatMessage, error) {
-	if before <= 0 {
+	if before == 0 {
 		before = 1<<63 - 1
 	}
 	found, err := l.summaries(ctx, `SELECT m.chat, 0, `+messageCols+` FROM messages m WHERE m.chat = ? AND m.seq < ? AND `+alive+`

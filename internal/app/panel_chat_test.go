@@ -6,7 +6,11 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/panel"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -46,5 +50,28 @@ func TestPanelChatKeepsTheWayToAFile(t *testing.T) {
 	wrapped := &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: photo}}
 	if m := heardMessage(ingest.Envelope{Timestamp: at}, wrapped); m.Media != nil || m.Text != "" {
 		t.Fatalf("a view-once photo was kept: %+v", m)
+	}
+}
+
+func TestHistoryHidesWhatNewMessagesHide(t *testing.T) {
+	chat := types.NewJID("6281200000001", types.DefaultUserServer)
+	entry := func(id string, at uint64, mine bool, msg *waE2E.Message) *waHistorySync.HistorySyncMsg {
+		return &waHistorySync.HistorySyncMsg{Message: &waWeb.WebMessageInfo{MessageTimestamp: &at, Message: msg,
+			Key: &waCommon.MessageKey{ID: &id, FromMe: &mine, RemoteJID: proto.String(chat.String())}}}
+	}
+	words := func(s string) *waE2E.Message { return &waE2E.Message{Conversation: proto.String(s)} }
+	photo := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("rahasia"), DirectPath: proto.String("/v/a"), ViewOnce: proto.Bool(true)}}
+	list := historyMessages(fakeClientWithOwnIDs("6281200000009@s.whatsapp.net", "99@lid"), chat, []*waHistorySync.HistorySyncMsg{
+		entry("a", 100, false, words("halo")),
+		entry("d", 400, true, words("hai")),
+		entry("b", 200, false, words(".cekapikey abc")),
+		entry("c", 300, false, &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: photo}}),
+		entry("e", 500, false, nil),
+	}, ingest.NormalizeOptions{Prefixes: []string{"."}, AllowFromMeCommands: true})
+	if len(list) != 4 || list[0].Text != "halo" || list[1].ID != "d" || !list[1].Mine || list[1].Name != "Bot" {
+		t.Fatalf("list = %+v", list)
+	}
+	if key, once := list[2], list[3]; once.Kind != "view_once" || once.Text != "" || once.Media != nil || key.Kind != "hidden" || key.Text != "" {
+		t.Fatalf("shown: %+v %+v", once, key)
 	}
 }

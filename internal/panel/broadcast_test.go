@@ -142,8 +142,11 @@ type fakeSession struct {
 	n    int
 }
 
-func (f *fakeSession) Reconnect() error           { f.n++; return f.err }
-func (f *fakeSession) Pairing() (code, qr string) { return f.code, f.qr }
+func (f *fakeSession) Reconnect() error { f.n++; return f.err }
+func (f *fakeSession) Pairing() (code, qr string, waiting bool) {
+	return f.code, f.qr, true
+}
+func (f *fakeSession) PairCode(context.Context) error { return f.err }
 
 func TestReconnectPairingAndRestart(t *testing.T) {
 	ses := &fakeSession{code: "ABCD-EFGH", qr: "teks-qr-rahasia"}
@@ -174,6 +177,9 @@ func TestReconnectPairingAndRestart(t *testing.T) {
 		ses.err = tt.err
 		if code, _ := c.call("POST", "/api/v1/whatsapp/reconnect", "", nil, nil); code != tt.code {
 			t.Fatalf("reconnect with %v = %d", tt.err, code)
+		}
+		if code, _ := c.call("POST", "/api/v1/whatsapp/code", "", nil, nil); code != tt.code {
+			t.Fatalf("link code with %v = %d", tt.err, code)
 		}
 	}
 	for i, want := range []int{200, 200, 409} {

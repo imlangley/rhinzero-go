@@ -81,6 +81,7 @@ const names: Record<string, string> = {
   'broadcast.list': 'Daftar grup disimpan',
   'broadcast.list_delete': 'Daftar grup dihapus',
   'broadcast.stop': 'Siaran dihentikan',
+  'whatsapp.code': 'Kode tautan WhatsApp diminta',
   'whatsapp.reconnect': 'WhatsApp disambungkan ulang',
   'bot.restart': 'Bot direstart',
   settings: 'Setelan bot diubah',

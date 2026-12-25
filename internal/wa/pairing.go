@@ -14,7 +14,9 @@ package wa
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -50,6 +52,8 @@ type PairManager struct {
 	status   string // "requesting_code" | "rate_limited_qr_fallback" | "qr_only" | "code_issued" | "paired"
 	code     string // last server-minted pairing code (display only)
 	lastQR   string
+	secrets  [][2]string        // replaced secrets, old then new, for codes still to be shown
+	stopQRs  context.CancelFunc // ends the current rotation
 	qrWrites int
 	attempts int
 	stopped  bool
@@ -60,6 +64,79 @@ type PairManager struct {
 	// be reported as logged in.
 	pairedOnce sync.Once
 	pairedCh   chan struct{}
+	freshCh    chan struct{} // a new connection brought new QR codes
+}
+
+// How long WhatsApp shows the first QR code of a connection, and each next one.
+const (
+	firstQRTime = 60 * time.Second
+	nextQRTime  = 20 * time.Second
+)
+
+// ShowQRs shows the codes of one connection in turn. When they run out the
+// connection ends as well, so neither a QR nor a link code works any more.
+func (p *PairManager) ShowQRs(ctx context.Context, codes []string) {
+	p.showQRs(ctx, codes, firstQRTime, nextQRTime)
+}
+
+func (p *PairManager) showQRs(ctx context.Context, codes []string, first, next time.Duration) {
+	ctx, cancel := context.WithCancel(ctx)
+	p.mu.Lock()
+	if p.stopQRs != nil {
+		p.stopQRs()
+	}
+	p.stopQRs, p.secrets = cancel, nil
+	p.mu.Unlock()
+	select {
+	case p.freshCh <- struct{}{}:
+	default:
+	}
+	go func() {
+		defer cancel()
+		wait := first
+		for _, code := range codes {
+			p.PushQR(p.withSecret(code))
+			select {
+			case <-time.After(wait):
+			case <-p.pairedCh:
+				return
+			case <-ctx.Done():
+				return
+			}
+			wait = next
+		}
+		p.Expire()
+	}()
+}
+
+// Expire takes away a QR and a link code that no longer work.
+func (p *PairManager) Expire() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopQRs != nil {
+		p.stopQRs()
+	}
+	p.code, p.lastQR = "", ""
+}
+
+// SwapSecret follows WhatsApp replacing the secret inside the codes.
+func (p *PairManager) SwapSecret(old, now string) {
+	p.mu.Lock()
+	p.secrets = append(p.secrets, [2]string{old, now})
+	shown := p.lastQR
+	p.mu.Unlock()
+	if shown != "" {
+		p.PushQR(p.withSecret(shown))
+	}
+}
+
+func (p *PairManager) withSecret(code string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, s := range p.secrets {
+		code = strings.ReplaceAll(code, s[0], s[1])
+	}
+	return code
 }
 
 // MarkPaired records a genuine PairSuccess and stops the pairing loop. Safe to
@@ -95,7 +172,7 @@ func NewPairManager(opts PairOptions) *PairManager {
 	if opts.RetryMax <= 0 {
 		opts.RetryMax = 8
 	}
-	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting", pairedCh: make(chan struct{})}
+	return &PairManager{opts: opts, qrCh: make(chan string, 8), status: "starting", pairedCh: make(chan struct{}), freshCh: make(chan struct{}, 1)}
 }
 
 // PushQR delivers a fresh QR payload (called from the event bridge).
@@ -157,7 +234,7 @@ func (p *PairManager) Run(ctx context.Context) {
 	var retryTimer *time.Timer
 	var retryC <-chan time.Time
 	if mode == "code" && p.opts.Phone != "" {
-		p.attemptCode(ctx)
+		_ = p.attemptCode(ctx) // logged; the QR stays
 		if p.Status() == "rate_limited_qr_fallback" {
 			retryTimer = time.NewTimer(p.opts.RetryInterval)
 			retryC = retryTimer.C
@@ -182,7 +259,7 @@ func (p *PairManager) Run(ctx context.Context) {
 				p.writeQR(qr)
 			default:
 			}
-			p.attemptCode(ctx)
+			_ = p.attemptCode(ctx) // logged; the QR stays
 			p.mu.Lock()
 			// RetryMax caps the retries after the initial request:
 			// total attempts <= 1 + RetryMax.
@@ -211,21 +288,21 @@ func (p *PairManager) Run(ctx context.Context) {
 
 // attemptCode requests a link code once, classifying rate limits (429 → QR
 // fallback) and hard failures (log + QR stays available).
-func (p *PairManager) attemptCode(ctx context.Context) {
+func (p *PairManager) attemptCode(ctx context.Context) error {
 	if p.isPaired() {
 		// A genuine PairSuccess already landed: never request a code the phone
 		// no longer needs, and never rewrite the paired status.
-		return
+		return nil
 	}
 	if p.opts.Phone == "" {
 		p.opts.Logger.Warn("pairing_code_skipped", "reason", "WA_PHONE_NUMBER not set")
 		p.setStatus("qr_only")
-		return
+		return errNoPairPhone
 	}
 	if p.opts.CodeClient == nil {
 		p.opts.Logger.Warn("pairing_code_skipped", "reason", "no code transport")
 		p.setStatus("qr_only")
-		return
+		return errors.New("wa: no code transport")
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -250,7 +327,10 @@ func (p *PairManager) attemptCode(ctx context.Context) {
 	default:
 		p.opts.Logger.Info("pairing_code_skipped", "reason", err.Error())
 	}
+	return err
 }
+
+var errNoPairPhone = errors.New("wa: WA_PHONE_NUMBER is not set")
 
 // isPaired reports whether a genuine PairSuccess has been recorded.
 func (p *PairManager) isPaired() bool {

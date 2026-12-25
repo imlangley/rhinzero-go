@@ -137,3 +137,59 @@ func TestChatLogJoinsAChatSplitByDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestChatLogPutsHistoryInOrder(t *testing.T) {
+	ctx, now := t.Context(), time.Now().Truncate(time.Second)
+	l, err := OpenChatLog(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	msg := func(id string, minutes int) ChatMessage {
+		return ChatMessage{ID: id, Kind: "text", Text: id, At: now.Add(time.Duration(minutes) * time.Minute)}
+	}
+	for _, m := range []ChatMessage{msg("live1", -60), msg("live2", -10)} {
+		if _, err := l.Add(ctx, "a", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.Add(ctx, "b", msg("other", -5)); err != nil {
+		t.Fatal(err)
+	}
+	add := func(chat string, want int, list ...ChatMessage) {
+		t.Helper()
+		if n, err := l.AddHistory(ctx, chat, list); err != nil || n != want {
+			t.Fatalf("added %d, %v; want %d", n, err, want)
+		}
+	}
+	add("a", 3, msg("missed", -30), msg("live1", -60), msg("old2", -90), msg("old1", -120)) // the bot was off for one
+	add("a", 1, msg("older", -300))
+	add("a", 0, msg("older", -300))
+	add("new", 1, msg("n", -7))
+
+	var got []string
+	for before := int64(0); ; { // page by page, also past the ones below zero
+		page, err := l.Page(ctx, "a", now, before, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		got = append([]string{page[0].ID, page[len(page)-1].ID}, got...)
+		before = page[0].Seq
+	}
+	if s := fmt.Sprint(got); s != "[older old1 old2 live1 missed live2]" {
+		t.Fatalf("order = %s", s)
+	}
+	chats, err := l.Chats(ctx, now, 10)
+	if err != nil || len(chats) != 3 || chats[0].Chat != "b" || chats[1].Chat != "new" || chats[1].Unread != 0 || chats[2].Last.ID != "live2" || chats[2].Unread != 2 {
+		t.Fatalf("chats = %+v, %v", chats, err)
+	}
+	if added, err := l.Add(ctx, "a", msg("next", 0)); err != nil || !added {
+		t.Fatalf("a new message = %v, %v", added, err)
+	}
+	if page, _ := l.Page(ctx, "a", now, 0, 1); page[0].ID != "next" {
+		t.Fatalf("newest = %+v", page)
+	}
+}

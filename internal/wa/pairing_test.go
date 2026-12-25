@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow/store"
 )
 
 // fakeCodeClient is a scriptable CodeClient.
@@ -340,5 +342,49 @@ func TestPairRetainsInitialQRBeforeRun(t *testing.T) {
 	}
 	if _, err := os.Stat(opts.QRPNGPath); err != nil {
 		t.Fatalf("QR PNG missing for the pre-Run rotation: %v", err)
+	}
+}
+
+func TestPairQRsTakeTurnsAndExpire(t *testing.T) {
+	p := NewPairManager(PairOptions{Mode: "qr"})
+
+	take := func() string {
+		select {
+		case qr := <-p.qrCh:
+			return qr
+		case <-time.After(2 * time.Second):
+			t.Fatal("no QR came")
+			return ""
+		}
+	}
+	p.showQRs(t.Context(), []string{"one,old", "two,old"}, 300*time.Millisecond, 30*time.Millisecond)
+	first := take()
+	p.mu.Lock()
+	p.code, p.lastQR = "ABCDEFGH", first
+	p.mu.Unlock()
+	p.SwapSecret("old", "new")
+	if got := []string{take(), take()}; got[0] != "one,new" || got[1] != "two,new" {
+		t.Fatalf("after a new secret = %v", got)
+	}
+	s := &Service{pairMgr: p}
+	deadline := time.Now().Add(2 * time.Second)
+	for code, qr, _ := s.Pairing(); code+qr != ""; code, qr, _ = s.Pairing() {
+		if time.Now().After(deadline) {
+			t.Fatalf("still shown: %q %q", code, qr)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if _, _, waiting := s.Pairing(); !waiting {
+		t.Fatal("not waiting to be linked any more")
+	}
+}
+
+func TestLinkingAsksForAllHistoryKept(t *testing.T) {
+	for days, want := range map[int]uint32{0: allHistoryDays, 90: 90, 9999: allHistoryDays} {
+		askFullHistory(days)
+		cfg := store.DeviceProps.GetHistorySyncConfig()
+		if !store.DeviceProps.GetRequireFullSync() || cfg.GetFullSyncDaysLimit() != want || cfg.GetFullSyncSizeMbLimit() == 0 || cfg.GetStorageQuotaMb() == 0 {
+			t.Fatalf("%d days = %+v", days, cfg)
+		}
 	}
 }
