@@ -59,7 +59,7 @@ var commandTutorials = func() map[string][]string {
 	for _, n := range strings.Fields("pinstik safebooru danbooru") {
 		m[n] = []string{n + " <kata kunci>"}
 	}
-	for _, n := range strings.Fields("remini enhance removebg objectdetection img2prompt ocr deskripsikan colorize unblur clay zombie pinkgreen") {
+	for _, n := range strings.Fields("hd removebg objectdetection img2prompt ocr deskripsikan colorize unblur clay zombie pinkgreen") {
 		m[n] = []string{n + " (balas gambar)"}
 	}
 	for _, n := range strings.Fields("vhd kompresvideo") {

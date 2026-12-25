@@ -26,7 +26,7 @@ const (
 	MaxDecodeBytes          = 16 << 20
 	MaxConvertBytes         = 64 << 20
 	MaxProviderStreamBytes  = 8 << 20
-	MaxMediaToolBytes       = 16 << 20
+	MaxMediaToolBytes       = 32 << 20
 	MaxAnimeBytes           = 8 << 20
 	MaxVisionBytes          = 8 << 20
 	MaxAITurnBytes          = 16 << 20

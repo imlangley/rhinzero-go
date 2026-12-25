@@ -140,7 +140,6 @@ func localBenchActionFixtures() map[string]string {
 		"resetwarn":              `{"target":"628111111111"}`,
 		"warnlist":               `{}`,
 		"memory":                 `{}`,
-		"enhance":                `{"mode":"phox2"}`,
 		"triggered":              `{}`,
 		"pack":                   `{"op":"list"}`,
 		"burik":                  `{}`,
@@ -189,8 +188,8 @@ func TestLocalActionBenchFixtureCoverage(t *testing.T) {
 			legacyOffered++
 		}
 	}
-	if legacyOffered != 86 {
-		t.Fatalf("offered bot descriptors = %d, want 86", legacyOffered)
+	if legacyOffered != 85 {
+		t.Fatalf("offered bot descriptors = %d, want 85", legacyOffered)
 	}
 	if len(fixtures) != len(offered) {
 		t.Fatalf("fixture count = %d, offered = %d", len(fixtures), len(offered))

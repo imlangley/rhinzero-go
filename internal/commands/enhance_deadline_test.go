@@ -14,8 +14,7 @@ import (
 // the 190 seconds the edit gets, whichever command asks for it.
 func TestImageEditCommandsGetTheFullEditTimeout(t *testing.T) {
 	for name, cmd := range map[string]func(*mediaToolsRegistry) dispatch.HandlerFunc{
-		"enhance":  (*mediaToolsRegistry).enhanceCmd,
-		"remini":   (*mediaToolsRegistry).reminiCmd,
+		"hd":       (*mediaToolsRegistry).hdCmd,
 		"removebg": (*mediaToolsRegistry).removeBgCmd,
 	} {
 		t.Run(name, func(t *testing.T) { checkEditTimeout(t, name, cmd) })

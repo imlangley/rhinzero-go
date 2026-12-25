@@ -62,8 +62,8 @@ func TestAIParityActionManifestComplete(t *testing.T) {
 		want = append(want, source)
 	}
 
-	if len(All()) != 87+len(rhinapiExpectedCommands) {
-		t.Fatalf("manifest size = %d, want 87 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
+	if len(All()) != 86+len(rhinapiExpectedCommands) {
+		t.Fatalf("manifest size = %d, want 86 bot + %d approved RhinAPI actions", len(All()), len(rhinapiExpectedCommands))
 	}
 	for source, command := range rhinapiExpectedCommands {
 		d, ok := lookupDescriptor(source)
@@ -272,7 +272,8 @@ func TestAIParityActionBuildRemainingFamilies(t *testing.T) {
 		{"whatmusic", `{}`, "whatmusic", ""},
 		{"objectdetection", `{}`, "objectdetection", ""},
 		{"img2prompt", `{}`, "img2prompt", ""},
-		{"remini", `{}`, "remini", ""},
+		{"remini", `{}`, "hd", ""},
+		{"remini", `{"mode":"phox4"}`, "hd", "phox4"},
 		{"animesearch", `{}`, "animesearch", ""},
 		{"pinsticker", `{"args":"cat"}`, "pinstik", "cat"},
 		{"textdoc", `{"args":"hello"}`, "textdoc", "hello"},

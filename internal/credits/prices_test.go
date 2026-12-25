@@ -10,11 +10,11 @@ import (
 func TestOwnPricesReplaceOnlyValidEntries(t *testing.T) {
 	t.Cleanup(func() { SetPrices(nil) })
 	SetPrices(&config.PriceCfg{
-		Commands: map[string]int{"txt2img": 50, "gtts": 0, "remini": -1, "menu": 9, "ai_confirm": 9, "play": 7},
+		Commands: map[string]int{"txt2img": 50, "gtts": 0, "hd": -1, "menu": 9, "ai_confirm": 9, "play": 7},
 		Plans:    map[string]config.PlanPrice{"lite": {Limit: 300, Price: 12000}, "pro": {Limit: 0, Price: 1}, "owner": {Limit: 5}},
 		Topups:   map[string]config.TopupPrice{"mini": {Credit: 300, Price: 6000}, "lain": {Credit: 1}},
 	})
-	for name, want := range map[string]int{"txt2img": 50, "gtts": 0, "remini": 8, "menu": 0, "ai_confirm": 0, "play": 7, "baru": 1} {
+	for name, want := range map[string]int{"txt2img": 50, "gtts": 0, "hd": 8, "menu": 0, "ai_confirm": 0, "play": 7, "baru": 1} {
 		if got := CommandCost(name); got.Cost != want || got.ExemptReadOnly != (want == 0) {
 			t.Errorf("%s = %+v, want %d", name, got, want)
 		}

@@ -41,8 +41,6 @@ func groupMediaActions() []Descriptor {
 
 		action("memory", "memory", "Show what the bot remembers about the sender (private chat only).", inPrivate, fixedArgs(""), msgField()),
 
-		action("enhance", "enhance", "Upscale an attached/quoted image with a chosen mode; use remini when the user names no mode.", mediaKind("image"), argsFrom("mode"),
-			msgField(), enumField("mode", "pho=photo ani=anime std=standard cf=face text=text", true, "phox2", "phox4", "anix2", "anix4", "stdx2", "stdx4", "cf", "text")),
 		action("triggered", "triggered", "Make a shaking TRIGGERED sticker from an attached/quoted image.", mediaKind("image"), fixedArgs(""), msgField()),
 		action("swm", "swm", "Make a sticker with a custom pack name from attached/quoted media.", mediaKind("image", "sticker", "video"), argsFrom("pack"),
 			msgField(), boundedText("pack", "sticker pack name", true, 100)),

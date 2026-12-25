@@ -37,7 +37,7 @@ import (
 )
 
 // Includes four manual warning commands and the hidden confirmation route.
-const localExpectedRouteCount = 235
+const localExpectedRouteCount = 234
 
 // localBenchHarness is the benchmark-side equivalent of newHarness: it uses
 // testing.TB (the test harness helpers take *testing.T) and keeps every write in
@@ -1083,7 +1083,7 @@ func localRouteCoverage(name string) (string, bool) {
 		return "provider/network/host-tool boundary; group WA mutation/list requires adapter", true
 	case "getpp", "getppgc", "inviteinfo", "upswgc":
 		return "provider/network/host-tool boundary; WA profile/invite fetch not invoked", true
-	case "remini", "enhance", "vhd", "removebg", "objectdetection", "img2prompt", "whatmusic", "transcribe", "ngl", "brat", "bratv", "pinkgreen":
+	case "hd", "vhd", "removebg", "objectdetection", "img2prompt", "whatmusic", "transcribe", "ngl", "brat", "bratv", "pinkgreen":
 		return "provider/network/host-tool boundary; provider/ffmpeg media call not invoked", true
 	case "qc", "iqc":
 		return "shared quote.RenderImage + image-to-sticker; previous qc media timing predates dynamic crop; focused framing tests pass, new timing not measured; WA send boundary", true

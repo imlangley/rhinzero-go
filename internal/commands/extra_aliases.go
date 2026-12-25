@@ -14,7 +14,7 @@ var extraAliases = map[string][]string{
 	"imageedit":       {"editgambar", "editfoto"},
 	"deskripsikan":    {"describe", "jelaskangambar"},
 	"removebg":        {"nobg", "hapusbg", "hapuslatar"},
-	"remini":          {"hdr", "jernihkan", "hdin"},
+	"hd":              {"hdr", "jernihkan", "hdin"},
 	"unblur":          {"deblur", "perjelas"},
 	"colorize":        {"warnai"},
 	"emojimix":        {"mixemoji", "emomix"},

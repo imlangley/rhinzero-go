@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +58,10 @@ func ensureThumbnail(ctx context.Context, spec MediaSpec) (MediaSpec, error) {
 	)
 	switch spec.Kind {
 	case MediaKindImage:
+		// Opening a huge image takes too much memory: it goes without a preview.
+		if int64(spec.width)*int64(spec.height) > maxImagePixels {
+			return spec, nil
+		}
 		thumb, err = imageThumbnailJPEG(spec.Data)
 	case MediaKindVideo:
 		thumb, err = videoThumbnailJPEG(ctx, spec.Data)
@@ -77,7 +82,7 @@ func ensureThumbnail(ctx context.Context, spec MediaSpec) (MediaSpec, error) {
 // imageThumbnailJPEG re-encodes a bounded still into a small JPEG. The source
 // bytes stay untouched; only the preview is produced here.
 func imageThumbnailJPEG(data []byte) ([]byte, error) {
-	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), maxImageDimension)
+	img, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), math.MaxInt)
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}

@@ -36,8 +36,8 @@ func TestAIParityCommandBridgeManifestTools(t *testing.T) {
 		return ai.ToolResult{Content: "ok"}, nil
 	})
 	// 94 bot actions + 52 approved RhinAPI actions, minus native memory_save.
-	if len(tools) != 137 {
-		t.Fatalf("tools = %d, want 137", len(tools))
+	if len(tools) != 136 {
+		t.Fatalf("tools = %d, want 136", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {

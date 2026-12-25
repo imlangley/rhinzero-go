@@ -46,7 +46,7 @@ func TestAIParityMediaAliasDispatchMatrix(t *testing.T) {
 		kind            ingest.MediaKind
 		cost            int64
 	}{
-		{"remini hd", "image", ingest.MediaImage, 8},
+		{"hd remini enhance upscale", "image", ingest.MediaImage, 8},
 		{"removebg rbg rmbg", "image", ingest.MediaImage, 8},
 		{"objectdetection", "image", ingest.MediaImage, 5},
 		{"img2prompt tomprompt imgtoprompt imagetoprompt image2prompt", "text", ingest.MediaImage, 1},

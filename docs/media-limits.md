@@ -31,7 +31,8 @@ menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 | API downloader dan galeri | 200 MB per file | API membaca satu hasil ke RAM. Galeri dapat menampung banyak file di disk; fallback ke yt-dlp tetap memakai batas galeri. Bila sebagian file terlalu besar, hanya file yang lolos dikirim. |
 | Konversi FFmpeg | Input 64 MiB, hasil 100 MB | Input dapat hidup bersama decoder dan hasil. Batasi juga dimensi sebelum decode. |
 | Filter, cwebp | 16 MiB | Salinan input dan frame hasil decode; jalur stiker dapat memakai FFmpeg bila input terlalu besar untuk cwebp. |
-| Gambar | 33.554.432 piksel maksimum; beberapa decoder lebih ketat | Byte terkompresi tidak membatasi alokasi frame. |
+| Alat gambar RhinAPI (`.hd`, `.removebg`, edit) | 32 MiB input, 32 MiB hasil | Satu file utuh di RAM per arah. `.pinkgreen` diolah FFmpeg di server dan tetap 16 MiB. |
+| Gambar | Kirim dan alat gambar tanpa batas piksel; di atas 33.554.432 piksel hanya header yang dibaca dan pratinjau dilewati. Pengolahan di server (sticker, burik, pinkgreen) tetap terbatas | Byte terkompresi tidak membatasi alokasi frame. |
 | Vision / artefak AI | 8 MiB per gambar / 16 MiB per turn | Decode dan base64 / beberapa payload ditahan bersama. |
 | Menu gambar / video / dokumen | 8 / 32 / 32 MiB | Decode, encode ulang atau retensi media menu di RAM. Batas dokumen ini hanya untuk lampiran menu. |
 | Thumbnail | Sumber 1 MiB, JPEG 64 KiB | Decode dan salinan preview dalam protobuf. |

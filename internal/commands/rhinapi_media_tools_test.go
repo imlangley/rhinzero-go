@@ -82,18 +82,13 @@ func TestRhinAPIMediaToolsImageRoutes(t *testing.T) {
 			wantImages: 1,
 		},
 		{
-			name: "remini", cmd: "remini", wantPath: "/v1/ai/image-edit",
-			wantQuery:  map[string]string{"style": "remini", "image_url": "https://cdn.termai.cc/f/upload.png"},
-			wantImages: 1,
-		},
-		{
-			name: "enhance default", cmd: "enhance", wantPath: "/v1/ai/image-edit",
-			wantQuery: map[string]string{"style": "enhance", "enhance_type": "stdx4",
+			name: "hd", cmd: "hd", wantPath: "/v1/ai/image-edit",
+			wantQuery: map[string]string{"style": "enhance", "enhance_type": "",
 				"image_url": "https://cdn.termai.cc/f/upload.png"},
 			wantImages: 1,
 		},
 		{
-			name: "enhance explicit", cmd: "enhance", args: "cf", wantPath: "/v1/ai/image-edit",
+			name: "hd with a mode", cmd: "hd", args: "cf", wantPath: "/v1/ai/image-edit",
 			wantQuery: map[string]string{"style": "enhance", "enhance_type": "cf",
 				"image_url": "https://cdn.termai.cc/f/upload.png"},
 			wantImages: 1,
@@ -112,10 +107,8 @@ func TestRhinAPIMediaToolsImageRoutes(t *testing.T) {
 			switch tc.cmd {
 			case "removebg":
 				err = h.m.removeBgCmd()(context.Background(), cc)
-			case "remini":
-				err = h.m.reminiCmd()(context.Background(), cc)
-			case "enhance":
-				err = h.m.enhanceCmd()(context.Background(), cc)
+			case "hd":
+				err = h.m.hdCmd()(context.Background(), cc)
 			case "img2prompt":
 				err = h.m.img2PromptCmd()(context.Background(), cc)
 			}
@@ -151,38 +144,6 @@ func TestRhinAPIMediaToolsImageRoutes(t *testing.T) {
 				if len(h.msgr.replies) != 1 || h.msgr.replies[0] != tc.wantReply {
 					t.Fatalf("replies = %q, want %q", h.msgr.replies, tc.wantReply)
 				}
-			}
-		})
-	}
-}
-
-func TestRhinAPIMediaToolsReminiProcessingTimeMetadata(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		header      string
-		wantCaption string
-	}{
-		{"present", "1.23s", "Response Time: 1.23s"},
-		{"absent", "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newMediaToolsHarness(t)
-			h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == "/v1/ai/image-edit" {
-					resp := rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
-					if tc.header != "" {
-						resp.Header.Set("X-Rhin-Processing-Time", tc.header)
-					}
-					return resp, nil
-				}
-				return h.routeRhinAPI(r), nil
-			}))
-			cc := h.cc("remini", ingest.MediaImage, "")
-			if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
-				t.Fatalf("remini: %v", err)
-			}
-			if len(h.media.imageCaptions) != 1 || h.media.imageCaptions[0] != tc.wantCaption {
-				t.Fatalf("captions = %q, want %q", h.media.imageCaptions, tc.wantCaption)
 			}
 		})
 	}
@@ -623,8 +584,7 @@ func TestRhinAPIMediaToolsNilClientNoWorkBeforeDownload(t *testing.T) {
 		args string
 	}{
 		{"removebg", "removebg", ingest.MediaImage, ""},
-		{"remini", "remini", ingest.MediaImage, ""},
-		{"enhance", "enhance", ingest.MediaImage, ""},
+		{"hd", "hd", ingest.MediaImage, ""},
 		{"objectdetection", "objectdetection", ingest.MediaImage, ""},
 		{"img2prompt", "img2prompt", ingest.MediaImage, ""},
 		{"whatmusic", "whatmusic", ingest.MediaAudio, ""},
@@ -642,10 +602,8 @@ func TestRhinAPIMediaToolsNilClientNoWorkBeforeDownload(t *testing.T) {
 			switch tc.cmd {
 			case "removebg":
 				err = h.m.removeBgCmd()(context.Background(), cc)
-			case "remini":
-				err = h.m.reminiCmd()(context.Background(), cc)
-			case "enhance":
-				err = h.m.enhanceCmd()(context.Background(), cc)
+			case "hd":
+				err = h.m.hdCmd()(context.Background(), cc)
 			case "objectdetection":
 				err = h.m.objectDetectionCmd()(context.Background(), cc)
 			case "img2prompt":
@@ -692,8 +650,7 @@ func TestRhinAPIMediaToolsMigratedRoutesDoNotUseLegacySeams(t *testing.T) {
 		args string
 	}{
 		{"removebg", "removebg", ingest.MediaImage, ""},
-		{"remini", "remini", ingest.MediaImage, ""},
-		{"enhance", "enhance", ingest.MediaImage, ""},
+		{"hd", "hd", ingest.MediaImage, ""},
 		{"objectdetection", "objectdetection", ingest.MediaImage, ""},
 		{"img2prompt", "img2prompt", ingest.MediaImage, ""},
 		{"whatmusic", "whatmusic", ingest.MediaAudio, ""},
@@ -717,10 +674,8 @@ func TestRhinAPIMediaToolsMigratedRoutesDoNotUseLegacySeams(t *testing.T) {
 			switch tc.cmd {
 			case "removebg":
 				err = h.m.removeBgCmd()(context.Background(), cc)
-			case "remini":
-				err = h.m.reminiCmd()(context.Background(), cc)
-			case "enhance":
-				err = h.m.enhanceCmd()(context.Background(), cc)
+			case "hd":
+				err = h.m.hdCmd()(context.Background(), cc)
 			case "objectdetection":
 				err = h.m.objectDetectionCmd()(context.Background(), cc)
 			case "img2prompt":

@@ -569,11 +569,8 @@ func validateMedia(spec MediaSpec) (MediaSpec, error) {
 			if err != nil {
 				return spec, fmt.Errorf("wa: image payload: %w", err)
 			}
-			if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension {
-				return spec, fmt.Errorf("wa: image dimensions %dx%d exceed %d", cfg.Width, cfg.Height, maxImageDimension)
-			}
-			if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-				return spec, fmt.Errorf("wa: image dimensions %dx%d exceed %d pixels", cfg.Width, cfg.Height, maxImagePixels)
+			if cfg.Width <= 0 || cfg.Height <= 0 {
+				return spec, fmt.Errorf("wa: image dimensions %dx%d are invalid", cfg.Width, cfg.Height)
 			}
 			spec.width, spec.height = uint32(cfg.Width), uint32(cfg.Height)
 		}

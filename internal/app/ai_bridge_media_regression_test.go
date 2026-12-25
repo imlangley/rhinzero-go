@@ -117,7 +117,7 @@ func TestAIBridgeMediaToolsInboundNoWork(t *testing.T) {
 		{"action_removebg", "removebg", 8, 5, "hapus background gambar ini", "fitur ini belum aktif", 1},
 		{"action_objectdetection", "objectdetection", 5, 5, "deteksi objek di gambar ini", "fitur ini belum aktif", 1},
 		{"action_img2prompt", "img2prompt", 1, 5, "bikin prompt dari gambar ini", "fitur ini belum aktif", 1},
-		{"action_remini", "remini", 8, 5, "naikin kualitas gambar ini", "fitur ini belum aktif", 1},
+		{"action_remini", "hd", 8, 5, "naikin kualitas gambar ini", "fitur ini belum aktif", 1},
 		// .tourl refuses at the unconfigured RhinAPI gateway before its own download.
 		{"action_tourl", "tourl", 2, 5, "jadiin link gambar ini", "fitur upload ini belum aktif", 1},
 	} {
@@ -608,8 +608,8 @@ func bridgePublicLookup() tools.LookupFunc {
 }
 
 // mediaProviderRoutes wires the fake transport to serve the RhinAPI routes the
-// migrated media tools use. Image staging is RhinAPI tools.tourl; remini returns
-// binary with the X-Rhin-Processing-Time header, and objectdetection returns
+// migrated media tools use. Image staging is RhinAPI tools.tourl; image-edit
+// returns binary, and objectdetection returns
 // canonical ai.detect data plus an annotated image URL downloaded through the
 // guarded GET.
 func (f *bridgeProviderHTTP) mediaProviderRoutes(png []byte) {
@@ -621,9 +621,6 @@ func (f *bridgeProviderHTTP) mediaProviderRoutes(png []byte) {
 				[]byte(`{"data":{"url":"https://93.184.216.34/up/file.png","filename":"file.png","size":4},"meta":{"request_id":"req-tourl","provider":"catbox","attempts":1,"cached":false,"latency_ms":1}}`))
 		case req.Method == http.MethodGet && path == "/v1/ai/image-edit":
 			resp := bridgeHTTPResponse(req, http.StatusOK, "image/png", png)
-			if req.URL.Query().Get("style") == "remini" {
-				resp.Header.Set("X-Rhin-Processing-Time", "1.2s")
-			}
 			return resp
 		case req.Method == http.MethodGet && path == "/v1/ai/image-text":
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
@@ -914,8 +911,7 @@ func TestAIBridgeRemoveBgSendsGuardedResult(t *testing.T) {
 	}
 }
 
-// TestAIBridgeReminiSendsGuardedResult is the .remini happy path, including the
-// actual processing-time caption from X-Rhin-Processing-Time metadata.
+// TestAIBridgeReminiSendsGuardedResult is the .hd happy path.
 func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 	a, _, sent, fake := bridgeProviderApp(t)
 	png := bridgePNG(t)
@@ -936,10 +932,10 @@ func TestAIBridgeReminiSendsGuardedResult(t *testing.T) {
 	if images := sent.imageBytes(); len(images) != 1 || !bytes.Equal(images[0], png) {
 		t.Fatalf("sent images = %d, want the provider result once", len(images))
 	}
-	if caps := sent.captionsCopy(); len(caps) != 1 || caps[0] != "Response Time: 1.2s" {
+	if caps := sent.captionsCopy(); len(caps) != 0 {
 		t.Fatalf("captions = %q", caps)
 	}
-	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[1].Command != "remini" ||
+	if rows := bridgeLedger(t, a); len(rows) != 2 || rows[1].Command != "hd" ||
 		rows[1].Cost != 8 || rows[1].Status != "committed" {
 		t.Fatalf("ledger = %+v", rows)
 	}

@@ -11,7 +11,7 @@ func TestSourceVerifiedTriggerCosts(t *testing.T) {
 	}{
 		{"", 0}, {"swm", 1}, {"aipreset", 20},
 		{"brat", 1}, {"voice", 8},
-		{"remini", 8}, {"remind", 1}, {"checklist", 1},
+		{"hd", 8}, {"remind", 1}, {"checklist", 1},
 	} {
 		if got := CommandCost(tc.trigger).Cost; got != tc.cost {
 			t.Errorf("CommandCost(%q) = %d, want %d", tc.trigger, got, tc.cost)

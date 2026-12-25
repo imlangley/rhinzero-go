@@ -1,7 +1,6 @@
 // media_tools_cmds.go — the remaining v1 tools.js/maker.js media-tool family:
 //
-//	.remini/.hd                        (tools.js:218)  RhinAPI /v1/ai/image-edit style=remini
-//	.enhance/.upscale                  (tools.js:359)  RhinAPI /v1/ai/image-edit style=enhance
+//	.hd/.remini/.enhance/.upscale      (tools.js:218, :359)  RhinAPI /v1/ai/image-edit style=enhance
 //	.vhd/.videoenhance/.videohd/...    (tools.js:446)  RhinAPI /v1/ai/video-enhance
 //	.removebg/.rbg/.rmbg               (tools.js:760)  RhinAPI /v1/ai/image-edit style=removebg
 //	.objectdetection                   (tools.js:794)  RhinAPI /v1/ai/detect mode=object
@@ -27,6 +26,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -127,14 +128,14 @@ var enhanceModes = map[string]struct{}{
 // enhanceInfo is the v1 locale id.js:448 help block for the enhance list mode.
 func enhanceInfo(prefix string) string {
 	return uiJoin(
-		uiCard("Mode Enhance",
+		uiCard("Mode HD",
 			uiFact("Foto", uiCommand("phox2")+", "+uiCommand("phox4")),
 			uiFact("Anime", uiCommand("anix2")+", "+uiCommand("anix4")),
 			uiFact("Standar", uiCommand("stdx2")+", "+uiCommand("stdx4")),
 			uiFact("Wajah", uiCommand("cf")),
 			uiFact("Teks", uiCommand("text")),
 		),
-		usageSteps(prefix+"enhance phox4 (balas gambar)"),
+		usageSteps(prefix+"hd phox4 (balas gambar)"),
 	)
 }
 
@@ -175,10 +176,8 @@ func RegisterMediaToolsCommands(reg *dispatch.Registry, deps *Deps) error {
 // seams on (no duplicate table, no second registry shape).
 func mediaToolsSpecs(m *mediaToolsRegistry) []dispatch.RouteSpec {
 	return []dispatch.RouteSpec{
-		{Name: "remini", Aliases: []string{"hd"}, Category: "media",
-			Description: "Tingkatkan kualitas gambar", Handler: m.reminiCmd()},
-		{Name: "enhance", Aliases: []string{"upscale"}, Category: "media",
-			Description: "Perbaiki gambar dengan mode pilihan", Handler: m.enhanceCmd()},
+		{Name: "hd", Aliases: []string{"remini", "enhance", "upscale"}, Category: "media",
+			Description: "Perjelas dan perbesar gambar", Handler: m.hdCmd()},
 		{Name: "vhd", Aliases: []string{"videoenhance", "videohd", "enhancevideo", "vidhd", "hdvid", "hdvideo", "videoenhancer", "upscalevideo", "videoupscale", "jernihkanvideo", "jernihinvideo"}, Category: "media",
 			Description: "Tingkatkan kualitas video", Handler: m.videoEnhanceCmd()},
 		{Name: "removebg", Aliases: []string{"rbg", "rmbg"}, Category: "media",
@@ -452,16 +451,30 @@ func (m *mediaToolsRegistry) downloadProviderImage(ctx context.Context, rawURL s
 	return data, nil
 }
 
-// validateImageBytes rejects anything that is not a decodable image, checking
-// the dimensions from the header before any pixel buffer is allocated.
+// validateImageBytes rejects anything that is not a decodable image. No pixel
+// size is refused: an image over the shared budget is only checked by its
+// header, so it never takes the memory a full decode would.
 func validateImageBytes(data []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) > media.MaxInlineImagePixels {
+		return nil
+	}
+	return validateImageWithin(data, math.MaxInt)
+}
+
+// validateLocalImage also refuses a size ffmpeg on this server cannot hold.
+func validateLocalImage(data []byte) error {
+	return validateImageWithin(data, mediaToolImageDimension)
+}
+
+func validateImageWithin(data []byte, maxSide int) error {
 	if len(data) == 0 {
 		return errors.New("gambar kosong")
 	}
 	if ct := http.DetectContentType(data); !strings.HasPrefix(ct, "image/") {
 		return fmt.Errorf("bukan gambar (content-type %q)", ct)
 	}
-	if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), mediaToolImageDimension); err != nil {
+	if _, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), maxSide); err != nil {
 		return fmt.Errorf("gambar tidak valid: %w", err)
 	}
 	return nil
@@ -475,55 +488,15 @@ func menuPrefixFor(cc *dispatch.CommandContext) string {
 	return menuPrefix(cc.Envelope.Prefix)
 }
 
-// ── .remini / .hd (tools.js:218) ────────────────────────────────────────────
+// ── .hd / .remini / .enhance / .upscale (tools.js:218, :359) ───────────────
 
-func reminiUsage(prefix string) string {
-	return mediaUsage("gambar", prefix+"remini")
+func hdUsage(prefix string) string {
+	return uiJoin(mediaUsage("gambar", prefix+"hd"), uiNote("Mau pilih mode sendiri? Lihat "+uiCommand(prefix+"hd list")+"."))
 }
 
-func (m *mediaToolsRegistry) reminiCmd() dispatch.HandlerFunc {
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: reminiUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			needRhinAPI: true, validate: validateImageBytes,
-		})
-		if !ok {
-			return err
-		}
-		link, err := m.termaiCDNURL(ctx, data, mime)
-		if err != nil {
-			return mediaToolProviderFailed(cc, "remini", err)
-		}
-		cc.MarkNoRetry()
-		out, meta, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", url.Values{
-			"image_url": {link}, "style": {"remini"},
-		}, media.MaxMediaToolBytes)
-		if err != nil {
-			cc.MarkMediaFailed()
-			return providerFailureNote(fmt.Errorf("remini: %w", err))
-		}
-		if err := validateImageBytes(out.Data); err != nil {
-			cc.MarkMediaFailed()
-			return providerFailureNote(fmt.Errorf("remini: %w", err))
-		}
-		caption := ""
-		if meta.ProcessingTime != "" {
-			caption = "Response Time: " + m.redactKey(meta.ProcessingTime)
-		}
-		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, caption, out.Data); err != nil {
-			return mediaSendFailed(cc, "remini send", err)
-		}
-		return nil
-	}
-}
-
-// ── .enhance / .upscale (tools.js:359) ─────────────────────────────────────
-
-func enhanceUsage(prefix string) string {
-	return uiJoin(mediaUsage("gambar", prefix+"enhance [mode]"), uiNote("Tanpa mode, gambar diperbesar 4 kali dengan mode standar."))
-}
-
-func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
+// hdCmd asks RhinAPI for the best image it can make. RhinAPI picks the provider
+// and its fallbacks; only a mode the user typed ties it to one of them.
+func (m *mediaToolsRegistry) hdCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefixFor(cc)
 		mode, modeErr := parseEnhanceMode(cc.Envelope.RawArgs, prefix)
@@ -534,7 +507,7 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 			return &dispatch.UsageError{Message: enhanceInfo(prefix)}
 		}
 		data, mime, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: enhanceUsage(prefix), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
+			usage: hdUsage(prefix), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
 			needRhinAPI: true, validate: validateImageBytes,
 		})
 		if !ok {
@@ -542,43 +515,45 @@ func (m *mediaToolsRegistry) enhanceCmd() dispatch.HandlerFunc {
 		}
 		link, err := m.termaiCDNURL(ctx, data, mime)
 		if err != nil {
-			return mediaToolProviderFailed(cc, "enhance", err)
+			return mediaToolProviderFailed(cc, "hd", err)
 		}
 		cc.MarkNoRetry()
-		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", url.Values{
-			"image_url": {link}, "style": {"enhance"}, "enhance_type": {mode},
-		}, media.MaxMediaToolBytes)
+		query := url.Values{"image_url": {link}, "style": {"enhance"}}
+		if mode != "" {
+			query.Set("enhance_type", mode)
+		}
+		out, _, err := m.deps.RhinAPI.GetBinary(ctx, "/v1/ai/image-edit", query, media.MaxMediaToolBytes)
 		if err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote(fmt.Errorf("enhance: %w", err))
+			return providerFailureNote(fmt.Errorf("hd: %w", err))
 		}
 		if err := validateImageBytes(out.Data); err != nil {
 			cc.MarkMediaFailed()
-			return providerFailureNote(fmt.Errorf("enhance: %w", err))
+			return providerFailureNote(fmt.Errorf("hd: %w", err))
 		}
 		if err := m.deps.Media.SendImage(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, "", out.Data); err != nil {
-			return mediaSendFailed(cc, "enhance send", err)
+			return mediaSendFailed(cc, "hd send", err)
 		}
 		return nil
 	}
 }
 
 // parseEnhanceMode validates the optional mode word (v1 tools.js:374-391).
-// "list" is a help request; an unknown word is a usage error carrying the mode
-// list, exactly like v1's "Type tidak ada!" reply.
+// "list" is a help request; a word with a digit is a mistyped mode and gets the
+// mode list. Other words are chatter, as .remini and .hd always took them.
 func parseEnhanceMode(raw string, prefixes ...string) (string, error) {
 	prefix := ""
 	if len(prefixes) > 0 {
 		prefix = menuPrefix(prefixes[0])
 	}
 	mode := strings.ToLower(strings.TrimSpace(raw))
-	if mode == "" {
-		return "stdx4", nil
-	}
 	if mode == "list" {
 		return "list", nil
 	}
 	if _, ok := enhanceModes[mode]; !ok {
+		if !strings.ContainsAny(mode, "0123456789") {
+			return "", nil
+		}
 		return "", &dispatch.UsageError{Message: "mode-nya ga ada nih, cek pilihannya ya\n\n" + enhanceInfo(prefix)}
 	}
 	return mode, nil
@@ -1304,8 +1279,8 @@ func pinkGreenUsage(prefix string) string {
 func (m *mediaToolsRegistry) pinkGreenCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
-			usage: pinkGreenUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxMediaToolBytes,
-			validate: validateImageBytes,
+			usage: pinkGreenUsage(menuPrefixFor(cc)), accept: isImageKind, maxBytes: media.MaxDecodeBytes,
+			validate: validateLocalImage,
 		})
 		if !ok {
 			return err

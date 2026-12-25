@@ -12,7 +12,9 @@ package commands
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -22,6 +24,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -154,9 +157,6 @@ func (h *mediaToolsHarness) routeRhinAPI(r *http.Request) *http.Response {
 			rhinAPIUploadJSON("https://cdn.termai.cc/f/upload.png", "catbox"))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/image-edit":
 		resp := rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG())
-		if r.URL.Query().Get("style") == "remini" {
-			resp.Header.Set("X-Rhin-Processing-Time", "1.2s")
-		}
 		return resp
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/image-text":
 		return rhinAPIJSONResponse(r, http.StatusOK,
@@ -247,8 +247,7 @@ func TestMediaToolsAliasesMatchV1(t *testing.T) {
 	router := reg.Freeze()
 	want := map[string]string{
 		// tools.js:218 / :359 / :446 / :760 / :794 / :327 / :554 / :582
-		"remini": "remini", "hd": "remini",
-		"enhance": "enhance", "upscale": "enhance",
+		"hd": "hd", "remini": "hd", "enhance": "hd", "upscale": "hd",
 		"vhd": "vhd", "videoenhance": "vhd", "videohd": "vhd", "enhancevideo": "vhd",
 		"vidhd": "vhd", "hdvid": "vhd", "hdvideo": "vhd", "videoenhancer": "vhd",
 		"upscalevideo": "vhd", "videoupscale": "vhd", "jernihkanvideo": "vhd", "jernihinvideo": "vhd",
@@ -278,7 +277,7 @@ func TestMediaToolsAliasesMatchV1(t *testing.T) {
 			t.Errorf("%q → %q, want %q", alias, route.Name(), canonical)
 		}
 	}
-	if got, wantCount := len(router.Routes()), 13; got != wantCount {
+	if got, wantCount := len(router.Routes()), 12; got != wantCount {
 		t.Errorf("registered %d canonical commands, want %d", got, wantCount)
 	}
 	// Names the family must never claim (owned elsewhere / absent in v1).
@@ -308,8 +307,8 @@ func TestMediaToolsRegistrationNoCollision(t *testing.T) {
 	if _, ok := router.Lookup("bratvidhd"); !ok {
 		t.Fatal("bratvidhd missing after full registration")
 	}
-	if route, ok := router.Lookup("hd"); !ok || route.Name() != "remini" {
-		t.Fatal(".hd must resolve to remini")
+	if route, ok := router.Lookup("hd"); !ok || route.Name() != "hd" {
+		t.Fatal(".hd must be its own command")
 	}
 }
 
@@ -324,8 +323,7 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
 		want string
 	}{
-		{"remini-no-media", "remini", ingest.MediaNone, "", (*mediaToolsHarness).remini, "remini"},
-		{"enhance-no-media", "enhance", ingest.MediaNone, "", (*mediaToolsHarness).enhance, "enhance"},
+		{"hd-no-media", "hd", ingest.MediaNone, "", (*mediaToolsHarness).hd, "`hd`"},
 		{"vhd-no-media", "vhd", ingest.MediaNone, "", (*mediaToolsHarness).videoEnhance, "vhd"},
 		{"removebg-no-media", "removebg", ingest.MediaNone, "", (*mediaToolsHarness).removeBg, "removebg"},
 		{"objectdetection-no-media", "objectdetection", ingest.MediaNone, "", (*mediaToolsHarness).objectDetection, "objectdetection"},
@@ -338,7 +336,7 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 		{"brat-no-text", "brat", ingest.MediaNone, "", (*mediaToolsHarness).brat, "brat"},
 		{"bratv-no-text", "bratv", ingest.MediaNone, "", (*mediaToolsHarness).bratv, "bratv"},
 		// Wrong media kind: an audio sent to an image tool is a usage miss.
-		{"remini-wrong-kind", "remini", ingest.MediaAudio, "", (*mediaToolsHarness).remini, "remini"},
+		{"hd-wrong-kind", "hd", ingest.MediaAudio, "", (*mediaToolsHarness).hd, "`hd`"},
 		{"whatmusic-wrong-kind", "whatmusic", ingest.MediaImage, "", (*mediaToolsHarness).whatMusic, "whatmusic"},
 		{"vhd-wrong-kind", "vhd", ingest.MediaImage, "", (*mediaToolsHarness).videoEnhance, "vhd"},
 	}
@@ -372,8 +370,7 @@ func TestMediaToolsNoWorkIsUsageWithNoNetwork(t *testing.T) {
 // single usage hint with no provider call — never a ghost success.
 // ── per-command provider contracts ─────────────────────────────────────────
 
-func (h *mediaToolsHarness) remini() dispatch.HandlerFunc  { return h.m.reminiCmd() }
-func (h *mediaToolsHarness) enhance() dispatch.HandlerFunc { return h.m.enhanceCmd() }
+func (h *mediaToolsHarness) hd() dispatch.HandlerFunc { return h.m.hdCmd() }
 func (h *mediaToolsHarness) videoEnhance() dispatch.HandlerFunc {
 	return h.m.videoEnhanceCmd()
 }
@@ -392,60 +389,78 @@ func (h *mediaToolsHarness) brat() dispatch.HandlerFunc       { return h.m.bratC
 func (h *mediaToolsHarness) bratv() dispatch.HandlerFunc      { return h.m.bratvCmd() }
 func (h *mediaToolsHarness) pinkGreen() dispatch.HandlerFunc  { return h.m.pinkGreenCmd() }
 
-// TestReminiUsesRhinAPIImageEditAndProcessingTime: the staged image goes to
-// RhinAPI image-edit style=remini, the binary result is sent, and the actual
-// X-Rhin-Processing-Time metadata becomes the caption.
-func TestReminiUsesRhinAPIImageEditAndProcessingTime(t *testing.T) {
-	h := newMediaToolsHarness(t)
-	cc := h.cc("remini", ingest.MediaImage, "")
-	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("remini: %v", err)
-	}
-	if len(h.rhinRequests) != 2 ||
-		h.rhinRequests[0].Method != http.MethodPost || h.rhinRequests[0].Path != "/v1/tools/tourl" ||
-		h.rhinRequests[1].Method != http.MethodGet || h.rhinRequests[1].Path != "/v1/ai/image-edit" {
-		t.Fatalf("RhinAPI requests = %+v, want upload then image-edit", h.rhinRequests)
-	}
-	q := h.rhinRequests[1].query()
-	if q.Get("style") != "remini" || q.Get("image_url") != "https://cdn.termai.cc/f/upload.png" {
-		t.Fatalf("image-edit query = %v, want style=remini and the staged url", q)
-	}
-	if len(h.media.images) != 1 {
-		t.Fatalf("images sent = %d, want 1", len(h.media.images))
-	}
-	if len(h.media.imageCaptions) != 1 || h.media.imageCaptions[0] != "Response Time: 1.2s" {
-		t.Fatalf("captions = %q, want the actual processing time", h.media.imageCaptions)
-	}
-	if len(h.msgr.replies) != 0 {
-		t.Errorf("remini should caption the image, not reply text: %v", h.msgr.replies)
-	}
-	if h.gets != 0 {
-		t.Fatalf("legacy provider GETs = %d, want 0", h.gets)
-	}
-}
-
-// TestReminiWithoutProcessingTimeHasNoCaption: absent service metadata must not
-// fabricate a response-time caption.
-func TestReminiWithoutProcessingTimeHasNoCaption(t *testing.T) {
-	h := newMediaToolsHarness(t)
-	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/v1/ai/image-edit" {
-			return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", toolPNG()), nil
+// TestHDLeavesTheProviderToRhinAPI: without a typed mode the request names no
+// enhance_type, which would tie it to one provider, and the picture has no caption.
+func TestHDLeavesTheProviderToRhinAPI(t *testing.T) {
+	for _, args := range []string{"", "tolong dong"} {
+		h := newMediaToolsHarness(t)
+		if err := h.m.hdCmd()(context.Background(), h.cc("remini", ingest.MediaImage, args)); err != nil {
+			t.Fatal(err)
 		}
-		return h.routeRhinAPI(r), nil
-	}))
-	cc := h.cc("remini", ingest.MediaImage, "")
-	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
-		t.Fatalf("remini: %v", err)
-	}
-	if len(h.media.imageCaptions) != 1 || h.media.imageCaptions[0] != "" {
-		t.Fatalf("captions = %q, want empty when metadata is absent", h.media.imageCaptions)
+		q := h.rhinRequests[len(h.rhinRequests)-1].query()
+		if q.Get("style") != "enhance" || q.Has("enhance_type") || q.Get("image_url") == "" {
+			t.Fatalf("%q asked for %v", args, q)
+		}
+		if len(h.media.images) != 1 || h.media.imageCaptions[0] != "" {
+			t.Fatalf("%q sent %d images, captions %q", args, len(h.media.images), h.media.imageCaptions)
+		}
 	}
 }
 
-// TestReminiMalformedBodyFails proves invalid/empty/error service responses are
+// TestHDTakesFilesUpTo32MB, both the photo sent in and the picture coming back.
+func TestHDTakesFilesUpTo32MB(t *testing.T) {
+	for _, tc := range []struct {
+		size int
+		ok   bool
+	}{{31 << 20, true}, {33 << 20, false}} {
+		big := append(slices.Clone(toolPNG()), make([]byte, tc.size-len(toolPNG()))...)
+		h := newMediaToolsHarness(t)
+		h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/ai/image-edit" {
+				return rhinAPIBinaryResponse(r, http.StatusOK, "image/png", big), nil
+			}
+			return h.routeRhinAPI(r), nil
+		}))
+		err := h.m.hdCmd()(context.Background(), h.cc("hd", ingest.MediaImage, ""))
+		if (err == nil) != tc.ok || (len(h.media.images) == 1) != tc.ok {
+			t.Errorf("result of %d MB: %v, sent %d", tc.size>>20, err, len(h.media.images))
+		}
+		h = newMediaToolsHarness(t)
+		h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) { return big, "image/png", nil }
+		err = h.m.hdCmd()(context.Background(), h.cc("hd", ingest.MediaImage, ""))
+		if (err == nil) != tc.ok || (len(h.rhinRequests) > 0) != tc.ok {
+			t.Errorf("photo of %d MB: %v, %d requests", tc.size>>20, err, len(h.rhinRequests))
+		}
+	}
+}
+
+// TestHDTakesAnyPixelSize: a 4x result is far over the old 4096 px side, and a
+// size over the memory budget is judged by its header alone.
+func TestHDTakesAnyPixelSize(t *testing.T) {
+	var wide bytes.Buffer
+	if err := png.Encode(&wide, image.NewGray(image.Rect(0, 0, 9000, 2))); err != nil {
+		t.Fatal(err)
+	}
+	huge := slices.Clone(toolPNG())
+	binary.BigEndian.PutUint32(huge[16:], 20_000)
+	binary.BigEndian.PutUint32(huge[20:], 20_000)
+	binary.BigEndian.PutUint32(huge[29:], crc32.ChecksumIEEE(huge[12:29]))
+	for name, data := range map[string][]byte{"wide": wide.Bytes(), "huge": huge} {
+		if err := validateImageBytes(data); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if validateLocalImage(data) == nil {
+			t.Errorf("%s: ffmpeg on this server would have to open it", name)
+		}
+	}
+	if validateImageBytes(wide.Bytes()[:60]) == nil {
+		t.Error("a cut off image passed")
+	}
+}
+
+// TestHDMalformedBodyFails proves invalid/empty/error service responses are
 // real failures (media failed, %w cause) and nothing is sent.
-func TestReminiMalformedBodyFails(t *testing.T) {
+func TestHDMalformedBodyFails(t *testing.T) {
 	cases := []struct {
 		name        string
 		status      int
@@ -471,8 +486,8 @@ func TestReminiMalformedBodyFails(t *testing.T) {
 				}
 				return h.routeRhinAPI(r), nil
 			}))
-			cc := h.cc("remini", ingest.MediaImage, "")
-			err := h.m.reminiCmd()(context.Background(), cc)
+			cc := h.cc("hd", ingest.MediaImage, "")
+			err := h.m.hdCmd()(context.Background(), cc)
 			requireNotUsage(t, err)
 			if !cc.MediaFailed() {
 				t.Error("a provider parse failure must mark the media failed")
@@ -484,9 +499,9 @@ func TestReminiMalformedBodyFails(t *testing.T) {
 	}
 }
 
-// TestReminiProviderImageMustBeImage: a service binary that is actually JSON
+// TestHDProviderImageMustBeImage: a service binary that is actually JSON
 // must never be sent as an image (magic-byte + decode validation).
-func TestReminiProviderImageMustBeImage(t *testing.T) {
+func TestHDProviderImageMustBeImage(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/v1/ai/image-edit" {
@@ -494,31 +509,31 @@ func TestReminiProviderImageMustBeImage(t *testing.T) {
 		}
 		return h.routeRhinAPI(r), nil
 	}))
-	cc := h.cc("remini", ingest.MediaImage, "")
-	err := h.m.reminiCmd()(context.Background(), cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
 	if len(h.media.images) != 0 {
 		t.Fatalf("JSON must not be sent as an image, got %d", len(h.media.images))
 	}
 }
 
-// TestReminiSendFailurePreserved: a media-send failure is returned wrapped so
+// TestHDSendFailurePreserved: a media-send failure is returned wrapped so
 // the dispatcher sees the real cause (never swallowed as success).
-func TestReminiSendFailurePreserved(t *testing.T) {
+func TestHDSendFailurePreserved(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	boom := errors.New("socket closed")
 	h.media.sendErr = boom
-	cc := h.cc("remini", ingest.MediaImage, "")
-	err := h.m.reminiCmd()(context.Background(), cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(context.Background(), cc)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want errors.Is the send cause", err)
 	}
 }
 
-// TestReminiFetchErrorHidesKey: a RhinAPI transport error keeps its cause
+// TestHDFetchErrorHidesKey: a RhinAPI transport error keeps its cause
 // reachable through errors.Is while the rendered error never echoes the URL,
 // query or key.
-func TestReminiFetchErrorHidesKey(t *testing.T) {
+func TestHDFetchErrorHidesKey(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	boom := errors.New("dial refused")
 	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -527,8 +542,8 @@ func TestReminiFetchErrorHidesKey(t *testing.T) {
 		}
 		return h.routeRhinAPI(r), nil
 	}))
-	cc := h.cc("remini", ingest.MediaImage, "")
-	err := h.m.reminiCmd()(context.Background(), cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want errors.Is the transport cause", err)
@@ -554,7 +569,7 @@ func TestParseEnhanceModeExactV1List(t *testing.T) {
 	if got, err := parseEnhanceMode("  PHOX4 "); err != nil || got != "phox4" {
 		t.Errorf("normalized mode = (%q,%v)", got, err)
 	}
-	if got, err := parseEnhanceMode(""); err != nil || got != "stdx4" {
+	if got, err := parseEnhanceMode(""); err != nil || got != "" {
 		t.Errorf("default mode = (%q,%v)", got, err)
 	}
 	if got, err := parseEnhanceMode("list"); err != nil || got != "list" {
@@ -572,8 +587,8 @@ func second(_ string, err error) error { return err }
 
 func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	cc := h.cc("enhance", ingest.MediaNone, "list")
-	usage := requireUsage(t, h.m.enhanceCmd()(context.Background(), cc))
+	cc := h.cc("hd", ingest.MediaNone, "list")
+	usage := requireUsage(t, h.m.hdCmd()(context.Background(), cc))
 	if !strings.Contains(usage.Message, "*Standar*: `stdx2`, `stdx4`") || len(h.msgr.replies) != 0 {
 		t.Fatalf("enhance list usage = %q, handler replies=%v", usage.Message, h.msgr.replies)
 	}
@@ -586,8 +601,8 @@ func TestEnhanceListReturnsUsageWithoutMediaOrProvider(t *testing.T) {
 // sent to RhinAPI image-edit with the exact mode and the binary result is sent.
 func TestEnhanceUsesRhinAPIImageEditAndModePassthrough(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	cc := h.cc("enhance", ingest.MediaImage, "anix2")
-	if err := h.m.enhanceCmd()(context.Background(), cc); err != nil {
+	cc := h.cc("hd", ingest.MediaImage, "anix2")
+	if err := h.m.hdCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("enhance: %v", err)
 	}
 	if len(h.rhinRequests) != 2 ||
@@ -619,8 +634,8 @@ func TestEnhanceServiceFailureMarksMediaFailed(t *testing.T) {
 		}
 		return h.routeRhinAPI(r), nil
 	}))
-	cc := h.cc("enhance", ingest.MediaImage, "")
-	err := h.m.enhanceCmd()(context.Background(), cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
 	if !cc.MediaFailed() || len(h.media.images) != 0 {
 		t.Fatalf("failed=%v images=%d", cc.MediaFailed(), len(h.media.images))
@@ -646,8 +661,8 @@ func TestEnhanceCancelStopsImmediately(t *testing.T) {
 		}
 		return h.routeRhinAPI(r), nil
 	}))
-	cc := h.cc("enhance", ingest.MediaImage, "")
-	err := h.m.enhanceCmd()(ctx, cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(ctx, cc)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -1368,10 +1383,10 @@ func TestMediaToolsValidatesBeforeDownload(t *testing.T) {
 		ctx     func() context.Context
 	}
 	cases := []bcase{
-		{"no-media-adapter", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini, func(h *mediaToolsHarness) {
+		{"no-media-adapter", "hd", ingest.MediaImage, "", (*mediaToolsHarness).hd, func(h *mediaToolsHarness) {
 			h.m.deps.Media = nil
 		}, context.Background},
-		{"canceled", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini, nil, func() context.Context {
+		{"canceled", "hd", ingest.MediaImage, "", (*mediaToolsHarness).hd, nil, func() context.Context {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			return ctx
@@ -1419,8 +1434,8 @@ func TestMediaToolsCanceledAfterDownloadIsHonored(t *testing.T) {
 		cancel() // cancel mid-download
 		return toolPNG(), "image/png", nil
 	}
-	cc := h.cc("remini", ingest.MediaImage, "")
-	err := h.m.reminiCmd()(ctx, cc)
+	cc := h.cc("hd", ingest.MediaImage, "")
+	err := h.m.hdCmd()(ctx, cc)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -1446,7 +1461,7 @@ func TestMediaToolsUsesQuotedKind(t *testing.T) {
 	}
 	cc := h.cc("remini", ingest.MediaAudio, "")
 	cc.Envelope.Quoted = &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage}}
-	if err := h.m.reminiCmd()(context.Background(), cc); err != nil {
+	if err := h.m.hdCmd()(context.Background(), cc); err != nil {
 		t.Fatalf("remini: %v", err)
 	}
 	if seenKind != ingest.MediaImage {
@@ -1462,7 +1477,7 @@ func TestMediaToolsUsesQuotedKind(t *testing.T) {
 func TestMediaToolsWrongKindRefusedBeforeDownload(t *testing.T) {
 	h := newMediaToolsHarness(t)
 	cc := h.cc("remini", ingest.MediaAudio, "")
-	_ = requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
+	_ = requireUsage(t, h.m.hdCmd()(context.Background(), cc))
 	if h.downloads != 0 {
 		t.Fatalf("downloads = %d, want 0", h.downloads)
 	}
@@ -1476,8 +1491,8 @@ func TestMediaToolsCorruptInputRefusedBeforeProvider(t *testing.T) {
 		h.downloads++
 		return []byte("not-an-image"), "image/png", nil
 	}
-	cc := h.cc("remini", ingest.MediaImage, "")
-	_ = requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
+	cc := h.cc("hd", ingest.MediaImage, "")
+	_ = requireUsage(t, h.m.hdCmd()(context.Background(), cc))
 	if h.gets != 0 || len(h.postBodies) != 0 {
 		t.Fatalf("provider called on corrupt input: gets=%d", h.gets)
 	}
@@ -1511,9 +1526,9 @@ func TestMediaToolsOversizedInputRefused(t *testing.T) {
 		h.downloads++
 		return make([]byte, size), "image/png", nil
 	}
-	cc := h.cc("remini", ingest.MediaImage, "")
-	hint := requireUsage(t, h.m.reminiCmd()(context.Background(), cc))
-	assertMediaSizeRecovery(t, hint.Message, uint64(size), "gambar aslinya", "kegedean", "kompres", "resolusi", "`remini`")
+	cc := h.cc("hd", ingest.MediaImage, "")
+	hint := requireUsage(t, h.m.hdCmd()(context.Background(), cc))
+	assertMediaSizeRecovery(t, hint.Message, uint64(size), "gambar aslinya", "kegedean", "kompres", "resolusi", "`hd`")
 	if h.gets != 0 || len(h.postBodies) != 0 || len(h.rhinRequests) != 0 || len(h.media.images) != 0 || cc.MediaFailed() {
 		t.Fatal("oversized input must remain a usage miss without provider work or send")
 	}
@@ -1533,8 +1548,7 @@ func TestMediaToolsSendFailureMarksMediaFailed(t *testing.T) {
 		args string
 		run  func(h *mediaToolsHarness) dispatch.HandlerFunc
 	}{
-		{"remini", "remini", ingest.MediaImage, "", (*mediaToolsHarness).remini},
-		{"enhance", "enhance", ingest.MediaImage, "", (*mediaToolsHarness).enhance},
+		{"hd", "hd", ingest.MediaImage, "", (*mediaToolsHarness).hd},
 		{"vhd", "vhd", ingest.MediaVideo, "", (*mediaToolsHarness).videoEnhance},
 		{"removebg", "removebg", ingest.MediaImage, "", (*mediaToolsHarness).removeBg},
 		{"objectdetection", "objectdetection", ingest.MediaImage, "", (*mediaToolsHarness).objectDetection},
@@ -1870,8 +1884,7 @@ func TestMediaToolsTypedTriggerCosts(t *testing.T) {
 	// (typed trigger, v1 effective cost). Table membership is the source truth;
 	// anything not listed is the documented fallback of 1.
 	cases := map[string]int64{
-		"remini":          8,
-		"enhance":         8,
+		"hd":              8,
 		"vhd":             20,
 		"removebg":        8,
 		"objectdetection": 5,
