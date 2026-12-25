@@ -46,8 +46,11 @@ export function resource<T>(path: () => string | null, everyMs = 0): Resource<T>
     const p = path();
     if (p === null) return;
     untrack(() => void read(p));
-    const timer = everyMs ? setInterval(() => document.visibilityState === 'visible' && void read(p), everyMs) : 0;
+    const seen = () => document.visibilityState === 'visible' && void read(p);
+    const timer = everyMs ? setInterval(seen, everyMs) : 0;
+    if (everyMs) document.addEventListener('visibilitychange', seen);
     return () => {
+      document.removeEventListener('visibilitychange', seen);
       clearInterval(timer);
       abort?.abort();
     };

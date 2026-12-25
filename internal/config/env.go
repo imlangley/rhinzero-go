@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -199,6 +200,7 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		return def
 	}
 
+	panelHost, panelPort := panelAddress(g("PANEL_HOST"))
 	mode := strings.ToLower(strings.TrimSpace(g("ENV_MODE")))
 	if mode == "" {
 		mode = "production"
@@ -293,8 +295,8 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		DiagnosticRecording: gb("DIAGNOSTIC_RECORDING", false),
 
 		PanelEnabled:      gb("PANEL_ENABLED", false),
-		PanelPort:         gi("PANEL_PORT", 8081),
-		PanelHost:         strings.ToLower(strings.TrimSpace(g("PANEL_HOST"))),
+		PanelPort:         cmp.Or(panelPort, gi("PANEL_PORT", 8081)),
+		PanelHost:         panelHost,
 		PanelPassword:     g("PANEL_PASSWORD"),
 		PanelAllowedUsers: splitList(strings.ToLower(g("PANEL_ALLOWED_USERS"))),
 	}
@@ -358,6 +360,23 @@ func epochMS(raw string) int64 {
 		return n
 	}
 	return 0
+}
+
+// panelAddress accepts what people copy from the browser: "http://IP:port/"
+// means the same as the bare IP. port is 0 when none is given; a host name
+// keeps its port, because the browser sends both.
+func panelAddress(raw string) (host string, port int) {
+	host = strings.ToLower(strings.TrimSpace(raw))
+	if _, rest, ok := strings.Cut(host, "://"); ok {
+		host = rest
+	}
+	host, _, _ = strings.Cut(host, "/")
+	if ip, p, err := net.SplitHostPort(host); err == nil && net.ParseIP(ip) != nil {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65536 {
+			return ip, n
+		}
+	}
+	return host, 0
 }
 
 func splitList(s string) []string {

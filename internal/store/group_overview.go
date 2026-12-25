@@ -66,6 +66,55 @@ func (db *DB) ListGroupDays(ctx context.Context, groupJID string) ([]GroupDay, e
 	return out, rows.Err()
 }
 
+// GroupHourRetention is how long hourly group counters are kept.
+const GroupHourRetention = 90 * 24 * time.Hour
+
+// ListGroupHours sums a group's chats per hour of the day since fromDay.
+func (db *DB) ListGroupHours(ctx context.Context, groupJID, fromDay string) (hours [24]int64, days int64, err error) {
+	rows, err := db.QueryContext(ctx, `SELECT hour, SUM(msg_count) FROM group_hours WHERE group_jid = ? AND day >= ? GROUP BY hour`, groupJID, fromDay)
+	if err != nil {
+		return hours, 0, fmt.Errorf("store: list group hours: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hour int
+		var n int64
+		if err := rows.Scan(&hour, &n); err != nil {
+			return hours, 0, fmt.Errorf("store: scan group hour: %w", err)
+		}
+		if hour >= 0 && hour < len(hours) {
+			hours[hour] = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return hours, 0, fmt.Errorf("store: list group hours: %w", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT day) FROM group_hours WHERE group_jid = ? AND day >= ?`, groupJID, fromDay).Scan(&days); err != nil {
+		return hours, 0, fmt.Errorf("store: count group days: %w", err)
+	}
+	return hours, days, nil
+}
+
+// ListAllGroupSchedules returns every waiting schedule, the next one first.
+func (db *DB) ListAllGroupSchedules(ctx context.Context) ([]GroupSchedule, error) {
+	return db.groupSchedules(ctx, "status = 'pending'")
+}
+
+// PauseGroupSchedule stops a schedule, or resumes it at nextRunAt.
+func (db *DB) PauseGroupSchedule(ctx context.Context, groupJID, id string, paused bool, nextRunAt int64) error {
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE group_schedules SET paused = ?, next_run_at = ?, attempts = 0, last_error = '', updated_at = ?
+			WHERE group_jid = ? AND schedule_id = ? AND status = 'pending'`, paused, nextRunAt, nowMillis(), groupJID, id)
+		if err != nil {
+			return fmt.Errorf("store: pause group schedule: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // ListGroupMemberStats returns the counters of one group, most active first.
 func (db *DB) ListGroupMemberStats(ctx context.Context, groupJID string, limit int) ([]GroupMemberStat, error) {
 	rows, err := db.QueryContext(ctx, `SELECT group_jid, member_jid, msg_count, commands, stickers, last_seen_at

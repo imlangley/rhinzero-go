@@ -113,6 +113,9 @@ func (d *Deps) Settings() []Setting {
 		Setting{Key: "ephemeral_group", Group: "Perilaku", Label: "Pesan sementara di grup", Hint: "Terhapus setelah 24 jam", Kind: "toggle", Value: rawOnOff(cfg.EphemeralGroup > 0)},
 		Setting{Key: "ephemeral_private", Group: "Perilaku", Label: "Pesan sementara di chat pribadi", Hint: "Terhapus setelah 24 jam", Kind: "toggle", Value: rawOnOff(cfg.EphemeralPrivate > 0)},
 	)
+	if d.Env != nil && d.Env.PanelEnabled { // the panel is what watches
+		out = append(out, Setting{Key: "owner_alerts", Group: "Peringatan", Label: "Peringatan ke WhatsApp owner", Hint: "Kabar kalau ada layanan, disk, atau antrean yang bermasalah", Kind: "toggle", Value: rawOnOff(cfg.OwnerAlerts == nil || *cfg.OwnerAlerts)})
+	}
 	menu := Setting{Key: "menu", Group: "Tampilan", Label: "Tipe menu", Hint: settingPurposes["menu"], Kind: "choice", Value: d.activeMenuType()}
 	for _, m := range menuTypeLabels {
 		if m.id != "rich" {
@@ -220,6 +223,12 @@ func (d *Deps) otherSetting(ctx context.Context, key, value string) (func(*confi
 			fc.Cfg.PrivateAutoAIGuard = &guard
 			return nil
 		}, nil
+	case "owner_alerts":
+		on, ok := parseOnOff(value)
+		if !ok {
+			return refuse("Pilih nyala atau mati.")
+		}
+		return func(fc *config.FileConfig) error { fc.Cfg.OwnerAlerts = &on; return nil }, nil
 	case "menu":
 		if !menuTypes[value] || value == "rich" {
 			return refuse("Tipe menu itu tidak ada.")

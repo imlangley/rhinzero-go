@@ -36,6 +36,8 @@ type Client struct {
 	key           string
 	http          *http.Client
 	customTimeout bool
+	// OnCall receives whether the service answered; set it before the first call.
+	OnCall func(ok bool, took time.Duration)
 }
 
 // Meta is the success envelope metadata returned by RhinAPI. Binary responses
@@ -266,8 +268,20 @@ type httpResult struct {
 	body   []byte
 }
 
-// do is the single request/auth/redirect/read path shared by all methods.
+// do runs request and reports whether the service itself worked: a refused
+// input counts as an answer, a request the caller cancelled does not count.
 func (c *Client) do(ctx context.Context, method, route string, params url.Values, data []byte, maxBytes int64, accept, contentType string, post bool) (*httpResult, error) {
+	started := time.Now()
+	res, err := c.request(ctx, method, route, params, data, maxBytes, accept, contentType, post)
+	if c.OnCall != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		ok := err == nil && res.status < 500 && res.status != http.StatusUnauthorized && res.status != http.StatusTooManyRequests
+		c.OnCall(ok, time.Since(started))
+	}
+	return res, err
+}
+
+// request is the single request/auth/redirect/read path shared by all methods.
+func (c *Client) request(ctx context.Context, method, route string, params url.Values, data []byte, maxBytes int64, accept, contentType string, post bool) (*httpResult, error) {
 	target := c.baseURL + route
 	if q := params.Encode(); q != "" {
 		target += "?" + q

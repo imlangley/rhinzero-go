@@ -585,6 +585,13 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			}
 		})
 	}
+	jan.Register("plan_ends", func(jctx context.Context) {
+		if n, err := db.EndPlans(jctx, time.Now()); err != nil {
+			a.Logger.Warn("plan_end_failed", "err", err)
+		} else if n > 0 {
+			a.Logger.Info("plans_ended", "count", n)
+		}
+	})
 	var pruned string
 	jan.Register("panel_data_prune", func(jctx context.Context) {
 		now := time.Now()

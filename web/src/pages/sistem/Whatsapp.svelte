@@ -24,7 +24,7 @@
   <Load from={page} rows={6}>
     {#snippet children(d)}
       <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <p class="num min-w-0 grow text-lg font-semibold"><span class="mr-2.5 inline-block size-2.5 rounded-full {d.state === 'connected' ? 'bg-good' : 'bg-bad'}" aria-hidden="true"></span>{stateName(d.state)}<span class="block text-[0.9375rem] font-normal text-soft">{d.number}{since ? `${d.number ? ', ' : ''}sudah ${span(Date.now() - since)}` : ''}</span></p>
+        <p class="num min-w-0 grow text-lg font-semibold"><span class="mr-2.5 inline-block size-2.5 rounded-full {d.state === 'connected' ? 'bg-good' : 'bg-bad'}" aria-hidden="true"></span>{stateName(d.state)}<span class="block text-[0.9375rem] font-normal text-soft">{d.number}{since ? `${d.number ? ', ' : ''}${Date.now() - since < 60_000 ? 'baru saja' : `sudah ${span(Date.now() - since)}`}` : ''}</span></p>
         <button class="btn" onclick={reconnect}>Sambungkan ulang</button>
       </div>
 

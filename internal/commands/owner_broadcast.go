@@ -104,15 +104,19 @@ type Broadcast struct {
 	deps  *Deps
 	reply dispatch.ReplyMessenger
 	sess  broadcastSession
+	// Skipped counts targets the bot has left, when the request allows that.
+	Skipped int
 }
 
 // BroadcastRequest is what the owner filled in. Media is a JPEG, PNG or MP4.
 type BroadcastRequest struct {
-	Status  bool
-	Text    string
-	Media   []byte
-	Mime    string
-	Targets []string
+	// SkipGone leaves out groups the bot is no longer in instead of refusing.
+	SkipGone bool
+	Status   bool
+	Text     string
+	Media    []byte
+	Mime     string
+	Targets  []string
 }
 
 // BroadcastQuota is the hourly window .bc and the panel share.
@@ -172,6 +176,10 @@ func (dp *Deps) PlanBroadcast(ctx context.Context, req BroadcastRequest) (*Broad
 	}
 	for _, jid := range req.Targets {
 		subject, ok := joined[jid]
+		if !ok && req.SkipGone {
+			b.Skipped++
+			continue
+		}
 		if !ok || !isBroadcastGroupJID(jid) {
 			return nil, &SettingError{Text: "Salah satu grup sudah tidak diikuti bot. Pilih ulang tujuannya."}
 		}

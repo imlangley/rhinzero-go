@@ -3,6 +3,7 @@ package panel
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"image"
 	"image/color"
@@ -72,7 +73,7 @@ func demoData(t *testing.T, s *Server) {
 		return []health.QueueStatus{{Name: "control", Max: 64}, {Name: "ordinary", Queued: 2, Max: 16}, {Name: "heavy", Queued: 16, Max: 16, Saturated: true, NearCapacity: true}, {Name: "ai", Active: 1, Queued: 3, Max: 32}}
 	}
 	c := &client{t: t, s: s}
-	deps := &commands.Deps{DB: s.opts.DB, Config: s.opts.Config, Env: &config.Env{AuthDir: s.path(".auth")}, OwnerCheck: func(jid, _ string) bool { return jid == ownerJID }, BotJID: botJID}
+	deps := &commands.Deps{DB: s.opts.DB, Config: s.opts.Config, Env: &config.Env{AuthDir: s.path(".auth"), PanelEnabled: true}, OwnerCheck: func(jid, _ string) bool { return jid == ownerJID }, BotJID: botJID}
 	withStickers(t)(deps)
 	sender := &fakeSender{sent: map[string]*waE2E.Message{}}
 	deps.GroupLister, deps.GroupsTransport = demoGroups{&fakeWhatsApp{botAdmin: true}}, &fakeWhatsApp{botAdmin: true}
@@ -94,8 +95,62 @@ func demoData(t *testing.T, s *Server) {
 			t.Log(err)
 		}
 	}
-	if err := s.opts.DB.SetPlan(t.Context(), testJID, "pro"); err != nil {
-		t.Fatal(err)
+	demoHistory(t, s)
+}
+
+// demoHistory fills the charts, the agenda and the saved broadcasts.
+func demoHistory(t *testing.T, s *Server) {
+	t.Helper()
+	db, ctx, now := s.opts.DB, t.Context(), time.Now()
+	check := func(err error) {
+		if err != nil {
+			t.Helper()
+			t.Fatal(err)
+		}
+	}
+	check(db.SetPlanUntil(ctx, testJID, "pro", now.Add(50*time.Hour).UnixMilli()))
+	check(db.SetUserNote(ctx, testJID, "Bayar tiap tanggal 5.\nMinta diingatkan sehari sebelumnya."))
+	check(db.WriteTx(ctx, func(tx *sql.Tx) error {
+		for d := range 90 {
+			day := store.WIBDay(now.AddDate(0, 0, -d))
+			for i, name := range []string{"hd", "brat", "play", "sticker", "tiktok"} {
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO daily_metrics (day, kind, name, count, failed, total_ms) VALUES (?, 'command', ?, ?, ?, ?)`, day, name, 20+(d*7+i*13)%60, (d+i)%5, 90000*(i+1)); err != nil {
+					return err
+				}
+			}
+			for g := range 4 {
+				for h := range 24 {
+					if _, err := tx.Exec(`INSERT INTO group_hours (group_jid, day, hour, msg_count) VALUES (?, ?, ?, ?)`, fmt.Sprintf("1203630000000%05d@g.us", g+1), day, h, max(0, 30-(h-20)*(h-20)/2+(d+g)%9)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		_, err := tx.Exec(`UPDATE credit_transactions SET status = 'committed', daily_used = cost`)
+		return err
+	}))
+	for i := range 2000 {
+		check(db.AddHealthSample(ctx, store.HealthSample{At: now.Add(-time.Duration(i) * 5 * time.Minute).UnixMilli(), Memory: int64(180+(i*7)%90) << 20, DiskFree: int64(12000+i) << 20, Waiting: int64(max(0, i%37-28)), Online: i%180 > 2}))
+	}
+	for i, action := range []string{"open", "close", "none"} {
+		check(db.UpsertGroupSchedule(ctx, store.GroupSchedule{ScheduleID: fmt.Sprint("s", i), GroupJID: fmt.Sprintf("1203630000000%05d@g.us", i+1), Action: action, Kind: "daily", TimeHHMM: fmt.Sprintf("0%d:00", i+5), TimeZone: "Asia/Jakarta", Message: "Selamat pagi", NextRunAt: now.Add(time.Duration(i+1) * time.Hour).UnixMilli(), Status: "pending"}))
+	}
+	for i := range 8 {
+		_, err := db.CreateReminder(ctx, store.CreateReminderInput{OwnerJID: testJID, ChatJID: testJID, SourceChatJID: testJID, Text: "isi rahasia", TimeZone: "Asia/Jakarta", DueAt: now.Add(time.Duration(i+1) * 7 * time.Hour).UnixMilli()}, now.UnixMilli())
+		check(err)
+	}
+	for _, p := range []store.BroadcastPlan{
+		{ID: "p1", Name: "Promo akhir tahun", Status: store.PlanScheduled, SendAt: now.Add(5 * time.Hour).UnixMilli(), Text: "Promo akhir tahun dimulai"},
+		{ID: "p2", Name: "Draf libur", Status: store.PlanDraft, Text: "Bot libur"},
+		{ID: "p3", Name: "Info kemarin", Status: store.PlanMissed, Problem: "Bot atau WhatsApp tidak siap waktu jadwalnya, jadi tidak dikirim.", Text: "Info"},
+		{ID: "p4", Name: "Pengumuman", Status: store.PlanSent, RunID: "contoh0", Text: "Halo semua"},
+	} {
+		p.Mode, p.Targets = "chat", []string{"120363000000000001@g.us", "120363000000000002@g.us"}
+		check(db.SaveBroadcastPlan(ctx, p))
+	}
+	check(db.SaveTargetList(ctx, store.TargetList{ID: "l1", Name: "Grup jualan", Targets: []string{"120363000000000003@g.us", "120363000000000009@g.us"}}))
+	for i := range 12 {
+		s.stats.Add(store.MetricService, []string{"rhinai", "rhinapi"}[i%2], i%2 == 1, int64(400+i*90))
 	}
 }
 

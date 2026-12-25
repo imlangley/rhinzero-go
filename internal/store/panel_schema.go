@@ -62,3 +62,55 @@ CREATE INDEX idx_credit_tx_created ON credit_transactions(created_at);
 CREATE INDEX idx_credit_tx_jid_created ON credit_transactions(jid, created_at);
 CREATE INDEX idx_user_facts_owner ON user_facts(owner_jid);
 `
+
+// PanelManageSchemaSQL adds what the panel manages beyond what WhatsApp
+// commands store. Every column has a default, so an older binary still writes.
+const PanelManageSchemaSQL = `
+ALTER TABLE command_overrides ADD COLUMN for_owner INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE group_schedules ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE user_notes (
+	jid        TEXT PRIMARY KEY,
+	note       TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE plan_terms (
+	jid      TEXT PRIMARY KEY,
+	ends_at  INTEGER NOT NULL
+);
+CREATE INDEX idx_plan_terms_end ON plan_terms(ends_at);
+CREATE TABLE group_hours (
+	group_jid TEXT NOT NULL,
+	day       TEXT NOT NULL,
+	hour      INTEGER NOT NULL,
+	msg_count INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (group_jid, day, hour)
+) WITHOUT ROWID;
+CREATE INDEX idx_group_hours_day ON group_hours(day);
+CREATE TABLE broadcast_plans (
+	plan_id    TEXT PRIMARY KEY,
+	name       TEXT NOT NULL,
+	mode       TEXT NOT NULL,
+	text       TEXT NOT NULL DEFAULT '',
+	mime       TEXT NOT NULL DEFAULT '',
+	media      BLOB,
+	targets    TEXT NOT NULL DEFAULT '[]',
+	status     TEXT NOT NULL,
+	send_at    INTEGER NOT NULL DEFAULT 0,
+	run_id     TEXT NOT NULL DEFAULT '',
+	problem    TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_broadcast_plans_due ON broadcast_plans(status, send_at);
+CREATE TABLE target_lists (
+	list_id TEXT PRIMARY KEY,
+	name    TEXT NOT NULL UNIQUE,
+	targets TEXT NOT NULL
+);
+CREATE TABLE health_samples (
+	at        INTEGER PRIMARY KEY,
+	memory    INTEGER NOT NULL,
+	disk_free INTEGER NOT NULL,
+	waiting   INTEGER NOT NULL,
+	online    INTEGER NOT NULL
+);
+`

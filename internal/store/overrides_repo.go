@@ -13,11 +13,12 @@ type CommandOverride struct {
 	Reason    string `json:"reason"`
 	ExpiresAt int64  `json:"expiresAt"` // 0 = until switched on again
 	CreatedAt int64  `json:"createdAt"`
+	ForOwner  bool   `json:"forOwner"` // owners are stopped too
 }
 
 // ListCommandOverrides returns the overrides that still apply.
 func (db *DB) ListCommandOverrides(ctx context.Context, now time.Time) ([]CommandOverride, error) {
-	rows, err := db.QueryContext(ctx, `SELECT command, reason, expires_at, created_at FROM command_overrides
+	rows, err := db.QueryContext(ctx, `SELECT command, reason, expires_at, created_at, for_owner FROM command_overrides
 		WHERE expires_at = 0 OR expires_at > ? ORDER BY command`, now.UnixMilli())
 	if err != nil {
 		return nil, fmt.Errorf("store: list command overrides: %w", err)
@@ -26,7 +27,7 @@ func (db *DB) ListCommandOverrides(ctx context.Context, now time.Time) ([]Comman
 	out := []CommandOverride{}
 	for rows.Next() {
 		var o CommandOverride
-		if err := rows.Scan(&o.Command, &o.Reason, &o.ExpiresAt, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.Command, &o.Reason, &o.ExpiresAt, &o.CreatedAt, &o.ForOwner); err != nil {
 			return nil, fmt.Errorf("store: scan command override: %w", err)
 		}
 		out = append(out, o)
@@ -37,9 +38,9 @@ func (db *DB) ListCommandOverrides(ctx context.Context, now time.Time) ([]Comman
 // SetCommandOverride switches a command off.
 func (db *DB) SetCommandOverride(ctx context.Context, o CommandOverride) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO command_overrides (command, reason, expires_at, created_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(command) DO UPDATE SET reason = excluded.reason, expires_at = excluded.expires_at, created_at = excluded.created_at`,
-			o.Command, o.Reason, o.ExpiresAt, nowMillis()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO command_overrides (command, reason, expires_at, created_at, for_owner) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(command) DO UPDATE SET reason = excluded.reason, expires_at = excluded.expires_at, created_at = excluded.created_at, for_owner = excluded.for_owner`,
+			o.Command, o.Reason, o.ExpiresAt, nowMillis(), o.ForOwner); err != nil {
 			return fmt.Errorf("store: set command override: %w", err)
 		}
 		return auditTx(ctx, tx, "command.off", o.Command, "", o.Reason)

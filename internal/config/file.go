@@ -91,6 +91,9 @@ type RuntimeCfg struct {
 	// "album". Empty keeps the legacy RHINZERO_BATCH_STYLE fallback and the
 	// carousel default; validation rejects any other stored value.
 	BatchStyle string `json:"batch_style,omitempty"`
+	// OwnerAlerts sends trouble found by the web panel to the first owner; nil
+	// means on.
+	OwnerAlerts *bool `json:"owner_alerts,omitempty"`
 
 	extras map[string]json.RawMessage // keys inside "cfg" outside the known set
 }
@@ -219,7 +222,7 @@ var rootKnownKeys = map[string]bool{
 var cfgKnownKeys = map[string]bool{
 	"public": true, "ai_interactive": true, "autotyping": true, "autoreadsw": true,
 	"autoreadpc": true, "autoreadgc": true, "linkpreview": true, "welcome": true,
-	"batch_style": true, "prefixes": true, "ai_voice": true, "ai_config": true,
+	"batch_style": true, "owner_alerts": true, "prefixes": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "menu": true,
 	// Typed in this struct (see the field comments above) — explicit so the

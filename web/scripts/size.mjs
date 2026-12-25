@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 
 const dist = new URL('../../internal/panel/dist/', import.meta.url);
 writeFileSync(new URL('.gitkeep', dist), '');
-const budget = { js: 120 * 1024, css: 25 * 1024 };
+const budget = { js: 140 * 1024, css: 25 * 1024 };
 const total = { js: 0, css: 0 };
 for (const name of readdirSync(new URL('assets/', dist))) {
   const kind = name.split('.').pop();

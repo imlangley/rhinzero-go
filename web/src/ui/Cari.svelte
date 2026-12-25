@@ -15,7 +15,7 @@
   let timer = 0;
 
   const pages: Hit[] = [
-    ...[['Beranda', '/'], ['User', '/user'], ['Riwayat kredit', '/user/kredit'], ['Grup', '/grup'], ['Stiker', '/konten'], ['Balasan otomatis', '/konten?bagian=balasan'], ['Kata terlarang', '/konten?bagian=kata'], ['Audio sambutan', '/konten?bagian=audio'], ['Menu bot', '/konten?bagian=menu'], ['Siaran', '/siaran'], ['AI', '/ai'], ['Ingatan AI per chat', '/ai/ingatan']].map(([name, to]) => ({ kind: 'Halaman', name: name!, to: to! })),
+    ...[['Beranda', '/'], ['User', '/user'], ['Riwayat kredit', '/user/kredit'], ['Grup', '/grup'], ['Stiker', '/konten'], ['Balasan otomatis', '/konten?bagian=balasan'], ['Kata terlarang', '/konten?bagian=kata'], ['Audio sambutan', '/konten?bagian=audio'], ['Menu bot', '/konten?bagian=menu'], ['Siaran', '/siaran'], ['Draf dan jadwal siaran', '/siaran?bagian=simpanan'], ['Jadwal', '/jadwal'], ['Laporan', '/laporan'], ['Stiker kembar', '/konten?jenis=kembar'], ['AI', '/ai'], ['Ingatan AI per chat', '/ai/ingatan']].map(([name, to]) => ({ kind: 'Halaman', name: name!, to: to! })),
     ...menu.map((m) => ({ kind: 'Halaman', name: m.name, about: m.about, to: m.path })),
   ];
   const hits = $derived.by(() => {
@@ -33,7 +33,7 @@
     // A list that fails to load only leaves its own hits out.
     const part = (load: Promise<Hit[]>) => load.catch(() => [] as Hit[]);
     void Promise.all([
-      part(get<Settings>('/settings').then((s) => s.settings.map((x) => ({ kind: 'Setelan', name: x.label, about: x.group, to: x.group === 'AI' ? '/ai' : '/sistem/setelan', spot: 's-' + x.key })))),
+      part(get<Settings>('/settings').then((s) => s.settings.map((x) => ({ kind: 'Setelan', name: x.label, about: x.group, to: x.group === 'AI' ? '/ai' : x.group === 'Peringatan' ? '/sistem/kesehatan' : '/sistem/setelan', spot: 's-' + x.key })))),
       part(get<Command[]>('/commands').then((c) => c.map((x) => ({ kind: 'Perintah', name: '.' + x.name, about: x.about, to: '/sistem/perintah' + query({ q: x.name }) })))),
       part(get<Group[]>('/groups').then((g) => g.map((x) => ({ kind: 'Grup', name: x.name || 'Tanpa nama', to: '/grup/' + x.id })))),
     ]).then((all) => (known = all.flat()));

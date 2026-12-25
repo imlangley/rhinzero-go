@@ -395,6 +395,11 @@ ALTER TABLE user_profiles ADD COLUMN pc_last_seen_at INTEGER NOT NULL DEFAULT 0;
 		name:    "web panel",
 		sql:     PanelSchemaSQL,
 	},
+	{
+		version: 19,
+		name:    "panel management",
+		sql:     PanelManageSchemaSQL,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the

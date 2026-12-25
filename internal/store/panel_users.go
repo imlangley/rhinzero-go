@@ -13,6 +13,7 @@ type UserQuery struct {
 	Text     string // part of the name or of the number
 	Plan     string
 	Banned   bool
+	EndsBy   int64 // only users whose plan ends before this time
 	IdleFrom int64 // only users last seen before this time
 	Sort     string
 	Limit    int
@@ -60,6 +61,9 @@ func (db *DB) ListUsers(ctx context.Context, q UserQuery) ([]UserRow, int64, err
 	}
 	if q.Banned {
 		where = append(where, "banned = 1")
+	}
+	if q.EndsBy > 0 {
+		where, args = append(where, "jid IN (SELECT jid FROM plan_terms WHERE ends_at <= ?)"), append(args, q.EndsBy)
 	}
 	if q.IdleFrom > 0 {
 		where, args = append(where, "seen < ?"), append(args, q.IdleFrom)

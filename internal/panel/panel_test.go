@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,8 @@ func TestPanelRefusesToStartHalfConfigured(t *testing.T) {
 		"short password": func(e *config.Env) { e.PanelPassword = "short" },
 		"public IP":      func(e *config.Env) { e.PanelHost = "203.0.113.7" },
 		"every address":  func(e *config.Env) { e.PanelHost = "0.0.0.0" },
+		"port in name":   func(e *config.Env) { e.PanelHost = "100.64.0.9:x" },
+		"two addresses":  func(e *config.Env) { e.PanelHost = "a.ts.net b.ts.net" },
 		"nobody allowed": func(e *config.Env) { e.PanelAllowedUsers = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -254,7 +257,7 @@ func TestPanelAnswersCarryNoSecretsOrNumbers(t *testing.T) {
 	}
 	var audit []auditView
 	c.call("GET", "/api/v1/audit?action=user.plan", "", &audit, nil)
-	if len(audit) != 1 || audit[0].After != "pro" || audit[0].Origin != store.OriginWhatsApp {
+	if len(audit) != 1 || !slices.Equal(audit[0].Changes, []string{"otomatis menjadi Pro"}) || audit[0].Origin != store.OriginWhatsApp {
 		t.Fatalf("audit = %+v", audit)
 	}
 	if jid, ok := c.s.auth.open(audit[0].TargetID); !ok || jid != testJID {
@@ -358,6 +361,9 @@ func TestStartStopRecordsUncleanExit(t *testing.T) {
 	second := restart() // the first never stopped
 	if !second.unclean {
 		t.Fatal("a missing stop must count as an unclean exit")
+	}
+	if list, err := c.s.opts.DB.ListAudit(t.Context(), store.AuditQuery{Action: actionWAState}); err != nil || len(list) == 0 || list[len(list)-1].After != stateCrashed {
+		t.Fatalf("WhatsApp history = %+v, %v", list, err)
 	}
 	if err := c.s.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)

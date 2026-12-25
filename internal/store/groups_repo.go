@@ -139,6 +139,12 @@ func (db *DB) FlushGroupMemberStats(ctx context.Context, stats []GroupMemberStat
 				s.GroupJID, WIBDay(time.UnixMilli(s.LastSeenAt)), s.MemberJID, s.MsgCount); err != nil {
 				return fmt.Errorf("store: flush daily stat: %w", err)
 			}
+			seen := time.UnixMilli(s.LastSeenAt).In(WIB)
+			if _, err := tx.Exec(`INSERT INTO group_hours (group_jid, day, hour, msg_count) VALUES (?, ?, ?, ?)
+				ON CONFLICT(group_jid, day, hour) DO UPDATE SET msg_count = msg_count + excluded.msg_count`,
+				s.GroupJID, WIBDay(seen), seen.Hour(), s.MsgCount); err != nil {
+				return fmt.Errorf("store: flush hourly stat: %w", err)
+			}
 		}
 		return nil
 	})
@@ -153,6 +159,7 @@ func (db *DB) ForgetChat(ctx context.Context, jid string) error {
 			`DELETE FROM group_settings WHERE group_jid = ?`,
 			`DELETE FROM group_member_stats WHERE group_jid = ?`,
 			`DELETE FROM group_daily_members WHERE group_jid = ?`,
+			`DELETE FROM group_hours WHERE group_jid = ?`,
 			`DELETE FROM bot_labels WHERE scope = ?`,
 			`DELETE FROM ai_messages WHERE chat_jid = ?`,
 			`DELETE FROM ai_chat_state WHERE chat_jid = ?`,

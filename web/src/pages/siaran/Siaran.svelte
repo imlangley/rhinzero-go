@@ -1,17 +1,23 @@
 <script lang="ts">
-  import { act } from '../../lib/actions.svelte.ts';
-  import { send } from '../../lib/api.ts';
-  import { byName, bytes, number, span } from '../../lib/format.ts';
+  import { act, say, toast } from '../../lib/actions.svelte.ts';
+  import { get, send } from '../../lib/api.ts';
+  import { byName, bytes, number, span, when } from '../../lib/format.ts';
   import { on } from '../../lib/live.svelte.ts';
   import { resource } from '../../lib/resource.svelte.ts';
-  import type { Broadcasts, Group } from '../../lib/types.ts';
+  import { param, setParam } from '../../lib/router.svelte.ts';
+  import type { BroadcastPlan, BroadcastRun, Broadcasts, Group, TargetList } from '../../lib/types.ts';
   import FileButton from '../../ui/FileButton.svelte';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
+  import Sheet from '../../ui/Sheet.svelte';
+  import Tabs from '../../ui/Tabs.svelte';
   import Riwayat from './Riwayat.svelte';
+  import Simpanan from './Simpanan.svelte';
 
   const pace = 1850; // the usual pause between two groups, in ms
-  const page = resource<Broadcasts>(() => '/broadcasts');
+  const page = resource<Broadcasts>(() => '/broadcasts', 30_000);
+  const plans = resource<BroadcastPlan[]>(() => '/broadcast-plans', 30_000);
+  const lists = resource<TargetList[]>(() => '/target-lists');
   const groups = resource<Group[]>(() => '/groups');
   let status = $state(false);
   let text = $state('');
@@ -22,15 +28,69 @@
   let picked = $state<string[]>([]);
   let testing = $state(false);
   let sending = $state(false);
+  let plan = $state(''); // the saved broadcast being changed
+  let name = $state('');
+  let later = $state(false);
+  let at = $state(''); // as typed, in WIB
+  let listOpen = $state(false);
+  let listName = $state('');
 
   const left = $derived((page.data?.limit ?? 0) - (page.data?.used ?? 0));
   const shown = $derived((groups.data ?? []).filter((g) => g.name.toLowerCase().includes(find.trim().toLowerCase()) && (!show || (show === 'admin' ? g.botAdmin : show === 'ramai' ? g.messages > 0 : g.ai))).toSorted(byName));
   const chosen = $derived((groups.data ?? []).filter((g) => picked.includes(g.id)));
+  const waiting = $derived((plans.data ?? []).filter((p) => p.status === 'draft' || p.status === 'scheduled').length);
   const allShown = $derived(shown.length > 0 && shown.every((g) => picked.includes(g.id)));
   const ready = $derived(!!text.trim() || !!file);
-  const body = $derived({ status, text, media: file?.id ?? '', targets: picked });
-  const problem = $derived(!ready ? 'Isi pesan atau media dulu.' : !picked.length ? 'Pilih grup tujuannya dulu.' : picked.length > left ? `Sisa kuota jam ini ${number(left)} grup. Kurangi ${number(picked.length - left)} grup.` : page.data?.running.length ? 'Siaran lain masih berjalan.' : '');
-  $effect(() => on('broadcast', () => void page.reload()));
+  const sendAt = $derived(later && at ? Date.parse(`${at}:00+07:00`) : 0);
+  const planName = $derived(name.trim() || text.trim().split('\n')[0]!.slice(0, 40).trim() || 'Siaran');
+  const body = $derived({ status, text, media: file?.id ?? '', targets: picked, plan, name: planName });
+  const problem = $derived(!ready ? 'Isi pesan atau media dulu.' : !picked.length ? 'Pilih grup tujuannya dulu.' : later ? (!sendAt ? 'Pilih waktu kirimnya dulu.' : page.data && picked.length > page.data.limit ? `Satu siaran paling banyak ${number(page.data.limit)} grup.` : '') : picked.length > left ? `Sisa kuota jam ini ${number(left)} grup. Kurangi ${number(picked.length - left)} grup.` : page.data?.running.length ? 'Siaran lain masih berjalan.' : '');
+  $effect(() => on('broadcast', () => { void page.reload(); void plans.reload(); }));
+
+  function clear() {
+    detach();
+    [text, name, plan, at, picked, later] = ['', '', '', '', [], false];
+  }
+  /** Fills the form from a saved broadcast. As a copy, the saved one stays as it is. */
+  function load(p: BroadcastPlan, copy = false, targets = p.targets.map((t) => t.id)) {
+    clear();
+    const known = groups.data && new Set(groups.data.map((g) => g.id));
+    picked = known ? targets.filter((id) => known.has(id)) : targets;
+    if (picked.length < targets.length) toast(`${number(targets.length - picked.length)} grup dilewati karena bot sudah tidak di sana.`);
+    [status, text, name, plan] = [p.groupStatus, p.text, p.name, copy ? '' : p.id];
+    if (p.mime) file = { id: p.id, mime: p.mime, bytes: 0, name: 'Media tersimpan', url: `/api/v1/broadcast-plans/${p.id}/media` };
+    if (p.sendAt && !copy) {
+      later = true;
+      at = new Date(p.sendAt + 7 * 3_600_000).toISOString().slice(0, 16);
+    }
+    setParam('bagian', '');
+    scrollTo({ top: 0 });
+  }
+  /** Prepares the same broadcast for the groups that surely did not get it. */
+  async function again(p: BroadcastPlan) {
+    try {
+      const run = await get<BroadcastRun>(`/broadcasts/${p.runId}`);
+      load(p, true, (run.targets ?? []).filter((t) => t.status === 'failed').map((t) => t.id));
+    } catch (err) {
+      toast(say(err), { bad: true });
+    }
+  }
+  async function store() {
+    if (await act({ label: 'Simpan', done: 'Draf disimpan.', run: (o) => send('POST', '/broadcast-plans', body, o) })) await saved();
+  }
+  async function saved() {
+    clear();
+    await plans.reload();
+    setParam('bagian', 'simpanan');
+  }
+  async function schedule() {
+    const big = picked.length > 50;
+    const ok = await act({
+      title: `Jadwalkan ke ${number(picked.length)} grup?`, detail: `Dikirim ${when(sendAt)} WIB sebagai ${status ? 'status grup' : 'pesan di grup'}. Kalau bot mati lebih dari 30 menit saat itu, siarannya dibatalkan.`,
+      label: 'Jadwalkan', word: big ? 'KIRIM' : undefined, done: 'Siaran dijadwalkan.', run: (o) => send('POST', big ? '/broadcast-plans/large' : '/broadcast-plans', { ...body, sendAt }, o),
+    });
+    if (ok) await saved();
+  }
 
   async function attach(form: FormData, name: string) {
     uploading = true;
@@ -43,7 +103,7 @@
     uploading = false;
   }
   function detach() {
-    if (file) URL.revokeObjectURL(file.url);
+    if (file?.url.startsWith('blob:')) URL.revokeObjectURL(file.url);
     file = null;
   }
   async function test() {
@@ -60,10 +120,8 @@
     });
     sending = false;
     if (ok) {
-      detach();
-      text = '';
-      picked = [];
-      await page.reload();
+      clear();
+      await Promise.all([page.reload(), plans.reload()]);
       scrollTo({ top: 0 });
     }
   }
@@ -75,6 +133,13 @@
 
 <Page title="Siaran" wide lead="Satu pesan ke banyak grup. Kuotanya dihitung bersama dengan .bc di WhatsApp.">
   <Riwayat from={page} live />
+  <Tabs label="Bagian siaran" tabs={[['', 'Tulis'], ['simpanan', `Draf dan jadwal${waiting ? ` ${waiting}` : ''}`], ['riwayat', 'Riwayat']]} />
+  {#if param('bagian') === 'simpanan'}
+    <Simpanan {plans} {lists} onopen={load} />
+  {:else if param('bagian') === 'riwayat'}
+    <Riwayat from={page} plans={plans.data} onagain={again} />
+  {:else}
+  {#if plan}<p class="note mb-6 flex flex-wrap items-center gap-x-3"><span class="grow text-ink">Mengubah "{name}".</span><button class="btn btn-quiet" onclick={clear}>Tulis yang baru</button></p>{/if}
   <div class="grid gap-x-10 gap-y-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
     <div class="flex min-w-0 flex-col gap-8">
       <section aria-labelledby="isi-pesan">
@@ -86,12 +151,16 @@
         <label class="flex flex-col gap-1.5">{file ? 'Keterangan' : 'Teks'}<textarea class="field min-h-36" bind:value={text} maxlength={file ? 1024 : 4096}></textarea></label>
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <FileButton label={uploading ? 'Mengirim…' : file ? 'Ganti media' : 'Pasang gambar atau video'} accept="image/png,image/jpeg,video/mp4" disabled={uploading} onfile={attach} />
-          {#if file}<button class="btn" onclick={detach}>Lepas</button><span class="min-w-0 truncate text-soft">{file.name}, {bytes(file.bytes)}</span>{:else}<span class="text-soft">JPG, PNG, atau MP4 sampai 16 MB</span>{/if}
+          {#if file}<button class="btn" onclick={detach}>Lepas</button><span class="min-w-0 truncate text-soft">{file.name}{file.bytes ? `, ${bytes(file.bytes)}` : ''}</span>{:else}<span class="text-soft">JPG, PNG, atau MP4 sampai 16 MB</span>{/if}
         </div>
       </section>
 
       <section aria-labelledby="tujuan">
         <h2 id="tujuan" class="mb-3">2. Tujuan <span class="num font-normal text-soft">{number(picked.length)} dipilih</span></h2>
+        <div class="mb-3 flex flex-wrap gap-2">
+          {#each lists.data ?? [] as l (l.id)}<button class="btn" onclick={() => (picked = l.targets.map((t) => t.id).filter((id) => groups.data?.some((g) => g.id === id)))}>{l.name} <span class="num font-normal text-soft">{number(l.targets.length)}</span></button>{/each}
+          <button class="btn btn-quiet" disabled={!picked.length} onclick={() => { listName = ''; listOpen = true; }}>Simpan pilihan ini</button>
+        </div>
         <div class="mb-2 flex gap-2"><input class="field" type="search" aria-label="Cari grup" placeholder="Cari grup" bind:value={find} />
           <select class="field w-auto" aria-label="Saring grup" bind:value={show}><option value="">Semua</option><option value="admin">Bot admin</option><option value="ramai">Aktif 7 hari</option><option value="ai">AI nyala</option></select></div>
         <Load from={groups} rows={6}>
@@ -118,7 +187,18 @@
 
       <section aria-labelledby="kirim">
         <h2 id="kirim" class="mb-3">4. Kirim</h2>
-        <button class="btn btn-main" disabled={!!problem || sending} onclick={start}>{picked.length ? `Kirim ke ${number(picked.length)} grup` : 'Kirim'}</button>
+        <div class="mb-3 flex flex-wrap gap-x-6" role="radiogroup" aria-label="Waktu kirim">
+          <label class="flex min-h-11 items-center gap-2.5"><input type="radio" class="size-5" checked={!later} onchange={() => (later = false)} />Sekarang</label>
+          <label class="flex min-h-11 items-center gap-2.5"><input type="radio" class="size-5" checked={later} onchange={() => (later = true)} />Nanti</label>
+        </div>
+        <div class="mb-3 grid max-w-xl gap-3 sm:grid-cols-2">
+          {#if later}<label class="flex flex-col gap-1.5">Waktu, WIB<input class="field num" type="datetime-local" bind:value={at} /></label>{/if}
+          <label class="flex flex-col gap-1.5">Nama, hanya kamu yang lihat<input class="field" bind:value={name} maxlength="60" placeholder={planName} /></label>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button class="btn btn-main" disabled={!!problem || sending} onclick={later ? schedule : start}>{later ? 'Jadwalkan' : 'Kirim'}{picked.length ? ` ke ${number(picked.length)} grup` : ''}</button>
+          <button class="btn" disabled={!ready} onclick={store}>Simpan sebagai draf</button>
+        </div>
         {#if problem}<p class="mt-2 text-soft" role="status">{problem}</p>{/if}
       </section>
     </div>
@@ -133,5 +213,10 @@
       </div>
     </aside>
   </div>
-  <Riwayat from={page} />
+  {/if}
+
+  <Sheet title="Simpan {number(picked.length)} grup sebagai daftar" label="Simpan" done="Daftar grup disimpan." bind:open={listOpen} ready={!!listName.trim()} run={(o) => send('POST', '/target-lists', { name: listName, targets: picked }, o)} onsaved={lists.reload}>
+    <label class="flex flex-col gap-1.5">Nama daftar<input class="field" bind:value={listName} maxlength="60" placeholder="Misalnya: grup jualan" /></label>
+    <p class="text-soft">Nama yang sudah ada akan diganti isinya.</p>
+  </Sheet>
 </Page>

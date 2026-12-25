@@ -7,7 +7,7 @@
 
 <svelte:head><title>{title} · Rhinzero</title></svelte:head>
 
-<div class={wide ? 'max-w-6xl' : 'max-w-3xl'}>
+<div class={wide ? 'max-w-[88rem]' : 'max-w-3xl'}>
   <header class="mb-6 flex flex-wrap items-center gap-x-3 gap-y-3">
     {#if back}<a class="btn btn-quiet btn-icon -ml-3 text-ink" href={back} aria-label="Kembali"><Icon name="back" /></a>{/if}
     <div class="min-w-0 grow">

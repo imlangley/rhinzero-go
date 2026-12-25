@@ -12,6 +12,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/groups"
+	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
@@ -19,6 +20,7 @@ const (
 	snapshotFresh  = time.Minute
 	maxBulkGroups  = 200
 	maxMemberStats = 5000
+	hourWindow     = 29 // days before today
 )
 
 type groupView struct {
@@ -48,6 +50,8 @@ type groupInfoView struct {
 	Label       *labelView              `json:"label"`
 	Schedules   []scheduleView          `json:"schedules"`
 	Days        []store.GroupDay        `json:"days"`
+	Hours       []int64                 `json:"hours"` // chats per hour of the day, 30 days
+	HourDays    int64                   `json:"hourDays"`
 	Top         []memberView            `json:"top"`
 }
 
@@ -65,6 +69,7 @@ type scheduleView struct {
 	Message string `json:"message"`
 	NextAt  int64  `json:"nextAt"`
 	Error   bool   `json:"error"`
+	Paused  bool   `json:"paused"`
 }
 
 type memberView struct {
@@ -222,6 +227,11 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 	onGroup("DELETE /groups/{id}/schedules/{schedule}", "group.schedule_remove", "", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
 		return nil, s.opts.DB.DeleteGroupSchedule(r.Context(), jid, r.PathValue("schedule"))
 	})
+	for path, paused := range map[string]bool{"pause": true, "resume": false} {
+		onGroup("POST /groups/{id}/schedules/{schedule}/"+path, "group.schedule_"+path, "", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
+			return nil, s.pauseSchedule(r.Context(), jid, r.PathValue("schedule"), paused)
+		})
+	}
 	onGroup("PATCH /groups/{id}/info", "group.edit", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct{ What, Value string }
 		if err := decode(r, &body); err != nil {
@@ -293,6 +303,7 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		return true, settingFailure(err)
 	})
 	s.change(mux, "POST /groups/bulk", "group.bulk", "", s.bulkFeature)
+	s.change(mux, "POST /groups/copy", "group.copy", "", s.copyGroup)
 }
 
 // group resolves the group in the address.
@@ -354,6 +365,11 @@ func (s *Server) groupInfo(ctx context.Context, d *commands.Deps, jid string) (g
 	if v.Days, err = db.ListGroupDays(ctx, jid); err != nil {
 		return v, err
 	}
+	hours, hourDays, err := db.ListGroupHours(ctx, jid, store.WIBDay(time.Now().AddDate(0, 0, -hourWindow)))
+	if err != nil {
+		return v, err
+	}
+	v.Hours, v.HourDays = hours[:], hourDays
 	overview := store.GroupOverview{Features: f, AntilinkMode: settings.AntilinkMode}
 	for _, day := range v.Days {
 		overview.Messages += day.Messages
@@ -364,7 +380,7 @@ func (s *Server) groupInfo(ctx context.Context, d *commands.Deps, jid string) (g
 		return v, err
 	}
 	for _, j := range schedules {
-		v.Schedules = append(v.Schedules, scheduleView{ID: j.ScheduleID, Action: j.Action, Kind: j.Kind, Time: j.TimeHHMM, Zone: j.TimeZone, Message: j.Message, NextAt: j.NextRunAt, Error: j.LastError != ""})
+		v.Schedules = append(v.Schedules, viewSchedule(j))
 	}
 	stats, err := db.ListGroupMemberStats(ctx, jid, 5)
 	if err != nil {
@@ -381,6 +397,10 @@ func (s *Server) groupInfo(ctx context.Context, d *commands.Deps, jid string) (g
 		v.Label = &labelView{Mode: l.Mode, Inherited: l.Inherited, Text: l.Text, Shown: l.Shown, ExpiresAt: l.ExpiresAt}
 	}
 	return v, nil
+}
+
+func viewSchedule(j store.GroupSchedule) scheduleView {
+	return scheduleView{ID: j.ScheduleID, Action: j.Action, Kind: j.Kind, Time: j.TimeHHMM, Zone: j.TimeZone, Message: j.Message, NextAt: j.NextRunAt, Error: j.LastError != "", Paused: j.Paused}
 }
 
 func list(v []string) []string { return append([]string{}, v...) }
@@ -484,16 +504,22 @@ func (s *Server) bulkFeature(r *http.Request) (any, error) {
 	if len(body.IDs) == 0 || len(body.IDs) > maxBulkGroups {
 		return nil, badRequest("Pilih 1 sampai 200 grup.")
 	}
-	out := make([]bulkResult, 0, len(body.IDs))
+	out, tally := s.eachGroup(body.IDs, func(jid string) error { return d.SetGroupFeature(r.Context(), jid, body.Key, body.Value) })
+	noteOf(r).after = body.Key + " " + body.Value + " di " + tally
+	return out, nil
+}
+
+// eachGroup runs one change per group and says how many took it.
+func (s *Server) eachGroup(ids []string, do func(jid string) error) (out []bulkResult, tally string) {
 	failed := 0
-	for _, id := range body.IDs {
+	for _, id := range ids {
 		res := bulkResult{ID: id, OK: true}
 		jid, ok := s.auth.open(id)
 		if !ok || !strings.HasSuffix(jid, "@g.us") {
 			res.OK, res.Error = false, "Grup itu tidak ditemukan."
 		} else {
 			res.Name = s.groupName(jid)
-			if err := d.SetGroupFeature(r.Context(), jid, body.Key, body.Value); err != nil {
+			if err := do(jid); err != nil {
 				res.OK, res.Error = false, publicMessage(settingFailure(err))
 			}
 		}
@@ -502,6 +528,54 @@ func (s *Server) bulkFeature(r *http.Request) (any, error) {
 		}
 		out = append(out, res)
 	}
-	noteOf(r).after = body.Key + " " + body.Value + " di " + strconv.Itoa(len(out)-failed) + " dari " + strconv.Itoa(len(out)) + " grup"
+	return out, strconv.Itoa(len(out)-failed) + " dari " + strconv.Itoa(len(out)) + " grup"
+}
+
+// copyGroup gives several groups the settings of one.
+func (s *Server) copyGroup(r *http.Request) (any, error) {
+	d, err := s.deps()
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		From  string               `json:"from"`
+		IDs   []string             `json:"ids"`
+		Parts []commands.GroupPart `json:"parts"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	from, ok := s.auth.open(body.From)
+	if !ok || !strings.HasSuffix(from, "@g.us") {
+		return nil, notFound("Grup asalnya tidak ditemukan.")
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > maxBulkGroups {
+		return nil, badRequest("Pilih 1 sampai 200 grup.")
+	}
+	noteOf(r).target = from
+	out, tally := s.eachGroup(body.IDs, func(jid string) error { return d.CopyGroupSettings(r.Context(), from, jid, body.Parts) })
+	noteOf(r).after = "ke " + tally
 	return out, nil
+}
+
+// pauseSchedule stops a schedule, or resumes it at its next normal time: what
+// passed during the pause is not made up for.
+func (s *Server) pauseSchedule(ctx context.Context, jid, id string, paused bool) error {
+	list, err := s.opts.DB.ListGroupSchedules(ctx, jid)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(list, func(j store.GroupSchedule) bool { return j.ScheduleID == id })
+	if i < 0 {
+		return notFound("Jadwal itu sudah tidak ada.")
+	}
+	next, now := list[i].NextRunAt, time.Now()
+	if !paused && next <= now.UnixMilli() {
+		at, done := jobs.NextGroupScheduleRun(list[i], now)
+		if done {
+			return conflict("passed", "Waktu jadwal ini sudah lewat. Hapus lalu buat yang baru.")
+		}
+		next = at.UnixMilli()
+	}
+	return s.opts.DB.PauseGroupSchedule(ctx, jid, id, paused, next)
 }

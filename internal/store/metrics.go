@@ -12,6 +12,7 @@ const (
 	MetricCommand  = "command"
 	MetricAIModel  = "ai_model" // name = model, count = turns, total_ms = tokens
 	MetricDownload = "download" // name = site
+	MetricService  = "service"  // name = rhinai or rhinapi
 )
 
 // DailyMetric is one day's counters for one name.

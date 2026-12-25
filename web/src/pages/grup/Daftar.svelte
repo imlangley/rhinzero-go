@@ -1,17 +1,17 @@
 <script lang="ts">
-  import { newKey, send } from '../../lib/api.ts';
+  import { send, type CallOptions } from '../../lib/api.ts';
   import { byName, number } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import { param } from '../../lib/router.svelte.ts';
-  import type { Group } from '../../lib/types.ts';
+  import type { Group, Result } from '../../lib/types.ts';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
   import Pick from '../../ui/Pick.svelte';
+  import Results from '../../ui/Results.svelte';
   import Search from '../../ui/Search.svelte';
   import Sheet from '../../ui/Sheet.svelte';
   import { features } from './features.ts';
 
-  type Result = { id: string; name: string; ok: boolean; error?: string };
   const groups = resource<Group[]>(() => '/groups');
   let picking = $state(false);
   let picked = $state<string[]>([]);
@@ -19,6 +19,10 @@
   let feature = $state('ai');
   let turnOn = $state(true);
   let results = $state<Result[]>([]);
+  let copyOpen = $state(false);
+  let source = $state('');
+  let parts = $state<string[]>([]);
+  const allParts: [string, string][] = [['features', 'Semua fitur nyala dan mati, termasuk antitautan'], ['notices', 'Teks sambutan dan perpisahan'], ['words', 'Tautan terlarang dan kata kasar'], ['commands', 'Perintah yang dimatikan']];
   let joinOpen = $state(false);
   let link = $state('');
 
@@ -29,15 +33,17 @@
     return param('urut') === 'ramai' ? list.toSorted((a, b) => b.messages - a.messages) : param('urut') === 'besar' ? list.toSorted((a, b) => b.members - a.members) : list.toSorted(byName);
   });
   const allPicked = $derived(shown.length > 0 && shown.every((g) => picked.includes(g.id)));
-  const failed = $derived(results.filter((r) => !r.ok));
 
   function stop() {
     picking = false;
     picked = [];
   }
-  async function saveBulk() {
-    results = await send<Result[]>('POST', '/groups/bulk', { ids: picked, key: feature, value: turnOn ? 'on' : 'off' }, { key: newKey() });
-  }
+  const saveBulk = async (o: CallOptions) => {
+    results = await send<Result[]>('POST', '/groups/bulk', { ids: picked, key: feature, value: turnOn ? 'on' : 'off' }, o);
+  };
+  const copy = async (o: CallOptions) => {
+    results = await send<Result[]>('POST', '/groups/copy', { from: source, ids: picked.filter((id) => id !== source), parts }, o);
+  };
 </script>
 
 <Page title="Grup" wide>
@@ -52,12 +58,7 @@
       <Pick label="Urutkan" name="urut" options={[['', 'Nama'], ['ramai', 'Paling ramai'], ['besar', 'Paling banyak anggota']]} />
     </div>
   </div>
-  {#if results.length}
-    <div class="note mb-4" role="status">
-      <p>{results.length - failed.length} dari {results.length} grup berhasil diubah.{#if !failed.length} <button class="btn btn-quiet" onclick={() => (results = [])}>Tutup</button>{/if}</p>
-      {#if failed.length}<ul class="mt-1 text-ink">{#each failed as r (r.id)}<li>{r.name || 'Grup tanpa nama'}: {r.error}</li>{/each}</ul><button class="btn btn-quiet -ml-4" onclick={() => (results = [])}>Tutup</button>{/if}
-    </div>
-  {/if}
+  <Results bind:list={results} what="grup" />
   <Load from={groups} rows={10}>
     {#snippet children()}
       <div class="mb-2 flex min-h-11 flex-wrap items-center gap-x-4 gap-y-2">
@@ -65,6 +66,7 @@
         {#if picking}
           <label class="flex min-h-11 items-center gap-2"><input type="checkbox" class="size-5" checked={allPicked} onchange={() => (picked = allPicked ? [] : shown.map((g) => g.id))} />Semua yang tampil</label>
           <button class="btn btn-main" disabled={!picked.length} onclick={() => (open = true)}>Ubah fitur</button>
+          <button class="btn" disabled={!picked.length} onclick={() => { source = ''; parts = ['features']; copyOpen = true; }}>Salin dari grup lain</button>
         {/if}
       </div>
       {#if shown.length}
@@ -88,6 +90,11 @@
     <label class="flex flex-col gap-1.5">Fitur<select class="field" bind:value={feature}>{#each features as [key, name] (key)}<option value={key}>{name}</option>{/each}</select></label>
     <fieldset class="flex gap-5"><legend class="sr-only">Keadaan</legend><label class="flex min-h-11 items-center gap-2"><input type="radio" class="size-5" bind:group={turnOn} value={true} />Nyala</label><label class="flex min-h-11 items-center gap-2"><input type="radio" class="size-5" bind:group={turnOn} value={false} />Mati</label></fieldset>
     <p class="text-soft">Fitur yang menghapus pesan hanya jalan di grup tempat bot jadi admin.</p>
+  </Sheet>
+  <Sheet title="Salin setelan ke {picked.length} grup" label="Salin" done="Selesai. Hasil per grup ada di atas daftar." bind:open={copyOpen} ready={!!source && parts.length > 0 && picked.some((id) => id !== source)} run={copy} onsaved={() => { stop(); void groups.reload(); }}>
+    <label class="flex flex-col gap-1.5">Contoh dari grup<select class="field" bind:value={source}><option value="" disabled>Pilih grup</option>{#each (groups.data ?? []).toSorted(byName) as g (g.id)}<option value={g.id}>{g.name || 'Tanpa nama'}</option>{/each}</select></label>
+    <fieldset><legend class="mb-1">Yang disalin</legend>{#each allParts as [value, label] (value)}<label class="flex min-h-11 items-center gap-2.5"><input type="checkbox" class="size-5 shrink-0" {value} bind:group={parts} />{label}</label>{/each}</fieldset>
+    <p class="text-soft">Setelan lama di grup tujuan diganti dan tidak bisa diurungkan sekaligus. Daftar hitam anggota dan jadwal tidak ikut disalin.</p>
   </Sheet>
   <Sheet title="Gabung grup" label="Gabung" done="Undangan diterima." bind:open={joinOpen} ready={link.includes('chat.whatsapp.com/')} run={(o) => send('POST', '/groups/join', { link }, o)} onsaved={groups.reload}>
     <label class="flex flex-col gap-1.5">Tautan undangan<input class="field" type="url" bind:value={link} placeholder="https://chat.whatsapp.com/…" autocomplete="off" /></label>

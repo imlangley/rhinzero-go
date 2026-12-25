@@ -35,13 +35,14 @@
   const results: Record<Activity['result'], string> = { ok: 'selesai', failed: 'gagal', rejected: 'ditolak', help: 'bantuan' };
 </script>
 
-<Page title="Beranda">
+<Page title="Beranda" wide>
   <Load from={overview} rows={8}>
     {#snippet children(o)}
       <p class="-mt-2 flex items-start gap-3 text-[1.375rem] leading-snug font-semibold text-balance sm:text-2xl">
         <span class="mt-2.5 size-2.5 shrink-0 rounded-full {tone[o.level]}" aria-hidden="true"></span>{sentence(o)}
       </p>
 
+      <div class="gap-x-12 xl:grid xl:grid-cols-2"><div class="min-w-0">
       {#if o.attention.length}
         <section class="mt-8" aria-labelledby="attention">
           <h2 id="attention" class="mb-2">Perlu perhatian</h2>
@@ -74,9 +75,11 @@
             {/each}
           </tbody>
         </table>
+        <a class="btn btn-quiet mt-2 -ml-4" href="/laporan">Lihat laporan<Icon name="next" size={18} /></a>
       </section>
 
-      <section class="mt-8" aria-labelledby="recent">
+      </div>
+      <section class="mt-8 min-w-0" aria-labelledby="recent">
         <h2 id="recent" class="mb-2">Terbaru</h2>
         {#if o.recent.length}
           <ol class="rows">
@@ -92,7 +95,7 @@
         {:else}
           <p class="note">Belum ada perintah sejak bot menyala. Yang baru langsung muncul di sini.</p>
         {/if}
-      </section>
+      </section></div>
     {/snippet}
   </Load>
 </Page>

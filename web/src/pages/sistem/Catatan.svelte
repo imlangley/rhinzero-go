@@ -36,7 +36,7 @@
     <label><span class="sr-only">Asal</span><select class="field" value={param('dari')} onchange={pick('dari')}>
       <option value="">Dari mana saja</option><option value="panel">Panel</option><option value="whatsapp">WhatsApp</option><option value="system">Bot</option></select></label>
     <label><span class="sr-only">Jenis</span><select class="field" value={param('jenis')} onchange={pick('jenis')}>
-      <option value="">Semua jenis</option><option value="user.">User dan kredit</option><option value="group.">Grup</option><option value="settings">Setelan</option><option value="view.">Isi pribadi dibuka</option><option value="panel.">Masuk panel</option><option value="command">Perintah owner</option></select></label>
+      <option value="">Semua jenis</option><option value="user.">User dan kredit</option><option value="group.">Grup</option><option value="settings">Setelan</option><option value="sticker.">Stiker</option><option value="broadcast.">Siaran</option><option value="whatsapp.">Sambungan WhatsApp</option><option value="alert">Peringatan ke owner</option><option value="view.">Isi pribadi dibuka</option><option value="panel.">Masuk panel</option><option value="command">Perintah owner</option></select></label>
   </div>
   <Load from={audit}>
     {#snippet children(list)}

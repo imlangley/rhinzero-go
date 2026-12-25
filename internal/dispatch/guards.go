@@ -85,8 +85,8 @@ type Dispatcher struct {
 	// on the command's own goroutine.
 	Observe func(Observation)
 	// Blocked reports a command the owner switched off for every chat, with
-	// the line to show. Owners pass.
-	Blocked func(command string) (message string, blocked bool)
+	// the line to show. Owners pass unless the switch includes them.
+	Blocked func(command string, owner bool) (message string, blocked bool)
 }
 
 // Observation is one finished command without any of its content.
@@ -285,8 +285,8 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 		}
 
 		// Switched off for every chat by the owner: no lease, so no credit.
-		if d.Blocked != nil && !cc.IsOwner {
-			if msg, blocked := d.Blocked(spec.Name); blocked {
+		if d.Blocked != nil {
+			if msg, blocked := d.Blocked(spec.Name, cc.IsOwner); blocked {
 				return reject("command_disabled", msg)
 			}
 		}

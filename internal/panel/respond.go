@@ -87,6 +87,9 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 // explain turns err into what the browser may know; the rest goes to the log.
 func (s *Server) explain(r *http.Request, err error) *apiError {
 	api := asAPIError(err)
+	if api == nil && errors.Is(err, context.Canceled) {
+		return &apiError{status: 499, code: "closed", message: "Halaman sudah ditutup."} // nobody reads it
+	}
 	if api == nil {
 		s.opts.Logger.Error("panel_request_failed", "route", r.Pattern, "err", err)
 		api = &apiError{status: 500, code: "internal", message: "Ada yang gagal di server. Rinciannya ada di Log."}

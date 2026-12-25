@@ -73,6 +73,11 @@ func knownTier(tier string) bool { return AffinityTierValid(tier) }
 // SetPlan sets one profile's plan, creating the row when absent (v1
 // appData.setPlan upsert). Only plan + updated_at move.
 func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
+	return db.SetPlanUntil(ctx, jid, plan, 0)
+}
+
+// SetPlanUntil sets a plan that falls back to free at endsAt; 0 never ends.
+func (db *DB) SetPlanUntil(ctx context.Context, jid, plan string, endsAt int64) error {
 	key, err := validateUserJID(jid)
 	if err != nil {
 		return err
@@ -80,25 +85,39 @@ func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
 	if !knownPlan(plan) {
 		return ErrInvalidPlan
 	}
+	return db.WriteTx(ctx, func(tx *sql.Tx) error { return db.setPlanTx(ctx, tx, key, plan, endsAt) })
+}
+
+func (db *DB) setPlanTx(ctx context.Context, tx *sql.Tx, key, plan string, endsAt int64) error {
 	now := nowMillis()
-	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		before, err := profileField(tx, key, "plan")
-		if err != nil {
-			return err
-		}
-		if err := auditTx(ctx, tx, "user.plan", key, before, plan); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, plan, created_at, updated_at)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(jid) DO UPDATE SET plan = excluded.plan, updated_at = excluded.updated_at`,
-			key, plan, now, now); err != nil {
-			return fmt.Errorf("store: set plan: %w", err)
-		}
-		// Plan changes move the limit, never the spent amount; the mirror is
-		// refreshed in the same transaction when the row is in the current window.
-		return refreshDailyMirrorTx(tx, key, now, db.affinityThresholds())
-	})
+	before, err := profileField(tx, key, "plan")
+	if err != nil {
+		return err
+	}
+	after := plan
+	if endsAt > 0 {
+		after += " sampai " + auditTime(endsAt)
+	}
+	if err := auditTx(ctx, tx, "user.plan", key, before, after); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO user_profiles (jid, plan, created_at, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET plan = excluded.plan, updated_at = excluded.updated_at`,
+		key, plan, now, now); err != nil {
+		return fmt.Errorf("store: set plan: %w", err)
+	}
+	// A plan set without an end replaces the old end date too.
+	term, args := `DELETE FROM plan_terms WHERE jid = ?`, []any{key}
+	if endsAt > 0 {
+		term, args = `INSERT INTO plan_terms (jid, ends_at) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET ends_at = excluded.ends_at`, []any{key, endsAt}
+	}
+	if _, err := tx.Exec(term, args...); err != nil {
+		return fmt.Errorf("store: set plan end: %w", err)
+	}
+	// Plan changes move the limit, never the spent amount; the mirror is
+	// refreshed in the same transaction when the row is in the current window.
+	return refreshDailyMirrorTx(tx, key, now, db.affinityThresholds())
 }
 
 // SetAffinityOverride writes the explicit affinity tier (v1 setAffinity). Only
@@ -264,7 +283,7 @@ func profileField(tx *sql.Tx, jid, column string) (string, error) {
 	return v.String, nil
 }
 
-func auditTime(ms int64) string { return time.UnixMilli(ms).In(WIB).Format("2006-01-02 15:04 WIB") }
+func auditTime(ms int64) string { return time.UnixMilli(ms).In(WIB).Format("02/01/2006 15.04 WIB") }
 
 // ResetDailyWindow resets the caller's 12h allowance to the effective plan
 // limit (plan + resolved stored/XP tier bonus), pins the current WIB window key

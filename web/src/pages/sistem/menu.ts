@@ -1,5 +1,6 @@
 export const menu = [
   { path: '/sistem/whatsapp', name: 'WhatsApp', about: 'Status, sambungkan ulang, dan pasangkan nomor' },
+  { path: '/sistem/kesehatan', name: 'Kesehatan', about: 'Layanan luar, RAM, disk, antrean, dan peringatan' },
   { path: '/sistem/setelan', name: 'Setelan bot', about: 'Nama, awalan, akses, panggilan, owner' },
   { path: '/sistem/perintah', name: 'Perintah', about: 'Pemakaian, harga, dan matikan sementara' },
   { path: '/sistem/antrean', name: 'Antrean', about: 'Pekerjaan yang jalan dan menunggu' },

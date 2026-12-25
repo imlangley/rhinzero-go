@@ -2,7 +2,6 @@ package panel
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +45,7 @@ type runView struct {
 }
 
 type targetView struct {
+	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
 }
@@ -59,6 +59,7 @@ func viewRun(r store.BroadcastRun) runView {
 func (s *Server) BroadcastMoved(id string) { s.hub.publish("broadcast", map[string]string{"id": id}) }
 
 func (s *Server) broadcastRoutes(mux *http.ServeMux) {
+	s.planRoutes(mux)
 	s.get(mux, "/broadcasts", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
@@ -82,7 +83,7 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		}
 		v := viewRun(run)
 		for _, t := range targets {
-			v.Targets = append(v.Targets, targetView{Name: cmp.Or(t.Subject, maskID(t.JID)), Status: t.Status})
+			v.Targets = append(v.Targets, targetView{ID: s.auth.seal(t.JID), Name: cmp.Or(t.Subject, maskID(t.JID)), Status: t.Status})
 		}
 		return v, nil
 	})
@@ -95,7 +96,7 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		return map[string]any{"id": draft.id, "mime": draft.mime, "bytes": size}, nil
 	})
 	s.change(mux, "POST /broadcasts/preview", "broadcast.preview", "", func(r *http.Request) (any, error) {
-		b, _, err := s.planBroadcast(r)
+		b, _, _, err := s.planBroadcast(r)
 		if err != nil {
 			return nil, err
 		}
@@ -111,9 +112,9 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		}
 		return true, nil
 	})
-	for _, route := range []struct{ path, word string }{{"/broadcasts", ""}, {"/broadcasts/large", "KIRIM"}} {
+	for _, route := range []struct{ path, word string }{{"/broadcasts", ""}, {"/broadcasts/large", wordSend}} {
 		s.change(mux, "POST "+route.path, "broadcast.send", route.word, func(r *http.Request) (any, error) {
-			b, media, err := s.planBroadcast(r)
+			b, body, req, err := s.planBroadcast(r)
 			if err != nil {
 				return nil, err
 			}
@@ -137,13 +138,8 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 				return nil, settingFailure(err)
 			}
 			noteOf(r).target, noteOf(r).after = id, fmt.Sprintf("%d grup", b.Targets())
-			s.background("broadcast", broadcastBound, func(ctx context.Context) {
-				defer s.sending.Store(false)
-				defer s.dropDraft(media)
-				if err := b.Send(ctx); err != nil {
-					s.opts.Logger.Error("panel_broadcast_failed", "err", err)
-				}
-			})
+			s.keepSent(r.Context(), body, req, id)
+			s.deliver(b, body.Media)
 			return map[string]string{"id": id}, nil
 		})
 	}
@@ -161,44 +157,22 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 	})
 }
 
-// planBroadcast reads the form and checks it against the live groups. It also
-// returns the id of the attached file, if any.
-func (s *Server) planBroadcast(r *http.Request) (*commands.Broadcast, string, error) {
+// planBroadcast reads the form and checks it against the live groups.
+func (s *Server) planBroadcast(r *http.Request) (*commands.Broadcast, broadcastBody, commands.BroadcastRequest, error) {
+	var body broadcastBody
 	d, err := s.deps()
 	if err != nil {
-		return nil, "", err
-	}
-	var body struct {
-		Status  bool     `json:"status"`
-		Text    string   `json:"text"`
-		Media   string   `json:"media"`
-		Targets []string `json:"targets"`
+		return nil, body, commands.BroadcastRequest{}, err
 	}
 	if err := decode(r, &body); err != nil {
-		return nil, "", err
+		return nil, body, commands.BroadcastRequest{}, err
 	}
-	req := commands.BroadcastRequest{Status: body.Status, Text: body.Text}
-	for _, id := range body.Targets {
-		jid, ok := s.auth.open(id)
-		if !ok {
-			return nil, "", badRequest("Salah satu grup tidak dikenal. Muat ulang halaman.")
-		}
-		req.Targets = append(req.Targets, jid)
-	}
-	if body.Media != "" {
-		s.draftMu.Lock()
-		draft := s.draft
-		s.draftMu.Unlock()
-		if draft == nil || draft.id != body.Media || time.Since(draft.at) > draftFresh {
-			return nil, "", badRequest("Medianya sudah tidak tersimpan. Pilih lagi filenya.")
-		}
-		if req.Media, err = os.ReadFile(draft.path); err != nil {
-			return nil, "", fmt.Errorf("panel: broadcast media: %w", err)
-		}
-		req.Mime = draft.mime
+	req, err := s.broadcastRequest(r.Context(), body)
+	if err != nil {
+		return nil, body, req, err
 	}
 	b, err := d.PlanBroadcast(r.Context(), req)
-	return b, body.Media, settingFailure(err)
+	return b, body, req, settingFailure(err)
 }
 
 // keepDraft streams the uploaded file to the temp folder, replacing the last.

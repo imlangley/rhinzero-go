@@ -4,11 +4,12 @@
   import { number, when } from '../../lib/format.ts';
   import { on } from '../../lib/live.svelte.ts';
   import { resource, type Resource } from '../../lib/resource.svelte.ts';
-  import type { Broadcasts, BroadcastRun } from '../../lib/types.ts';
+  import type { BroadcastPlan, Broadcasts, BroadcastRun } from '../../lib/types.ts';
   import Load from '../../ui/Load.svelte';
 
   // The batches being sent now (live), or the finished ones.
-  let { from, live = false }: { from: Resource<Broadcasts>; live?: boolean } = $props();
+  let { from, live = false, plans, onagain }: { from: Resource<Broadcasts>; live?: boolean; plans?: BroadcastPlan[]; onagain?: (p: BroadcastPlan) => unknown } = $props();
+  const kept = (r: BroadcastRun) => plans?.find((p) => p.runId === r.id);
   const runs = $derived(from.data?.runs.filter((r) => from.data!.running.includes(r.id) === live) ?? []);
   let open = $state('');
   const detail = resource<BroadcastRun>(() => (open ? `/broadcasts/${open}` : null));
@@ -38,15 +39,14 @@
     </section>
   {/each}
 {:else}
-  <section class="mt-12 max-w-3xl" aria-labelledby="riwayat">
-    <h2 id="riwayat" class="mb-2">Riwayat</h2>
+  <section class="max-w-3xl" aria-label="Riwayat">
     <Load {from} rows={3}>
       {#snippet children()}
         {#if runs.length}
           <ul class="rows num">
             {#each runs as r (r.id)}
               <li>
-                <button class="row" aria-expanded={open === r.id} onclick={() => (open = open === r.id ? '' : r.id)}><span class="min-w-0 grow"><span class="block">{when(r.createdAt)}, {kinds[r.kind] ?? r.kind} ke {number(r.total)} grup</span><span class="block text-soft">{@render counts(r)}{r.origin === 'whatsapp' ? ', lewat .bc' : ''}</span></span>
+                <button class="row" aria-expanded={open === r.id} onclick={() => (open = open === r.id ? '' : r.id)}><span class="min-w-0 grow"><span class="block">{when(r.createdAt)}, {kept(r)?.name ?? kinds[r.kind] ?? r.kind} ke {number(r.total)} grup</span><span class="block text-soft">{@render counts(r)}{r.origin === 'whatsapp' ? ', lewat .bc' : ''}</span></span>
                   <span class="tag {r.status === 'done' && !r.failed && !r.unknown ? 'tag-good' : r.status === 'done' ? 'tag-warn' : ''}">{status[r.status]}</span></button>
                 {#if open === r.id}
                   <div class="mb-3 rounded-md bg-sunken p-3">
@@ -57,12 +57,14 @@
                         {/each}
                       {/snippet}
                     </Load>
+                    {#snippet resend(p: BroadcastPlan)}<button class="btn mt-3" onclick={() => onagain?.(p)}>Siapkan ulang untuk {number(r.failed)} grup yang gagal</button>{/snippet}
+                    {#if r.failed}{#if kept(r)}{@render resend(kept(r)!)}{:else}<p class="mt-2 text-soft">Isinya sudah tidak tersimpan, jadi tidak bisa dikirim ulang dari sini.</p>{/if}{/if}
                   </div>
                 {/if}
               </li>
             {/each}
           </ul>
-        {:else}<p class="text-soft">Belum ada siaran. Isi pesannya tidak ikut disimpan di riwayat.</p>{/if}
+        {:else}<p class="text-soft">Belum ada siaran.</p>{/if}
       {/snippet}
     </Load>
   </section>

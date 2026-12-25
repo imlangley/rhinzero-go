@@ -305,6 +305,7 @@ type GroupSchedule struct {
 	LastError  string
 	CreatedAt  int64
 	UpdatedAt  int64
+	Paused     bool
 }
 
 // GroupSchedule statuses (v1 had none — a schedule either existed or not; v2
@@ -326,13 +327,13 @@ const (
 
 const groupScheduleColumns = `schedule_id, group_jid, message, action, kind, time_hhmm,
 	days_json, time_zone, next_run_at, status, attempts, claimed_at, last_error,
-	created_at, updated_at`
+	created_at, updated_at, paused`
 
 func scanGroupSchedule(row interface{ Scan(...any) error }) (GroupSchedule, error) {
 	var s GroupSchedule
 	err := row.Scan(&s.ScheduleID, &s.GroupJID, &s.Message, &s.Action, &s.Kind,
 		&s.TimeHHMM, &s.DaysJSON, &s.TimeZone, &s.NextRunAt, &s.Status,
-		&s.Attempts, &s.ClaimedAt, &s.LastError, &s.CreatedAt, &s.UpdatedAt)
+		&s.Attempts, &s.ClaimedAt, &s.LastError, &s.CreatedAt, &s.UpdatedAt, &s.Paused)
 	return s, err
 }
 
@@ -381,7 +382,7 @@ func (db *DB) DueGroupSchedules(ctx context.Context, nowMS int64, limit int) ([]
 		limit = 50
 	}
 	rows, err := db.QueryContext(ctx, `SELECT `+groupScheduleColumns+`
-		FROM group_schedules WHERE status = 'pending' AND next_run_at <= ?
+		FROM group_schedules WHERE status = 'pending' AND paused = 0 AND next_run_at <= ?
 		ORDER BY next_run_at LIMIT ?`, nowMS, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: due group schedules: %w", err)
@@ -405,7 +406,7 @@ func (db *DB) ClaimGroupSchedule(ctx context.Context, scheduleID string, nowMS i
 	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE group_schedules
 			SET status = ?, claimed_at = ?, updated_at = ?
-			WHERE schedule_id = ? AND status = ?`,
+			WHERE schedule_id = ? AND status = ? AND paused = 0`,
 			GroupScheduleSending, nowMS, nowMS, scheduleID, GroupSchedulePending)
 		if err != nil {
 			return fmt.Errorf("store: claim group schedule: %w", err)
@@ -489,9 +490,12 @@ func (db *DB) ReleaseGroupScheduleFailure(ctx context.Context, id, lastError str
 
 // ListGroupSchedules returns every pending schedule for one group.
 func (db *DB) ListGroupSchedules(ctx context.Context, groupJID string) ([]GroupSchedule, error) {
+	return db.groupSchedules(ctx, "status = 'pending' AND group_jid = ?", groupJID)
+}
+
+func (db *DB) groupSchedules(ctx context.Context, where string, args ...any) ([]GroupSchedule, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+groupScheduleColumns+`
-		FROM group_schedules WHERE group_jid = ? AND status = 'pending'
-		ORDER BY next_run_at`, groupJID)
+		FROM group_schedules WHERE `+where+` ORDER BY next_run_at`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list group schedules: %w", err)
 	}

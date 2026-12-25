@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
@@ -32,6 +33,7 @@ func (a *App) startPanel(ctx context.Context, opts panel.Options) {
 	}
 	opts.Env, opts.Config, opts.DB, opts.Logger = a.Env, a.ConfigMgr, a.Store, a.Logger
 	opts.Root, opts.Logs, opts.OnSignIn = ".", a.panelLogs, a.notifyPanelSignIn
+	opts.TellOwner = a.tellOwner
 	opts.Session = func() panel.Session {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -80,6 +82,13 @@ func (a *App) attachPanel(sched *scheduler) {
 	a.panel.Attach(rt)
 }
 
+// countService counts the answers of one outside service.
+func (a *App) countService(name string) func(ok bool, took time.Duration) {
+	return func(ok bool, took time.Duration) {
+		a.panel.Stats().Add(store.MetricService, name, !ok, took.Milliseconds())
+	}
+}
+
 // observeCommand feeds the panel and logs owner commands by name only: their
 // arguments can hold private text.
 func (a *App) observeCommand(o dispatch.Observation) {
@@ -124,6 +133,20 @@ func (a *App) appendAudit(e store.AuditEntry) {
 
 // notifyPanelSignIn tells the first owner that a browser signed in.
 func (a *App) notifyPanelSignIn(device string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		text := "Panel web dibuka dari " + device + ", " + time.Now().In(store.WIB).Format("2 Jan 15.04") + " WIB.\n\nKalau bukan lu, ganti PANEL_PASSWORD di server."
+		if err := a.tellOwner(ctx, text); err != nil {
+			a.Logger.Warn("panel_notice_failed", "err", err)
+		}
+	}()
+}
+
+var errNoOwner = errors.New("app: no owner number")
+
+// tellOwner sends one text to the first owner.
+func (a *App) tellOwner(ctx context.Context, text string) error {
 	a.mu.Lock()
 	svc := a.WA
 	a.mu.Unlock()
@@ -131,21 +154,18 @@ func (a *App) notifyPanelSignIn(device string) {
 	if a.ConfigMgr != nil {
 		owners = append(append([]string(nil), owners...), a.ConfigMgr.Snapshot().Owner...)
 	}
-	if svc == nil || len(owners) == 0 {
-		return
+	if svc == nil {
+		return whatsmeow.ErrNotConnected
+	}
+	if len(owners) == 0 {
+		return errNoOwner
 	}
 	number := credits.NormalizePhoneDigits(owners[0])
 	if number == "" {
-		return
+		return errNoOwner
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		text := "Panel web dibuka dari " + device + ", " + time.Now().In(store.WIB).Format("2 Jan 15.04") + " WIB.\n\nKalau bukan lu, ganti PANEL_PASSWORD di server."
-		if _, err := svc.Sender().SendText(ctx, types.NewJID(number, types.DefaultUserServer), text); err != nil {
-			a.Logger.Warn("panel_notice_failed", "err", err)
-		}
-	}()
+	_, err := svc.Sender().SendText(ctx, types.NewJID(number, types.DefaultUserServer), text)
+	return err
 }
 
 // stopPanel runs before the store closes; its failure never blocks shutdown.

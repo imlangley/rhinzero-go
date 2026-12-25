@@ -21,6 +21,8 @@ export interface CallOptions {
 /** randomUUID is missing when the panel is opened over http at an IP. */
 export const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
+const readWait = 20_000;
+
 async function call<T>(method: string, path: string, body?: unknown, opts: CallOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (method !== 'GET') headers['Idempotency-Key'] = opts.key ?? newKey();
@@ -31,14 +33,24 @@ async function call<T>(method: string, path: string, body?: unknown, opts: CallO
     headers['Content-Type'] = 'application/json';
     payload = JSON.stringify(body);
   }
+  // A read that hangs is given up, so the page can offer a retry.
+  const stop = new AbortController();
+  const timer = method === 'GET' ? setTimeout(() => stop.abort(), readWait) : 0;
+  const cancel = () => stop.abort();
+  opts.signal?.addEventListener('abort', cancel, { once: true });
   let res: Response;
+  let answer: { data?: unknown; error?: { code?: string; message?: string } } | null;
   try {
-    res = await fetch('/api/v1' + path, { method, headers, body: payload, signal: opts.signal });
+    res = await fetch('/api/v1' + path, { method, headers, body: payload, signal: stop.signal });
+    answer = await res.json().catch((err) => { if (stop.signal.aborted) throw err; return null; });
   } catch (err) {
     if (opts.signal?.aborted) throw err;
+    if (stop.signal.aborted) throw new ApiError('timeout', 'Server belum menjawab setelah 20 detik. Coba lagi.');
     throw new ApiError('offline', method === 'GET' ? 'Panel tidak terjangkau. Periksa sambungan Tailscale.' : 'Sambungan putus, jadi hasilnya belum pasti. Coba lagi aman, tidak akan jalan dua kali.');
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', cancel);
   }
-  const answer = await res.json().catch(() => null);
   if (res.ok && answer) return answer.data as T;
   const code: string = answer?.error?.code ?? 'offline';
   if (code === 'signed_out') session.state = 'out';

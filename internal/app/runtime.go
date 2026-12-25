@@ -166,6 +166,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		aiProvider.OnUsage = func(model string, tokens int) {
 			a.panel.Stats().Add(store.MetricAIModel, model, false, int64(tokens))
 		}
+		aiProvider.OnCall = a.countService("rhinai")
 	}
 	// RhinAPI gateway client: built once from its own env pair (never RhinAI),
 	// no startup request; empty base leaves it nil, invalid base fails safely.
@@ -175,6 +176,9 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 	if err != nil {
 		return fmt.Errorf("app: rhinapi client: %w", err)
+	}
+	if a.panel != nil && rhinClient != nil {
+		rhinClient.OnCall = a.countService("rhinapi")
 	}
 	aiProvider.RhinAPI = rhinClient
 	// Lyrics service: the AI search_lyrics tool reuses the exact .lyrics

@@ -27,6 +27,8 @@ const (
 	minDiskPercent = 15
 	maxCookieAge   = 30 * 24 * time.Hour
 	usualDays      = 7
+	planWarn       = 3 * 24 * time.Hour
+	usualMin       = 3 // fewer days say nothing about what is usual
 )
 
 // Attention is one thing the owner should look at.
@@ -86,45 +88,6 @@ func intParam(r *http.Request, name string, def, limit int) int {
 		return def
 	}
 	return min(n, limit)
-}
-
-type auditView struct {
-	ID       int64  `json:"id"`
-	At       int64  `json:"at"`
-	Origin   string `json:"origin"`
-	Action   string `json:"action"`
-	Target   string `json:"target,omitempty"`
-	TargetID string `json:"targetId,omitempty"`
-	Before   string `json:"before,omitempty"`
-	After    string `json:"after,omitempty"`
-	Result   string `json:"result"`
-}
-
-func (s *Server) auditList(r *http.Request) (any, error) {
-	q := r.URL.Query()
-	query := store.AuditQuery{Origin: q.Get("origin"), Action: q.Get("action"), Limit: intParam(r, "limit", 50, store.MaxPanelPage)}
-	query.BeforeID, _ = strconv.ParseInt(q.Get("before"), 10, 64)
-	if id := q.Get("target"); id != "" {
-		jid, ok := s.auth.open(id)
-		if !ok {
-			return nil, notFound("Data itu tidak ditemukan.")
-		}
-		query.Target = jid
-	}
-	list, err := s.opts.DB.ListAudit(r.Context(), query)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]auditView, 0, len(list))
-	for _, e := range list {
-		v := auditView{ID: e.ID, At: e.CreatedAt, Origin: e.Origin, Action: e.Action, Target: observability.RedactString(e.Target),
-			Before: observability.RedactString(e.Before), After: observability.RedactString(e.After), Result: e.Result}
-		if strings.Contains(e.Target, "@") && !strings.HasPrefix(e.Action, "panel.") {
-			v.TargetID = s.auth.seal(e.Target)
-		}
-		out = append(out, v)
-	}
-	return out, nil
 }
 
 func (s *Server) queues() []health.QueueStatus {
@@ -192,6 +155,11 @@ func (s *Server) attention(ctx context.Context, o overview) ([]Attention, error)
 	for _, f := range s.failing() {
 		add("command."+f.name, "warn", fmt.Sprintf("Perintah %s gagal %d dari %d kali dalam sejam", f.name, f.failed, f.runs), "/sistem/perintah?q="+f.name, "Lihat perintah", 0)
 	}
+	for id, name := range serviceNames {
+		if runs, failed := s.stats.recentCalls(id); failingService(runs, failed) {
+			add("service."+id, "warn", fmt.Sprintf("%s gagal %d dari %d kali dalam 15 menit", name, failed, runs), "/sistem/kesehatan", "Lihat kesehatan", 0)
+		}
+	}
 	if s.opts.Preflight != nil {
 		if report := s.opts.Preflight(); report != nil {
 			for _, c := range report.Checks {
@@ -212,10 +180,26 @@ func (s *Server) attention(ctx context.Context, o overview) ([]Attention, error)
 		return nil, err
 	}
 	if schedules > 0 {
-		add("schedules", "warn", fmt.Sprintf("%d jadwal grup gagal terkirim", schedules), "/grup", "Lihat grup", 0)
+		add("schedules", "warn", fmt.Sprintf("%d jadwal grup gagal terkirim", schedules), "/jadwal", "Lihat jadwal", 0)
 	}
 	if reminders > 0 {
 		add("reminders", "warn", fmt.Sprintf("%d pengingat gagal terkirim", reminders), "/user", "Lihat user", 0)
+	}
+	ending, err := s.opts.DB.CountPlansEnding(ctx, time.Now().Add(planWarn).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	if ending > 0 {
+		add("plans", "warn", fmt.Sprintf("%d paket user habis dalam 3 hari", ending), "/user?tampil=ending", "Lihat user", 0)
+	}
+	plans, err := s.opts.DB.ListBroadcastPlans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range plans {
+		if (p.Status == store.PlanMissed || p.Status == store.PlanFailed) && time.Since(time.UnixMilli(p.UpdatedAt)) < 24*time.Hour {
+			add("broadcast."+p.ID, "warn", "Siaran terjadwal \""+p.Name+"\" tidak terkirim", "/siaran?bagian=simpanan", "Lihat siaran", p.UpdatedAt)
+		}
 	}
 	for _, f := range s.cookieFiles() {
 		if age := time.Since(f.changed); age > maxCookieAge {
@@ -320,9 +304,12 @@ func (s *Server) today(ctx context.Context) ([]figure, error) {
 		add(2, m.Day, m.Failed)
 	}
 	for i := range figures {
-		if n := int64(len(days[i])); n > 0 {
-			figures[i].Usual /= n
+		n := int64(len(days[i]))
+		if n < usualMin {
+			figures[i].Usual = 0
+			continue
 		}
+		figures[i].Usual /= n
 	}
 	return figures, nil
 }

@@ -64,6 +64,8 @@ export interface AuditEntry {
   action: string;
   target?: string;
   targetId?: string;
+  link?: 'user' | 'grup';
+  changes?: string[];
   before?: string;
   after?: string;
   result: string;
@@ -97,6 +99,9 @@ export interface UserDetail extends User {
   affinityOverride: string;
   tier: string;
   windowReset: number;
+  planEnds: number;
+  bonus: number;
+  note: string;
   commands: number;
   aiUses: number;
   created: number;
@@ -167,7 +172,7 @@ export interface Command {
   cost: number;
   who: 'all' | 'admin' | 'owner';
   where?: 'group' | 'private';
-  off?: { reason: string; expiresAt: number };
+  off?: { reason: string; expiresAt: number; forOwner: boolean };
   runs: number;
   failed: number;
   averageMs: number;
@@ -225,6 +230,8 @@ export interface GroupInfo extends Group {
   label: BotLabel | null;
   schedules: Schedule[];
   days: { day: string; messages: number; members: number }[];
+  hours: number[];
+  hourDays: number;
   top: Member[];
 }
 
@@ -237,6 +244,7 @@ export interface Schedule {
   message: string;
   nextAt: number;
   error: boolean;
+  paused: boolean;
 }
 
 export interface Member {
@@ -333,7 +341,7 @@ export interface BroadcastRun {
   unknown: number;
   createdAt: number;
   finishedAt: number;
-  targets?: { name: string; status: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' }[];
+  targets?: { id: string; name: string; status: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' }[];
 }
 
 export interface Broadcasts {
@@ -349,4 +357,66 @@ export interface WhatsApp {
   changes: { at: number; state: string }[];
   code: string;
   qr: boolean;
+}
+
+/** How one item of a change to many went. */
+export interface Result {
+  id: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface BroadcastPlan {
+  id: string;
+  name: string;
+  status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'missed' | 'failed';
+  groupStatus: boolean;
+  text: string;
+  mime: string;
+  targets: { id: string; name: string }[];
+  sendAt: number;
+  runId: string;
+  problem: string;
+  at: number;
+}
+
+export interface TargetList {
+  id: string;
+  name: string;
+  targets: { id: string; name: string }[];
+}
+
+export interface ReportLine {
+  id?: string;
+  name: string;
+  runs: number;
+  failed: number;
+  averageMs?: number;
+  credits: number;
+}
+
+export interface Report {
+  days: { day: string; commands: number; failed: number; credits: number; chats: number }[];
+  commands: ReportLine[];
+  users: ReportLine[];
+  groups: ReportLine[];
+  sites: ReportLine[];
+  plans: { name: string; users: number; price: number }[];
+}
+
+export interface Agenda {
+  schedules: (Schedule & { groupId: string; group: string })[];
+  reminders: { id: string; userId: string; name: string; chat: string; due: number; left: number; series: boolean }[];
+  reminderTotal: number;
+}
+
+export interface Health {
+  samples: { at: number; memory: number; diskFree: number; waiting: number; online: boolean }[];
+  stepMs: number;
+  services: { name: string; set: boolean; state: 'ok' | 'failing' | 'quiet'; today: number; failed: number; averageMs: number }[];
+  memory: number;
+  memoryHigh: number;
+  diskFree: number;
+  diskTotal: number;
 }

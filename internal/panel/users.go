@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"cmp"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -8,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
@@ -19,6 +22,9 @@ const (
 	maxBan         = 365 * 24 * time.Hour
 	idleAfter      = 30 * 24 * time.Hour
 	pageSize       = 50
+	maxNoteRunes   = 1000
+	maxPlanDays    = 366
+	maxBulkUsers   = 200
 )
 
 // maskID shows enough of a number to tell people apart. A LID is not a phone
@@ -57,6 +63,9 @@ type userDetail struct {
 	Override    string                  `json:"affinityOverride"`
 	Tier        string                  `json:"tier"`
 	WindowReset int64                   `json:"windowReset"`
+	PlanEnds    int64                   `json:"planEnds"`
+	Bonus       int64                   `json:"bonus"` // extra allowance from affinity
+	Note        string                  `json:"note"`
 	Commands    int64                   `json:"commands"`
 	AIUses      int64                   `json:"aiUses"`
 	Created     int64                   `json:"created"`
@@ -121,6 +130,9 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		q := r.URL.Query()
 		query := store.UserQuery{Text: q.Get("q"), Plan: q.Get("plan"), Sort: q.Get("sort"), Banned: q.Get("show") == "banned", Limit: pageSize}
 		query.Offset, _ = strconv.Atoi(q.Get("offset"))
+		if q.Get("show") == "ending" {
+			query.EndsBy = time.Now().Add(planWarn).UnixMilli()
+		}
 		if q.Get("show") == "idle" {
 			query.IdleFrom = time.Now().Add(-idleAfter).UnixMilli()
 		}
@@ -149,7 +161,14 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		}
 		d := userDetail{userView: s.userView(p, seen), XP: p.XP, Override: p.AffinityOverride.String, Commands: p.CommandCount, AIUses: p.AIUsageCount,
 			Created: p.CreatedAt, WindowReset: credits.WIBWindow(time.Now()).ResetAt.UnixMilli()}
+		if d.PlanEnds, err = db.PlanEnd(r.Context(), jid); err != nil {
+			return nil, err
+		}
+		if d.Note, err = db.UserNote(r.Context(), jid); err != nil {
+			return nil, err
+		}
 		d.Tier = string(credits.StatusFromProfile(p, d.Owner, s.tiers()).Affinity.Tier)
+		d.Bonus = store.AffinityBonus(d.Tier)
 		if d.Personal, err = db.CountPersonal(r.Context(), jid); err != nil {
 			return nil, err
 		}
@@ -177,6 +196,7 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		var body struct {
 			Plan     *string `json:"plan"`
 			Affinity *string `json:"affinity"`
+			Days     int     `json:"days"` // how long the plan lasts, 0 for no end
 		}
 		if err := decode(r, &body); err != nil {
 			return nil, err
@@ -185,12 +205,7 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 			return nil, badRequest("Kirim satu perubahan saja.")
 		}
 		if body.Plan != nil {
-			plan, ok := credits.Plans[*body.Plan]
-			// As in .setplan: the unlimited plan belongs to verified owners.
-			if !ok || plan.Unlimited {
-				return nil, badRequest("Paket itu tidak bisa dipilih.")
-			}
-			return true, db.SetPlan(r.Context(), jid, plan.Key)
+			return true, s.setPlan(r.Context(), jid, *body.Plan, body.Days)
 		}
 		if *body.Affinity == "" {
 			return true, db.ClearAffinityOverride(r.Context(), jid)
@@ -203,6 +218,20 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		}
 		return true, db.SetAffinityOverride(r.Context(), jid, *body.Affinity)
 	})
+	s.onUser(mux, "PUT /users/{id}/note", "user.note", "", func(r *http.Request, jid string) (any, error) {
+		var body struct {
+			Note string `json:"note"`
+		}
+		if err := decode(r, &body); err != nil {
+			return nil, err
+		}
+		note := strings.TrimSpace(body.Note)
+		if utf8.RuneCountInString(note) > maxNoteRunes {
+			return nil, badRequest(fmt.Sprintf("Catatannya paling panjang %d huruf.", maxNoteRunes))
+		}
+		return true, db.SetUserNote(r.Context(), jid, note)
+	})
+	s.change(mux, "POST /users/bulk", "user.bulk", "", s.bulkUsers)
 	s.onUser(mux, "POST /users/{id}/credits", "user.credits", "", func(r *http.Request, jid string) (any, error) {
 		var body struct {
 			Amount int64  `json:"amount"`
@@ -282,6 +311,83 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/v1/transactions.csv", s.exportTransactions)
 	s.get(mux, "/pricing", s.pricing)
+}
+
+// setPlan follows .setplan: the unlimited plan belongs to verified owners.
+func (s *Server) setPlan(ctx context.Context, jid, key string, days int) error {
+	plan, ok := credits.Plans[key]
+	if !ok || plan.Unlimited {
+		return badRequest("Paket itu tidak bisa dipilih.")
+	}
+	if days < 0 || days > maxPlanDays || (days > 0 && plan.Key == store.PlanFree) {
+		return badRequest("Lama paketnya tidak bisa dipakai.")
+	}
+	ends := int64(0)
+	if days > 0 {
+		ends = time.Now().AddDate(0, 0, days).UnixMilli()
+	}
+	return s.opts.DB.SetPlanUntil(ctx, jid, plan.Key, ends)
+}
+
+// bulkUsers makes one change for several users and reports each one.
+func (s *Server) bulkUsers(r *http.Request) (any, error) {
+	var body struct {
+		IDs    []string `json:"ids"`
+		Plan   string   `json:"plan"` // either a plan
+		Days   int      `json:"days"`
+		Amount int64    `json:"amount"` // or credit to add
+		Reason string   `json:"reason"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > maxBulkUsers {
+		return nil, badRequest(fmt.Sprintf("Pilih 1 sampai %d user.", maxBulkUsers))
+	}
+	if (body.Plan == "") == (body.Amount == 0) {
+		return nil, badRequest("Pilih ganti paket atau tambah kredit.")
+	}
+	do, what := func(jid string) error { return s.setPlan(r.Context(), jid, body.Plan, body.Days) }, "paket "+body.Plan
+	if body.Plan == "" {
+		reason, err := reasonOf(body.Reason)
+		if err != nil {
+			return nil, err
+		}
+		if body.Amount < 1 || body.Amount > commands.MaxTopupAmount {
+			return nil, badRequest("Jumlah kreditnya tidak bisa dipakai.")
+		}
+		do = func(jid string) error {
+			_, err := s.opts.DB.AddTopupCredit(r.Context(), jid, body.Amount, "manual_topup: "+reason)
+			return err
+		}
+		what = fmt.Sprintf("tambah %d kredit", body.Amount)
+	}
+	out, failed := make([]bulkResult, 0, len(body.IDs)), 0
+	seen := map[string]bool{}
+	for _, id := range body.IDs {
+		res := bulkResult{ID: id}
+		jid, ok := s.auth.open(id)
+		switch {
+		case !ok || (!strings.HasSuffix(jid, "@s.whatsapp.net") && !strings.HasSuffix(jid, "@lid")):
+			res.Error = "User itu tidak ditemukan."
+		case seen[jid]: // never add credit twice
+			continue
+		case body.Plan != "" && s.isOwner(jid):
+			res.Error = "Paket owner tidak bisa diganti."
+		default:
+			seen[jid] = true
+			res.Name = cmp.Or(s.nameOf(r.Context(), jid), maskID(jid))
+			if err := do(jid); err != nil {
+				res.Error = publicMessage(err)
+			}
+		}
+		if res.OK = res.Error == ""; !res.OK {
+			failed++
+		}
+		out = append(out, res)
+	}
+	noteOf(r).after = fmt.Sprintf("%s, %d dari %d user", what, len(out)-failed, len(out))
+	return out, nil
 }
 
 type transactionView struct {

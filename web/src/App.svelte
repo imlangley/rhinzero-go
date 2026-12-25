@@ -28,9 +28,12 @@
     [/^\/ai\/rekaman\/([\w-]+)$/, () => import('./pages/ai/Rekaman.svelte')],
     [/^\/konten$/, () => import('./pages/konten/Konten.svelte')],
     [/^\/siaran$/, () => import('./pages/siaran/Siaran.svelte')],
+    [/^\/laporan$/, () => import('./pages/Laporan.svelte')],
+    [/^\/jadwal$/, () => import('./pages/Jadwal.svelte')],
     [/^\/lainnya$/, () => import('./pages/Lainnya.svelte')],
     [/^\/sistem$/, () => import('./pages/sistem/Sistem.svelte')],
     [/^\/sistem\/whatsapp$/, () => import('./pages/sistem/Whatsapp.svelte')],
+    [/^\/sistem\/kesehatan$/, () => import('./pages/sistem/Kesehatan.svelte')],
     [/^\/sistem\/setelan$/, () => import('./pages/sistem/Setelan.svelte')],
     [/^\/sistem\/perintah$/, () => import('./pages/sistem/Perintah.svelte')],
     [/^\/sistem\/antrean$/, () => import('./pages/sistem/Antrean.svelte')],
@@ -49,6 +52,8 @@
     { path: '/grup', name: 'Grup', icon: 'group' },
     { path: '/konten', name: 'Konten', phone: 'Stiker', icon: 'content' },
     { path: '/siaran', name: 'Siaran', icon: 'cast', only: 'wide' },
+    { path: '/jadwal', name: 'Jadwal', icon: 'wait', only: 'wide' },
+    { path: '/laporan', name: 'Laporan', icon: 'chart', only: 'wide' },
     { path: '/ai', name: 'AI', icon: 'ai', only: 'wide' },
     { path: '/sistem', name: 'Sistem', icon: 'system', only: 'wide' },
     { path: '/lainnya', name: 'Lainnya', icon: 'more', only: 'phone' },
@@ -62,7 +67,7 @@
     }
     return null;
   });
-  const active = (path: string) => (path === '/' ? route.path === '/' : path === '/lainnya' ? /^\/(lainnya|siaran|ai|sistem)/.test(route.path) : route.path.startsWith(path));
+  const active = (path: string) => (path === '/' ? route.path === '/' : path === '/lainnya' ? /^\/(lainnya|siaran|jadwal|laporan|ai|sistem)/.test(route.path) : route.path.startsWith(path));
 
   $effect(() => {
     if (session.state !== 'unknown') return;
@@ -71,9 +76,12 @@
   });
   $effect(() => {
     if (session.state !== 'in') return;
-    connect();
+    // The live stream holds one of the few connections a browser gives a site, so a hidden tab lets go of it.
+    const seen = () => (document.hidden ? disconnect() : connect());
+    seen();
+    document.addEventListener('visibilitychange', seen);
     const off = on('signed_out', () => (session.state = 'out'));
-    return () => { off(); disconnect(); };
+    return () => { off(); document.removeEventListener('visibilitychange', seen); disconnect(); };
   });
 
   async function signOut() {

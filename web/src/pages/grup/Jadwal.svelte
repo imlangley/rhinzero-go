@@ -3,14 +3,19 @@
   import { send } from '../../lib/api.ts';
   import { when } from '../../lib/format.ts';
   import type { Schedule } from '../../lib/types.ts';
+  import { actions, kinds } from './features.ts';
   import Sheet from '../../ui/Sheet.svelte';
 
   let { path, list, onsaved }: { path: string; list: Schedule[]; onsaved: () => Promise<unknown> } = $props();
   let open = $state(false);
   let draft = $state({ action: 'close', kind: 'daily', time: '22:00', day: 'senin', date: '', message: '' });
-  const actions = { open: 'Buka grup', close: 'Tutup grup', none: 'Kirim pesan' };
   const days = ['senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu', 'minggu'];
 
+  async function pause(s: Schedule) {
+    const turn = (to: boolean) => (o: object) => send('POST', `${path}/schedules/${s.id}/${to ? 'pause' : 'resume'}`, undefined, o);
+    await act({ label: 'Simpan', done: s.paused ? 'Jadwal jalan lagi.' : 'Jadwal dijeda.', run: turn(!s.paused) });
+    await onsaved();
+  }
   async function drop(s: Schedule) {
     await act({ title: `Hapus jadwal ${actions[s.action].toLowerCase()} pukul ${s.time}?`, label: 'Hapus jadwal', danger: true, done: 'Jadwal dihapus.', run: (o) => send('DELETE', `${path}/schedules/${s.id}`, undefined, o) });
     await onsaved();
@@ -18,9 +23,9 @@
 </script>
 
 {#if list.length}
-  <ul class="rows num">{#each list as s (s.id)}<li class="row"><span class="min-w-0 grow"><span class="font-medium">{actions[s.action]}</span> {({ daily: 'setiap hari', weekly: 'setiap minggu', once: 'sekali' })[s.kind]} pukul {s.time}
-    <span class="block truncate text-soft">Berikutnya {when(s.nextAt)}{s.zone !== 'Asia/Jakarta' ? `, zona ${s.zone}` : ''}{s.message ? `. ${s.message}` : ''}</span></span>
-    {#if s.error}<span class="tag tag-warn">pernah gagal</span>{/if}<button class="btn" onclick={() => drop(s)}>Hapus</button></li>{/each}</ul>
+  <ul class="rows num">{#each list as s (s.id)}<li class="row flex-wrap"><span class="min-w-0 grow basis-60"><span class="font-medium">{actions[s.action]}</span> {kinds[s.kind]} pukul {s.time}
+    <span class="block truncate text-soft">{s.paused ? 'Sedang dijeda' : `Berikutnya ${when(s.nextAt)}`}{s.zone !== 'Asia/Jakarta' ? `, zona ${s.zone}` : ''}{s.message ? `. ${s.message}` : ''}</span></span>
+    {#if s.error}<span class="tag tag-warn">pernah gagal</span>{/if}<span class="flex gap-2"><button class="btn" onclick={() => pause(s)}>{s.paused ? 'Lanjutkan' : 'Jeda'}</button><button class="btn" onclick={() => drop(s)}>Hapus</button></span></li>{/each}</ul>
 {:else}<p class="note">Belum ada jadwal di grup ini.</p>{/if}
 <button class="btn mt-4" onclick={() => (open = true)}>Tambah jadwal</button>
 <p class="mt-2 text-soft">Buka dan tutup grup butuh bot jadi admin saat jadwalnya jalan. Waktu memakai WIB.</p>

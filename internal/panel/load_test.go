@@ -3,6 +3,7 @@ package panel
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -92,7 +93,8 @@ func TestLoadLimits(t *testing.T) {
 	peak := int64(0)
 	user, group := c.s.auth.seal(testJID), c.s.auth.seal("120363000000000001@g.us")
 	for _, path := range []string{"/overview", "/users", "/users?q=sari", "/users/" + user, "/transactions", "/groups", "/groups/" + group,
-		"/commands", "/settings", "/stickers", "/answers", "/broadcasts", "/audit", "/logs", "/queues", "/about", "/ai", "/ai/chats", "/storage", "/downloads", "/env"} {
+		"/commands", "/settings", "/stickers", "/answers", "/broadcasts", "/audit", "/logs", "/queues", "/about", "/ai", "/ai/chats", "/storage", "/downloads", "/env",
+		"/report?days=90", "/agenda", "/health-history?hours=720", "/broadcast-plans"} {
 		took := make([]time.Duration, 60)
 		var wg sync.WaitGroup
 		for worker := range 3 {
@@ -155,4 +157,14 @@ func seedLoad(t *testing.T, db *store.DB, d *commands.Deps) {
 		check(nativewebp.Encode(&buf, variantPicture(i), nil))
 		check(d.PackStore.Capture(ctx, testGroup, buf.Bytes()))
 	}
+	// 90 days of 60 groups, and a month of health samples.
+	check(db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 60 * 90 * 24 - 1)
+			INSERT INTO group_hours SELECT printf('1203630000000%05d@g.us', i / 2160 + 1), date('now', '+7 hours', -(i % 2160 / 24) || ' days'), i % 24, 7 FROM n`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 8639)
+			INSERT INTO health_samples SELECT ? - i * 300000, 200000000, 9000000000, 0, 1 FROM n`, time.Now().UnixMilli())
+		return err
+	}))
 }

@@ -51,6 +51,9 @@ type Client struct {
 	Logger *slog.Logger
 	// OnUsage receives the model and tokens of every answered request.
 	OnUsage func(model string, tokens int)
+	// OnCall receives whether a request was answered. One the caller cancelled
+	// says nothing about the service and is left out.
+	OnCall func(ok bool, took time.Duration)
 }
 
 // New builds a Client from env; an unset RHIN_API_BASE_URL fails closed.
@@ -221,7 +224,11 @@ func toWireMessages(msgs []ai.Message) []wireMessage {
 // Complete tries the v1 ordered chat model chain without replaying tools or
 // effects. Permanent request/auth failures and caller cancellation stop it.
 func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+	started := time.Now()
 	resp, err := c.complete(ctx, req)
+	if c.OnCall != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		c.OnCall(err == nil, time.Since(started))
+	}
 	if c.OnUsage != nil && err == nil {
 		c.OnUsage(resp.Model, resp.Usage.TotalTokens)
 	}

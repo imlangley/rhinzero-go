@@ -178,6 +178,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		var body struct {
 			Reason string `json:"reason"`
 			Hours  int    `json:"hours"`
+			Owner  bool   `json:"owner"`
 		}
 		if err := decode(r, &body); err != nil {
 			return nil, err
@@ -189,7 +190,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		if body.Hours < 0 || body.Hours > maxOffHours {
 			return nil, badRequest("Lamanya paling panjang 30 hari.")
 		}
-		o := store.CommandOverride{Command: name, Reason: reason}
+		o := store.CommandOverride{Command: name, Reason: reason, ForOwner: body.Owner}
 		if body.Hours > 0 {
 			o.ExpiresAt = time.Now().Add(time.Duration(body.Hours) * time.Hour).UnixMilli()
 		}
@@ -316,9 +317,9 @@ func (s *Server) override(command string) (store.CommandOverride, bool) {
 }
 
 // Blocked is the dispatcher's check for a command switched off for everyone.
-func (s *Server) Blocked(command string) (string, bool) {
+func (s *Server) Blocked(command string, owner bool) (string, bool) {
 	o, off := s.override(command)
-	if !off {
+	if !off || (owner && !o.ForOwner) {
 		return "", false
 	}
 	return "perintah ini lagi dimatiin sementara: " + o.Reason, true

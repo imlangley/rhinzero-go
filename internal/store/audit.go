@@ -175,6 +175,9 @@ func (db *DB) PrunePanelData(ctx context.Context, now time.Time) error {
 			{`DELETE FROM panel_sessions WHERE created_at < ?`, now.Add(-PanelSessionMax).UnixMilli()},
 			{`DELETE FROM broadcast_runs WHERE created_at < ?`, now.Add(-BroadcastRetention).UnixMilli()},
 			{`DELETE FROM command_overrides WHERE expires_at > 0 AND expires_at <= ?`, now.UnixMilli()},
+			{`DELETE FROM group_hours WHERE day < ?`, WIBDay(now.Add(-GroupHourRetention))},
+			{`DELETE FROM health_samples WHERE at < ?`, now.Add(-HealthRetention).UnixMilli()},
+			{`DELETE FROM broadcast_plans WHERE status IN ('sent', 'missed', 'failed') AND updated_at < ?`, now.Add(-SentPlanRetention).UnixMilli()},
 			// Closed transactions only: an open reservation is never touched.
 			{`DELETE FROM credit_transactions WHERE created_at < ? AND status <> 'reserved'`, year},
 		} {

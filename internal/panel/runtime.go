@@ -52,5 +52,7 @@ func (s *Server) routes() http.Handler {
 	s.systemRoutes(private)
 	s.broadcastRoutes(private)
 	s.controlRoutes(private)
+	s.healthRoutes(private)
+	s.reportRoutes(private)
 	return s.guard(open)
 }

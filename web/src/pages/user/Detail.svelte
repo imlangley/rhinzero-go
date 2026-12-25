@@ -9,6 +9,7 @@
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
   import Sheet from '../../ui/Sheet.svelte';
+  import { lengths, plans } from './plans.ts';
   import Kredit from './Transaksi.svelte';
 
   let { id }: { id: string } = $props();
@@ -19,11 +20,15 @@
   let creditMode = $state<'tambah' | 'kurangi'>('tambah');
   let amount = $state<number>();
   let reason = $state('');
+  let planOpen = $state(false);
+  let plan = $state('free');
+  let days = $state(0);
+  let noteOpen = $state(false);
+  let note = $state('');
   let banOpen = $state(false);
   let banHours = $state(24);
 
   const tiers: [string, string][] = [['', 'Otomatis dari XP'], ['stranger', 'Stranger'], ['acquaintance', 'Acquaintance'], ['homie', 'Homie'], ['confidant', 'Confidant'], ['inseparable', 'Inseparable']];
-  const plans: [string, string][] = [['free', 'Free'], ['lite', 'Lite'], ['plus', 'Plus'], ['pro', 'Pro'], ['vip', 'VIP']];
   const name = (u: UserDetail) => u.name || u.number;
   const refresh = () => Promise.all([user.reload(), changes.reload()]);
   const patch = (body: object) => (o: CallOptions) => send('PATCH', `/users/${id}`, body, o);
@@ -35,12 +40,6 @@
     } catch (err) {
       toast(say(err), { bad: true });
     }
-  }
-  async function setPlan(u: UserDetail, select: HTMLSelectElement) {
-    const [plan, label] = plans[select.selectedIndex]!;
-    const ok = await act({ title: `Ganti paket ${name(u)} jadi ${label}?`, detail: `Sekarang ${u.plan}. Jatah kredit per 12 jam langsung mengikuti paket baru.`, label: `Jadikan ${label}`, done: `Paket diganti jadi ${label}.`, run: patch({ plan }) });
-    if (!ok) select.value = u.plan.toLowerCase();
-    await refresh();
   }
   async function setTier(u: UserDetail, affinity: string) {
     const before = u.affinityOverride;
@@ -64,7 +63,7 @@
 
 <Load from={user} rows={8}>
   {#snippet children(u)}
-    <Page title={u.name || 'Tanpa nama'} back="/user">
+    <Page title={u.name || 'Tanpa nama'} back="/user" wide>
       <div class="-mt-3 mb-8 flex flex-wrap items-center gap-x-3 gap-y-2">
         <span class="num">{shownNumber || u.number}</span>
         {#if !shownNumber}<button class="btn btn-quiet" onclick={reveal}>Lihat nomor</button>{/if}
@@ -72,16 +71,26 @@
         {#if u.bannedUntil}<span class="tag tag-bad">diblokir sampai {when(u.bannedUntil)}</span>{/if}
       </div>
 
+      <div class="gap-x-12 xl:grid xl:grid-cols-2"><div class="min-w-0">
       <section aria-labelledby="kredit">
         <h2 id="kredit" class="mb-2">Kredit dan paket</h2>
         <dl class="rows num">
           <div class="row"><dt class="grow">Paket</dt><dd>
-            {#if u.owner}Owner, tanpa batas{:else}<select class="field" aria-label="Paket" value={u.plan.toLowerCase()} onchange={(e) => setPlan(u, e.currentTarget)}>{#each plans as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>{/if}</dd></div>
+            {#if u.owner}Owner, tanpa batas{:else}<span class="flex items-center gap-3 text-right"><span>{u.plan}{#if u.planEnds}<span class="block text-soft">sampai {when(u.planEnds)}</span>{/if}</span><button class="btn" onclick={() => { plan = u.plan.toLowerCase(); days = 0; planOpen = true; }}>Ganti</button></span>{/if}</dd></div>
           {#if !u.unlimited}<div class="row flex-wrap"><dt class="grow">Jatah 12 jam<span class="block text-soft">penuh lagi {when(u.windowReset)}</span></dt><dd class="flex items-center gap-3">{number(u.remaining)} dari {number(u.limit)}<button class="btn" onclick={() => resetWindow(u)}>Reset</button></dd></div>{/if}
           <div class="row flex-wrap"><dt class="grow">Kredit tetap</dt><dd class="flex items-center gap-3">{number(u.credits)}<button class="btn" onclick={() => { amount = undefined; reason = ''; creditMode = 'tambah'; creditOpen = true; }}>Ubah</button></dd></div>
           <div class="row"><dt class="grow">Affinity<span class="block text-soft">{number(u.xp)} XP</span></dt><dd>
             {#if u.owner}Soulbound{:else}<select class="field" aria-label="Affinity" value={u.affinityOverride} onchange={(e) => setTier(u, e.currentTarget.value)}>{#each tiers as [key, label] (key)}<option value={key}>{key || !u.affinityOverride ? label : 'Otomatis dari XP'}{!key && !u.affinityOverride ? ` (${u.affinity})` : ''}</option>{/each}</select>{/if}</dd></div>
         </dl>
+        <details class="mt-2"><summary class="min-h-11 py-2.5 font-medium text-accent">Bedanya paket dan affinity</summary>
+          <div class="num flex max-w-[65ch] flex-col gap-2 pb-2 text-soft"><p><b class="font-semibold text-ink">Paket</b> menentukan jatah kredit tiap 12 jam. Paket dipilih atau dibeli, dan bisa diberi tanggal selesai. Setelah itu user kembali ke Free.</p>
+            <p><b class="font-semibold text-ink">Affinity</b> adalah kedekatan user dengan bot. Naik sendiri dari XP saat memakai bot, menambah sedikit jatah, dan memengaruhi cara AI bicara. Mengunci affinity di sini menghentikan kenaikan otomatisnya.</p>
+            {#if !u.unlimited}<p>Jatah user ini {number(u.limit)}: {number(u.limit - u.bonus)} dari paket {u.plan}, {number(u.bonus)} dari affinity.</p>{/if}</div></details>
+      </section>
+
+      <section class="mt-8" aria-labelledby="catat">
+        <div class="mb-2 flex items-center justify-between gap-3"><h2 id="catat">Catatan owner</h2><button class="btn" onclick={() => { note = u.note; noteOpen = true; }}>{u.note ? 'Ubah' : 'Tulis catatan'}</button></div>
+        {#if u.note}<p class="note whitespace-pre-wrap text-ink wrap-anywhere">{u.note}</p>{:else}<p class="text-soft">Hanya terlihat di panel ini, bukan oleh user atau AI.</p>{/if}
       </section>
 
       <section class="mt-8" aria-labelledby="pakai">
@@ -106,11 +115,13 @@
         </ul>
       </section>
 
-      <section class="mt-8" aria-labelledby="riwayat"><h2 id="riwayat" class="mb-2">Riwayat kredit</h2><Kredit user={id} /></section>
+      </div><div class="min-w-0">
+      <section class="max-xl:mt-8" aria-labelledby="riwayat"><h2 id="riwayat" class="mb-2">Riwayat kredit</h2><Kredit user={id} /></section>
 
       <section class="mt-8" aria-labelledby="catatan"><h2 id="catatan" class="mb-2">Perubahan terakhir</h2>
         <Load from={changes} rows={2}>{#snippet children(list)}{#if list.length}<AuditList {list} />{:else}<p class="note">Belum pernah diubah.</p>{/if}{/snippet}</Load></section>
 
+      </div></div>
       {#if !u.owner}
         <section class="mt-10 flex flex-wrap gap-2" aria-label="Tindakan lain">
           {#if u.bannedUntil}<button class="btn" onclick={() => unban(u)}>Buka blokir</button>{:else}<button class="btn btn-bad" onclick={() => { banHours = 24; banOpen = true; }}>Blokir</button>{/if}
@@ -127,6 +138,17 @@
       <label class="flex flex-col gap-1.5">Jumlah<input class="field num" type="number" inputmode="numeric" min="1" max={creditMode === 'kurangi' ? u.credits : 1000000000} step="1" bind:value={amount} required /></label>
       <label class="flex flex-col gap-1.5">Alasan<input class="field" bind:value={reason} maxlength="200" required /></label>
       <p class="num text-soft">Sekarang {number(u.credits)}{#if amount}, nanti {number(Math.max(0, u.credits + (creditMode === 'tambah' ? amount : -amount)))}{/if}. {creditMode === 'kurangi' && amount && amount > u.credits ? 'Kreditnya tidak sebanyak itu.' : ''}</p>
+    </Sheet>
+
+    <Sheet title="Ganti paket {name(u)}" label="Ganti paket" done="Paket diganti." bind:open={planOpen} run={(o) => patch({ plan, days: plan === 'free' ? 0 : days })(o)} onsaved={refresh}>
+      <label class="flex flex-col gap-1.5">Paket<select class="field" bind:value={plan}>{#each plans as [key, label] (key)}<option value={key}>{label}</option>{/each}</select></label>
+      {#if plan !== 'free'}<label class="flex flex-col gap-1.5">Berlaku mulai sekarang<select class="field" bind:value={days}>{#each lengths as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>{/if}
+      <p class="text-soft">Sekarang {u.plan}{u.planEnds ? ` sampai ${when(u.planEnds)}` : ''}. Jatah langsung mengikuti paket baru.{plan !== 'free' && days ? ' Setelah waktunya habis, user kembali ke Free.' : ''}</p>
+    </Sheet>
+
+    <Sheet title="Catatan untuk {name(u)}" label="Simpan" done="Catatan disimpan." bind:open={noteOpen} ready={note.trim().length <= 1000} run={(o) => send('PUT', `/users/${id}/note`, { note }, o)} onsaved={refresh}>
+      <label class="flex flex-col gap-1.5">Catatan<textarea class="field" bind:value={note} maxlength="1000" placeholder="Misalnya: bayar tiap tanggal 5"></textarea></label>
+      <p class="text-soft">Kosongkan untuk menghapus.</p>
     </Sheet>
 
     <Sheet title="Blokir {name(u)}?" label="Blokir" danger done="User diblokir." bind:open={banOpen} run={(o) => send('POST', `/users/${id}/ban`, { hours: banHours }, o)} onsaved={refresh}>

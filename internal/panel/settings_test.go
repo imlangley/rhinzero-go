@@ -130,19 +130,28 @@ func TestSwitchedOffCommandIsBlockedUntilItExpires(t *testing.T) {
 	if code, _ := c.call("POST", "/api/v1/commands/hd/off", `{"reason":"penyedia rusak","hours":2}`, nil, nil); code != 200 {
 		t.Fatalf("off = %d", code)
 	}
-	if msg, off := c.s.Blocked("hd"); !off || !strings.Contains(msg, "penyedia rusak") {
+	if msg, off := c.s.Blocked("hd", false); !off || !strings.Contains(msg, "penyedia rusak") {
 		t.Fatalf("blocked = %q, %v", msg, off)
+	}
+	if _, off := c.s.Blocked("hd", true); off {
+		t.Fatal("the owner is stopped without asking for it")
+	}
+	if code, _ := c.call("POST", "/api/v1/commands/hd/off", `{"reason":"penyedia rusak","hours":2,"owner":true}`, nil, nil); code != 200 {
+		t.Fatalf("off for the owner = %d", code)
+	}
+	if _, off := c.s.Blocked("hd", true); !off {
+		t.Fatal("the owner still passes")
 	}
 	// A restart keeps it, and it ends by itself.
 	c.s.overrides.Store(nil)
 	if err := c.s.loadOverrides(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, off := c.s.Blocked("hd"); !off {
+	if _, off := c.s.Blocked("hd", false); !off {
 		t.Fatal("override lost after a reload")
 	}
 	(*c.s.overrides.Load())["hd"] = store.CommandOverride{Command: "hd", ExpiresAt: time.Now().Add(-time.Second).UnixMilli()}
-	if _, off := c.s.Blocked("hd"); off {
+	if _, off := c.s.Blocked("hd", false); off {
 		t.Fatal("expired override still blocks")
 	}
 	var list []commandView
@@ -152,7 +161,7 @@ func TestSwitchedOffCommandIsBlockedUntilItExpires(t *testing.T) {
 	if code, _ := c.call("POST", "/api/v1/commands/hd/on", "", nil, nil); code != 200 {
 		t.Fatalf("on = %d", code)
 	}
-	if _, off := c.s.Blocked("hd"); off {
+	if _, off := c.s.Blocked("hd", false); off {
 		t.Fatal("still blocked")
 	}
 }

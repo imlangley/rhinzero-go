@@ -15,7 +15,7 @@
   const rupiah = (n: number) => (n ? `Rp${number(n)}` : 'gratis');
 </script>
 
-<Page title="Kredit" back="/user">
+<Page title="Kredit" back="/user" wide>
   {#snippet tools()}<a class="btn" href="/api/v1/transactions.csv?days=30" download><Icon name="save" />Unduh CSV 30 hari</a>{/snippet}
 
   <section aria-labelledby="boros">

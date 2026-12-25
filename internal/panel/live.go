@@ -156,6 +156,7 @@ type Recorder struct {
 	hub *hub
 
 	mu     sync.Mutex
+	calls  ring[serviceCall]
 	recent ring[Activity]
 	totals map[metricKey]*store.DailyMetric
 	now    func() time.Time
@@ -164,7 +165,7 @@ type Recorder struct {
 type metricKey struct{ day, kind, name string }
 
 func newRecorder(db *store.DB, h *hub) *Recorder {
-	return &Recorder{db: db, hub: h, recent: ring[Activity]{size: activityKept}, totals: map[metricKey]*store.DailyMetric{}, now: time.Now}
+	return &Recorder{db: db, hub: h, recent: ring[Activity]{size: activityKept}, calls: ring[serviceCall]{size: serviceKept}, totals: map[metricKey]*store.DailyMetric{}, now: time.Now}
 }
 
 // Command records one finished command; it is the dispatcher's observer.
@@ -192,6 +193,9 @@ func (c *Recorder) Add(kind, name string, failed bool, amount int64) {
 	k := metricKey{store.WIBDay(c.now()), kind, name}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kind == store.MetricService {
+		c.calls.add(serviceCall{c.now(), name, !failed})
+	}
 	m := c.totals[k]
 	if m == nil {
 		m = &store.DailyMetric{Day: k.day, Kind: kind, Name: name}

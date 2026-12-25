@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -44,6 +45,8 @@ type Options struct {
 	Preflight func() *health.PreflightReport
 	// OnSignIn tells the owner about a new browser; nil skips it.
 	OnSignIn func(device string)
+	// TellOwner sends one text to the first owner; nil sends no alerts.
+	TellOwner func(ctx context.Context, text string) error
 }
 
 // Server is the running panel.
@@ -75,6 +78,10 @@ type Server struct {
 	sending atomic.Bool // one panel broadcast at a time
 	draft   *mediaDraft
 
+	drawing chan struct{} // bounds sticker previews
+	looking sync.Mutex    // one twin search at a time
+	twins   twinSearch
+
 	life    context.Context // ends with the panel
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -85,6 +92,8 @@ type Server struct {
 // ErrMisconfigured lists why an enabled panel refuses to start.
 var ErrMisconfigured = errors.New("panel: not configured")
 
+var hostShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$`)
+
 // New checks the configuration and builds the panel without starting it.
 func New(opts Options) (*Server, error) {
 	switch {
@@ -92,6 +101,8 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("%w: PANEL_HOST is empty", ErrMisconfigured)
 	case net.ParseIP(opts.Env.PanelHost) != nil && !tailscaleIP(opts.Env.PanelHost):
 		return nil, fmt.Errorf("%w: PANEL_HOST is an IP outside Tailscale (100.64.0.0/10)", ErrMisconfigured)
+	case !hostShape.MatchString(opts.Env.PanelHost) && net.ParseIP(opts.Env.PanelHost) == nil:
+		return nil, fmt.Errorf("%w: PANEL_HOST must be one IP or host name, such as 100.64.0.9 or bot.example.ts.net", ErrMisconfigured)
 	case len(opts.Env.PanelPassword) < minPasswordLen:
 		return nil, fmt.Errorf("%w: PANEL_PASSWORD needs at least %d characters", ErrMisconfigured, minPasswordLen)
 	case len(opts.Env.PanelAllowedUsers) == 0 && !tailscaleIP(opts.Env.PanelHost):
@@ -106,7 +117,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, auth: a, hub: newHub(), started: time.Now(), replays: newReplayCache(), life: context.Background()}
+	s := &Server{opts: opts, auth: a, hub: newHub(), started: time.Now(), replays: newReplayCache(), drawing: make(chan struct{}, 2), life: context.Background()}
 	s.stats = newRecorder(opts.DB, s.hub)
 	if opts.Logs != nil {
 		opts.Logs.attach(s.hub)
@@ -200,6 +211,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return errors.Join(err, ctx.Err())
 	}
 	err = errors.Join(err, s.stats.Flush(ctx))
+	if s.waState() != "" {
+		err = errors.Join(err, s.opts.DB.AppendAudit(ctx, store.AuditEntry{Origin: store.OriginSystem, Action: actionWAState, After: stateStopped}))
+	}
 	return errors.Join(err, s.opts.DB.AppendAudit(ctx, store.AuditEntry{Origin: store.OriginSystem, Action: actionBotStop}))
 }
 
@@ -207,6 +221,10 @@ const (
 	actionBotStart = "bot.start"
 	actionBotStop  = "bot.stop"
 	actionWAState  = "whatsapp.state"
+
+	// States the panel adds to the ones WhatsApp reports.
+	stateStopped = "stopped"
+	stateCrashed = "crashed"
 )
 
 // markStart records this start and reports whether the last run ended badly.
@@ -218,6 +236,9 @@ func (s *Server) markStart(ctx context.Context) (bool, error) {
 	if err := s.opts.DB.InterruptBroadcastRuns(ctx); err != nil {
 		return false, err
 	}
+	if err := s.opts.DB.InterruptPlans(ctx, "Bot mati waktu siaran ini mau dikirim, jadi tidak dikirim."); err != nil {
+		return false, err
+	}
 	if err := s.loadOverrides(ctx); err != nil {
 		return false, err
 	}
@@ -225,6 +246,9 @@ func (s *Server) markStart(ctx context.Context) (bool, error) {
 	before := ""
 	if unclean {
 		before = "unclean"
+		if err := s.opts.DB.AppendAudit(ctx, store.AuditEntry{Origin: store.OriginSystem, Action: actionWAState, After: stateCrashed}); err != nil {
+			return false, err
+		}
 	}
 	return unclean, s.opts.DB.AppendAudit(ctx, store.AuditEntry{Origin: store.OriginSystem, Action: actionBotStart, Before: before})
 }
@@ -233,9 +257,10 @@ func (s *Server) markStart(ctx context.Context) (bool, error) {
 func (s *Server) watch(ctx context.Context) {
 	state := time.NewTicker(3 * time.Second)
 	defer state.Stop()
-	flush := time.NewTicker(time.Minute)
-	defer flush.Stop()
-	last := ""
+	minute := time.NewTicker(time.Minute)
+	defer minute.Stop()
+	last, trouble := "", &alerts{}
+	var sampled time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -250,9 +275,19 @@ func (s *Server) watch(ctx context.Context) {
 			}
 			last = now
 			s.hub.publish("state", map[string]string{"whatsapp": now})
-		case <-flush.C:
-			if err := s.stats.Flush(ctx); err != nil {
-				s.opts.Logger.Warn("panel_metrics_flush_failed", "err", err)
+		case now := <-minute.C:
+			warn := func(msg string, err error) {
+				if err != nil && ctx.Err() == nil {
+					s.opts.Logger.Warn(msg, "err", err)
+				}
+			}
+			warn("panel_metrics_flush_failed", s.stats.Flush(ctx))
+			// Uploading its picture may take a while; the claim in the database keeps two runs apart.
+			s.background("due", broadcastBound, func(ctx context.Context) { warn("panel_due_broadcast_failed", s.sendDue(ctx, now)) })
+			warn("panel_alert_failed", s.checkAlerts(ctx, trouble, now))
+			if now.Sub(sampled) >= sampleEvery {
+				sampled = now
+				warn("panel_health_sample_failed", s.sample(ctx, now))
 			}
 		}
 	}

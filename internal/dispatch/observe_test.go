@@ -17,7 +17,7 @@ func TestBlockedCommandCostsNothingAndIsObserved(t *testing.T) {
 	var seen []Observation
 	p.d.Observe = func(o Observation) { seen = append(seen, o) }
 	off := true
-	p.d.Blocked = func(command string) (string, bool) { return "lagi dimatiin", off && command == "plain" }
+	p.d.Blocked = func(command string, _ bool) (string, bool) { return "lagi dimatiin", off && command == "plain" }
 	if res := p.d.Dispatch(context.Background(), dmEnv("ob1", "plain", "a"), time.Now()); res != ResultGuardRejected || ran != 0 {
 		t.Fatalf("blocked = %v, ran %d", res, ran)
 	}

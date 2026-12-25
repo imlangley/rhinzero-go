@@ -16,6 +16,7 @@
   let open = $state(false);
   let reason = $state('');
   let hours = $state(24);
+  let owner = $state(false);
 
   const shown = $derived.by(() => {
     const q = param('q').toLowerCase();
@@ -48,20 +49,21 @@
         <ul class="rows num">
           {#each shown as c (c.name)}
             <li class="row flex-wrap gap-y-1 lg:grid lg:grid-cols-[minmax(0,1fr)_6rem_11rem_8rem]">
-              <span class="min-w-0 grow basis-60"><span class="font-medium">{c.name}</span>{#if who[c.who]}<span class="tag ml-2">{who[c.who]}</span>{/if}{#if c.off}<span class="tag tag-bad ml-2">mati{c.off.expiresAt ? ` sampai ${when(c.off.expiresAt)}` : ''}</span>{/if}
+              <span class="min-w-0 grow basis-60"><span class="font-medium">{c.name}</span>{#if who[c.who]}<span class="tag ml-2">{who[c.who]}</span>{/if}{#if c.off}<span class="tag tag-bad ml-2">mati{c.off.forOwner ? ' untuk semua' : ''}{c.off.expiresAt ? ` sampai ${when(c.off.expiresAt)}` : ''}</span>{/if}
                 <span class="block text-soft wrap-break-word">{c.off ? c.off.reason : c.about}</span></span>
               <span class="text-soft">{c.cost ? `${c.cost} kredit` : 'gratis'}</span>
               <span class="grow text-soft">{#if c.runs}{number(c.runs)} kali, {took(c.averageMs)}{#if c.failed}<span class="block text-bad">{number(c.failed)} gagal</span>{/if}{:else}belum dipakai{/if}</span>
-              <span class="text-right">{#if c.who !== 'owner'}{#if c.off}<button class="btn" onclick={() => turnOn(c)}>Nyalakan</button>{:else}<button class="btn" onclick={() => { target = c; reason = ''; hours = 24; open = true; }}>Matikan</button>{/if}{/if}</span>
+              <span class="text-right">{#if c.who !== 'owner'}{#if c.off}<button class="btn" onclick={() => turnOn(c)}>Nyalakan</button>{:else}<button class="btn" onclick={() => { target = c; reason = ''; hours = 24; owner = false; open = true; }}>Matikan</button>{/if}{/if}</span>
             </li>
           {/each}
         </ul>
       {:else}<p class="note">Tidak ada perintah yang cocok.</p>{/if}
     {/snippet}
   </Load>
-  <Sheet title="Matikan {target?.name} di semua chat?" label="Matikan" danger done="Perintah dimatikan." bind:open ready={!!reason.trim()} run={(o) => send('POST', `/commands/${target?.name}/off`, { reason, hours }, o)} onsaved={all.reload}>
+  <Sheet title="Matikan {target?.name} di semua chat?" label="Matikan" danger done="Perintah dimatikan." bind:open ready={!!reason.trim()} run={(o) => send('POST', `/commands/${target?.name}/off`, { reason, hours, owner }, o)} onsaved={all.reload}>
     <label class="flex flex-col gap-1.5">Alasan, dibaca user<input class="field" bind:value={reason} maxlength="200" placeholder="penyedianya lagi gangguan" required /></label>
     <label class="flex flex-col gap-1.5">Lama<select class="field" bind:value={hours}>{#each [1, 6, 24, 72, 168] as h (h)}<option value={h}>{span(h * 3_600_000)}</option>{/each}<option value={0}>Sampai dinyalakan lagi</option></select></label>
-    <p class="text-soft">Kamu sebagai owner tetap bisa memakainya.</p>
+    <label class="flex min-h-11 items-center gap-2.5"><input type="checkbox" class="size-5" bind:checked={owner} />Matikan juga untuk owner</label>
+    <p class="text-soft">{owner ? 'Tidak ada yang bisa memakainya, termasuk kamu.' : 'Semua orang kena, termasuk admin grup. Kamu sebagai owner tetap bisa memakainya.'}</p>
   </Sheet>
 </Page>

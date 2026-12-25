@@ -20,6 +20,12 @@
     if (word && !`${line.msg} ${line.attrs ?? ''}`.toLowerCase().includes(word)) return;
     logs.set([line, ...logs.data].slice(0, shown));
   }));
+  // Lines that passed while the tab was hidden are read again.
+  $effect(() => {
+    const seen = () => { if (!document.hidden && !paused) void logs.reload(); };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  });
   const color: Record<string, string> = { WARN: 'text-warn', ERROR: 'text-bad' };
   const clock = (iso: string) => new Date(iso).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' });
 </script>

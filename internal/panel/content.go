@@ -3,43 +3,18 @@ package panel
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/media"
-	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
 const (
-	stickerPage = 60
-	wordDelete  = "HAPUS"
+	wordDelete = "HAPUS"
 )
-
-type stickerView struct {
-	Hash     string `json:"hash"`
-	Sound    string `json:"sound"`
-	Animated bool   `json:"animated"`
-	Legacy   bool   `json:"legacy"`
-	Off      bool   `json:"off"`
-	Locked   bool   `json:"locked"`
-	Bytes    int64  `json:"bytes"`
-	AddedAt  int64  `json:"addedAt"`
-}
-
-// stickerKinds are the filters of the sticker page.
-var stickerKinds = map[string]func(pack.Item) bool{
-	"":         func(pack.Item) bool { return true },
-	"still":    func(i pack.Item) bool { return !i.Animated },
-	"animated": func(i pack.Item) bool { return i.Animated },
-	"sound":    func(i pack.Item) bool { return i.Sound != "" },
-	"legacy":   func(i pack.Item) bool { return i.Legacy },
-	"off":      func(i pack.Item) bool { return i.Off },
-}
 
 type customView struct {
 	ID      string `json:"id"`
@@ -56,131 +31,10 @@ type contactView struct {
 	Number string `json:"number"`
 }
 
-func (s *Server) stickers() (*commands.Deps, *pack.Store, error) {
-	d, err := s.deps()
-	if err != nil {
-		return nil, nil, err
-	}
-	if d.PackStore == nil {
-		return nil, nil, &apiError{status: 503, code: "no_stickers", message: "Tempat stiker tidak bisa dibuka."}
-	}
-	return d, d.PackStore, nil
-}
-
-func stickerFailure(err error) error {
-	if errors.Is(err, fs.ErrNotExist) {
-		return notFound("Stiker itu sudah tidak ada.")
-	}
-	return err
-}
-
 func (s *Server) contentRoutes(mux *http.ServeMux) {
 	s.stickerRoutes(mux)
 	s.answerRoutes(mux)
 	s.menuRoutes(mux)
-}
-
-func (s *Server) stickerRoutes(mux *http.ServeMux) {
-	s.get(mux, "/stickers", func(r *http.Request) (any, error) {
-		_, store, err := s.stickers()
-		if err != nil {
-			return nil, err
-		}
-		keep, ok := stickerKinds[r.URL.Query().Get("kind")]
-		if !ok {
-			return nil, badRequest("Saringan itu tidak ada.")
-		}
-		items, err := store.Items(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		meta, err := store.Meta(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		var bytes int64
-		counts := map[string]int{}
-		for _, i := range items {
-			bytes += i.Bytes
-			for kind, match := range stickerKinds {
-				if match(i) {
-					counts[kind]++
-				}
-			}
-		}
-		items = slices.DeleteFunc(items, func(i pack.Item) bool { return !keep(i) })
-		page := intParam(r, "page", 0, 10_000)
-		list := []stickerView{}
-		for _, i := range items[min(page*stickerPage, len(items)):min((page+1)*stickerPage, len(items))] {
-			list = append(list, stickerView(i))
-		}
-		return map[string]any{"items": list, "total": len(items), "pageSize": stickerPage, "counts": counts, "bytes": bytes,
-			"name": meta.Name, "publisher": meta.Publisher}, nil
-	})
-	s.file(mux, "/stickers/{hash}", func(r *http.Request) (string, []byte, error) {
-		_, store, err := s.stickers()
-		if err != nil {
-			return "", nil, err
-		}
-		raw, err := store.Raw(r.PathValue("hash"))
-		return "image/webp", raw, stickerFailure(err)
-	})
-	s.file(mux, "/sticker-sounds/{key}", func(r *http.Request) (string, []byte, error) {
-		_, store, err := s.stickers()
-		if err != nil {
-			return "", nil, err
-		}
-		raw, err := store.RawSound(r.PathValue("key"))
-		return "audio/ogg", raw, stickerFailure(err)
-	})
-	for path, off := range map[string]bool{"off": true, "on": false} {
-		s.change(mux, "POST /stickers/{hash}/"+path, "sticker."+path, "", func(r *http.Request) (any, error) {
-			_, store, err := s.stickers()
-			if err != nil {
-				return nil, err
-			}
-			hash := r.PathValue("hash")
-			noteOf(r).target = short(hash)
-			return true, stickerFailure(store.SetOff(r.Context(), hash, off))
-		})
-	}
-	s.change(mux, "DELETE /stickers/{hash}", "sticker.delete", wordDelete, func(r *http.Request) (any, error) {
-		_, store, err := s.stickers()
-		if err != nil {
-			return nil, err
-		}
-		hash := r.PathValue("hash")
-		noteOf(r).target = short(hash)
-		if err := store.Delete(r.Context(), hash); errors.Is(err, pack.ErrStillOn) {
-			return nil, conflict("still_on", "Matikan stikernya dulu, baru bisa dihapus.")
-		} else if err != nil {
-			return nil, stickerFailure(err)
-		}
-		return true, nil
-	})
-	s.change(mux, "PUT /sticker-pack", "sticker.pack", "", func(r *http.Request) (any, error) {
-		_, store, err := s.stickers()
-		if err != nil {
-			return nil, err
-		}
-		var body struct {
-			Name      string `json:"name"`
-			Publisher string `json:"publisher"`
-		}
-		if err := decode(r, &body); err != nil {
-			return nil, err
-		}
-		if len(body.Name) > pack.MaxPackMetaLen || len(body.Publisher) > pack.MaxPackMetaLen {
-			return nil, badRequest(fmt.Sprintf("Nama dan penerbit paling panjang %d huruf.", pack.MaxPackMetaLen))
-		}
-		was, err := store.Meta(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		n := noteOf(r)
-		n.before, n.after = was.Name+" / "+was.Publisher, body.Name+" / "+body.Publisher
-		return true, store.SetMeta(r.Context(), pack.PackMeta{Name: body.Name, Publisher: body.Publisher})
-	})
 }
 
 func short(hash string) string { return hash[:min(12, len(hash))] }

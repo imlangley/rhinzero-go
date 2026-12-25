@@ -6,6 +6,7 @@
   import { go, param } from '../../lib/router.svelte.ts';
   import type { GroupInfo } from '../../lib/types.ts';
   import Bars from '../../ui/Bars.svelte';
+  import Chart from '../../ui/Chart.svelte';
   import LabelSheet from '../../ui/LabelSheet.svelte';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
@@ -74,7 +75,7 @@
 </script>
 
 {#snippet switches(g: GroupInfo, moderation: boolean)}
-  <ul class="rows">
+  <ul class="rows gap-x-12 xl:grid xl:grid-cols-2 xl:divide-y-0 xl:border-b-0 xl:*:border-b xl:*:border-line">
     {#each g.features.filter((f) => f.moderation === moderation) as f (f.key)}
       <li class="row"><label class="min-w-0 grow" for="f-{f.key}"><span class="block">{f.label}</span><span class="block text-soft">{f.hint}</span></label>
         <input id="f-{f.key}" class="switch" type="checkbox" role="switch" checked={f.on} onchange={(e) => toggle(f.key, f.label, e.currentTarget)} /></li>
@@ -84,7 +85,7 @@
 
 <Load from={group} rows={8}>
   {#snippet children(g)}
-    <Page title={g.name || 'Tanpa nama'} back="/grup">
+    <Page title={g.name || 'Tanpa nama'} back="/grup" wide>
       <p class="num -mt-3 mb-5 text-soft">{number(g.members)} anggota, {number(g.admins)} admin{#if g.closed}, sedang ditutup{/if}. Bot {g.botAdmin ? 'jadi admin' : 'bukan admin'}.</p>
       {#if !g.live}<p class="note mb-4">WhatsApp tidak menjawab, jadi data anggota dan admin tidak tampil. Setelan di bawah tetap bisa diubah.</p>{/if}
       <Tabs label="Bagian grup" tabs={[['', 'Ringkasan'], ['fitur', 'Fitur'], ['moderasi', 'Moderasi'], ['anggota', 'Anggota'], ['jadwal', `Jadwal${g.schedules.length ? ` ${g.schedules.length}` : ''}`]]} />
@@ -107,12 +108,18 @@
       {:else if param('bagian') === 'jadwal'}
         <Jadwal {path} list={g.schedules} onsaved={group.reload} />
       {:else}
+        <div class="gap-x-12 xl:grid xl:grid-cols-2"><div class="min-w-0">
         <section aria-labelledby="ramai"><h2 id="ramai" class="mb-3">Pesan per hari</h2>
           {#if g.days.length}<Bars label="Pesan per hari" days={g.days.slice(-7).map((d) => ({ day: d.day, value: d.messages }))} />{:else}<p class="note">Belum ada pesan yang dihitung.</p>{/if}</section>
+        <section class="mt-8" aria-labelledby="jam"><h2 id="jam" class="mb-3">Jam ramai</h2>
+          {#if g.hourDays}<Chart label="Pesan per jam" points={g.hours.map((n, h) => ({ name: `${String(h).padStart(2, '0')}.00`, value: n / g.hourDays }))} show={(n) => `rata-rata ${number(Math.round(n * 10) / 10)} pesan`} />
+            <p class="num mt-2 text-soft">Paling ramai sekitar pukul {String(g.hours.indexOf(Math.max(...g.hours))).padStart(2, '0')}.00 WIB, dari {g.hourDays} hari terakhir.</p>
+          {:else}<p class="note">Mulai dihitung sejak versi ini dipasang. Isi setelah ada obrolan.</p>{/if}</section>
         {#if g.top.length}<section class="mt-8" aria-labelledby="aktif"><h2 id="aktif" class="mb-2">Paling aktif sejak dihitung</h2>
           <ol class="rows num">{#each g.top as m (m.id)}<li><a class="row" href="/user/{m.id}"><span class="min-w-0 grow truncate">{m.name || m.number}</span><span class="text-soft">{number(m.messages)} pesan</span></a></li>{/each}</ol></section>{/if}
 
-        <section class="mt-8" aria-labelledby="info"><h2 id="info" class="mb-2">Info grup</h2>
+        </div><div class="min-w-0">
+        <section class="max-xl:mt-8" aria-labelledby="info"><h2 id="info" class="mb-2">Info grup</h2>
           <div class="rows">
             <div class="row"><span class="min-w-0 grow">Nama<span class="block truncate text-soft">{g.name}</span></span><button class="btn" disabled={!g.botAdmin} onclick={() => { what = 'name'; text = g.name; editOpen = true; }}>Ubah</button></div>
             <div class="row"><span class="min-w-0 grow">Deskripsi<span class="block text-soft wrap-break-word line-clamp-3">{g.description || 'Kosong'}</span></span><button class="btn" disabled={!g.botAdmin} onclick={() => { what = 'description'; text = g.description.replaceAll('\n', ' '); editOpen = true; }}>Ubah</button></div>
@@ -128,6 +135,7 @@
           <button class="btn btn-bad" onclick={() => forget(g)}>Hapus data grup</button>
           <button class="btn btn-bad" onclick={() => leave(g)}>Keluar dari grup</button>
         </section>
+        </div></div>
       {/if}
     </Page>
 
