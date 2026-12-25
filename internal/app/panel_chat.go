@@ -196,10 +196,20 @@ func (a *App) askOlder(ctx context.Context, chat string, before panel.ChatMessag
 	}
 	client := svc.Client()
 	info := &types.MessageInfo{ID: before.ID, Timestamp: before.At, MessageSource: types.MessageSource{Chat: jid, IsFromMe: before.Mine}}
-	if _, err := client.SendPeerMessage(ctx, client.BuildHistorySyncRequest(info, olderCount)); err != nil {
+	sent, err := client.SendPeerMessage(ctx, client.BuildHistorySyncRequest(info, olderCount))
+	if err != nil {
 		return fmt.Errorf("app: ask for older messages: %w", err)
 	}
+	a.Logger.Info("panel_older_asked", "request", sent.ID)
 	return nil
+}
+
+// panelOlderReceipt logs that the main phone got a request, which tells a
+// phone that is offline from one that stays silent.
+func (a *App) panelOlderReceipt(evt *events.Receipt) {
+	if evt.Type == types.ReceiptTypePeerMsg {
+		a.Logger.Info("panel_older_reached_phone", "request", evt.MessageIDs)
+	}
 }
 
 // panelOlder keeps the answer to askOlder. Every other history sync is ignored.
@@ -207,6 +217,7 @@ func (a *App) panelOlder(ctx context.Context, evt *events.HistorySync) {
 	a.mu.Lock()
 	svc, router := a.WA, a.Router
 	a.mu.Unlock()
+	a.Logger.Info("history_sync", "type", evt.Data.GetSyncType().String(), "chats", len(evt.Data.GetConversations()), "request", evt.Notification.GetPeerDataRequestSessionID())
 	if a.panel == nil || svc == nil || evt.Data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
 		return
 	}
@@ -225,12 +236,13 @@ func (a *App) panelOlder(ctx context.Context, evt *events.HistorySync) {
 		if !known && err == nil && jid.Server == types.HiddenUserServer {
 			// The phone may name a private chat by its other address.
 			if pn, lookupErr := client.Store.LIDs.GetPNForLID(ctx, jid); lookupErr == nil && !pn.IsEmpty() {
-				_, err = a.panel.HeardOlder(ctx, pn.ToNonAD().String(), list)
+				known, err = a.panel.HeardOlder(ctx, pn.ToNonAD().String(), list)
 			}
 		}
 		if err != nil {
 			a.Logger.Warn("panel_older_not_kept", "err", err)
 		}
+		a.Logger.Info("panel_older_received", "messages", len(conv.GetMessages()), "readable", len(list), "known_chat", known)
 	}
 }
 

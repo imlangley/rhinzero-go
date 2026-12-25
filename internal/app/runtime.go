@@ -537,6 +537,8 @@ func attachWhatsAppRuntime(a *App, svc *wa.Service) {
 		case *events.Message:
 			a.autoRead(svc.Sender().MarkRead, evt)
 			_ = a.HandleInboundMessage(ctx, evt)
+		case *events.Receipt:
+			a.panelOlderReceipt(evt)
 		case *events.HistorySync:
 			a.panelOlder(ctx, evt)
 		case *events.Connected:
