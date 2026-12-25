@@ -38,6 +38,7 @@ type Client struct {
 	apiKey       string
 	models       map[ai.ModelTier]string
 	http         *http.Client
+	sttModel     string       // STT_MODEL
 	fetchClient  *http.Client // SSRF-guarded client for result-URL fetches
 	thinkingEfrt string       // THINKING_EFFORT (v1 chatClient.js:395)
 	maxTokens    int          // AI_MAX_TOKENS (v1 chatClient.js:383 default 4096)
@@ -74,6 +75,7 @@ func New(env config.Env) *Client {
 			ai.TierImageEdit: cmp.Or(env.ImageEditModel, defaultImageEditModel),
 		},
 		http:         &http.Client{},
+		sttModel:     env.STTModel,
 		fetchClient:  aitools.NewPublicHTTPClient(nil),
 		thinkingEfrt: env.ThinkingEffort,
 		maxTokens:    env.MaxTokens,

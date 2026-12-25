@@ -109,3 +109,12 @@ func TestWebFetchURLsMaxEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestSTTModelDefaultAndOverride(t *testing.T) {
+	if got := LoadEnv(lookupFrom(nil)).STTModel; got != "stt-combo" {
+		t.Fatalf("default = %q", got)
+	}
+	if got := LoadEnv(lookupFrom(map[string]string{"STT_MODEL": "other-stt"})).STTModel; got != "other-stt" {
+		t.Fatalf("override = %q", got)
+	}
+}

@@ -52,6 +52,7 @@ var envSettings = []struct {
 	{"FAST_MODEL", "AI models", false},
 	{"FALLBACK_MODEL", "AI models", false},
 	{"VISION_MODEL", "AI models", false},
+	{"STT_MODEL", "AI models", false},
 	{"IMAGE_EDIT_MODEL", "AI models", false},
 	{"SEARCH_MODEL", "AI models", false},
 	{"SEARCH_FALLBACK_MODEL", "AI models", false},

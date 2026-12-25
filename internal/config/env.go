@@ -46,6 +46,7 @@ type Env struct {
 	FastModel             string // FAST_MODEL (PEL post-tool rounds)
 	FallbackModel         string // FALLBACK_MODEL
 	VisionModel           string // VISION_MODEL
+	STTModel              string // STT_MODEL
 	ImageEditModel        string // IMAGE_EDIT_MODEL
 	SearchModel           string // SEARCH_MODEL
 	SearchFallbackModel   string // SEARCH_FALLBACK_MODEL (optional v1 search backend override)
@@ -233,6 +234,7 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		FastModel:             g("FAST_MODEL"),
 		FallbackModel:         g("FALLBACK_MODEL"),
 		VisionModel:           g("VISION_MODEL"),
+		STTModel:              cmp.Or(g("STT_MODEL"), "stt-combo"),
 		ImageEditModel:        g("IMAGE_EDIT_MODEL"),
 		SearchModel:           g("SEARCH_MODEL"),
 		SearchFallbackModel:   g("SEARCH_FALLBACK_MODEL"),

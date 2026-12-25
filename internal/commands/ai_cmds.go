@@ -953,7 +953,7 @@ func (d *Deps) transcribeCurrentAudio(ctx context.Context, env ingest.Envelope) 
 
 // transcribeQuotedVoice downloads and transcribes a replied-to audio bubble
 // (v1 helpers/interactive/aiInput.js:285-301). It reuses the existing
-// offline-transcribe helper, including its 16 MiB, 2h, 30s and 4096-byte caps,
+// offline-transcribe helper, including its 16 MiB, 2h and 4096-byte caps,
 // and adds v1's 1500-character transcript cap before the prompt.
 func (d *Deps) transcribeQuotedVoice(ctx context.Context, env ingest.Envelope) (string, error) {
 	q := env.Quoted

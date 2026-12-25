@@ -246,17 +246,11 @@ func TestRhinAPIMediaToolsAudioRoutes(t *testing.T) {
 		wantReply string
 	}{
 		{"whatmusic", "whatmusic", "Nadin, Hati"},
-		{"transcribe", "transcribe", "halo dunia"},
 	} {
 		t.Run(tc.cmd, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
 			cc := h.cc(tc.cmd, ingest.MediaAudio, "")
-			var err error
-			if tc.cmd == "whatmusic" {
-				err = h.m.whatMusicCmd()(context.Background(), cc)
-			} else {
-				err = h.m.transcribeCmd()(context.Background(), cc)
-			}
+			err := h.m.whatMusicCmd()(context.Background(), cc)
 			if err != nil {
 				t.Fatalf("%s: %v", tc.cmd, err)
 			}
@@ -287,7 +281,6 @@ func TestRhinAPIMediaToolsAudioMissingCanonicalFieldsFails(t *testing.T) {
 		data string
 	}{
 		{"whatmusic-empty", "whatmusic", `{"mode":"whatmusic","title":"","artist":""}`},
-		{"transcribe-empty", "transcribe", `{"mode":"transcribe","text":"  "}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMediaToolsHarness(t)
@@ -298,12 +291,7 @@ func TestRhinAPIMediaToolsAudioMissingCanonicalFieldsFails(t *testing.T) {
 				return h.routeRhinAPI(r), nil
 			}))
 			cc := h.cc(tc.cmd, ingest.MediaAudio, "")
-			var err error
-			if tc.cmd == "whatmusic" {
-				err = h.m.whatMusicCmd()(context.Background(), cc)
-			} else {
-				err = h.m.transcribeCmd()(context.Background(), cc)
-			}
+			err := h.m.whatMusicCmd()(context.Background(), cc)
 			requireNotUsage(t, err)
 			if !cc.MediaFailed() || len(h.msgr.replies) != 0 {
 				t.Fatalf("failed=%v replies=%v, want failure with no fabricated reply", cc.MediaFailed(), h.msgr.replies)
@@ -351,8 +339,8 @@ func TestRhinAPIMediaToolsAudioTypedErrorNoRetry(t *testing.T) {
 		}
 		return h.routeRhinAPI(r), nil
 	}))
-	cc := h.cc("transcribe", ingest.MediaAudio, "")
-	err := h.m.transcribeCmd()(context.Background(), cc)
+	cc := h.cc("whatmusic", ingest.MediaAudio, "")
+	err := h.m.whatMusicCmd()(context.Background(), cc)
 	requireNotUsage(t, err)
 	var apiErr *rhinapi.Error
 	if !errors.As(err, &apiErr) || !apiErr.OutcomeUnknown || apiErr.Code != "upstream_unavailable" {
@@ -588,7 +576,6 @@ func TestRhinAPIMediaToolsNilClientNoWorkBeforeDownload(t *testing.T) {
 		{"objectdetection", "objectdetection", ingest.MediaImage, ""},
 		{"img2prompt", "img2prompt", ingest.MediaImage, ""},
 		{"whatmusic", "whatmusic", ingest.MediaAudio, ""},
-		{"transcribe", "transcribe", ingest.MediaAudio, ""},
 		{"vhd", "vhd", ingest.MediaVideo, ""},
 		{"ngl", "ngl", ingest.MediaNone, "halo"},
 		{"brat", "brat", ingest.MediaNone, "halo"},
@@ -610,8 +597,6 @@ func TestRhinAPIMediaToolsNilClientNoWorkBeforeDownload(t *testing.T) {
 				err = h.m.img2PromptCmd()(context.Background(), cc)
 			case "whatmusic":
 				err = h.m.whatMusicCmd()(context.Background(), cc)
-			case "transcribe":
-				err = h.m.transcribeCmd()(context.Background(), cc)
 			case "vhd":
 				err = h.m.videoEnhanceCmd()(context.Background(), cc)
 			case "ngl":
@@ -654,7 +639,6 @@ func TestRhinAPIMediaToolsMigratedRoutesDoNotUseLegacySeams(t *testing.T) {
 		{"objectdetection", "objectdetection", ingest.MediaImage, ""},
 		{"img2prompt", "img2prompt", ingest.MediaImage, ""},
 		{"whatmusic", "whatmusic", ingest.MediaAudio, ""},
-		{"transcribe", "transcribe", ingest.MediaAudio, ""},
 		{"vhd", "vhd", ingest.MediaVideo, ""},
 		{"ngl", "ngl", ingest.MediaNone, "halo"},
 		{"brat", "brat", ingest.MediaNone, "halo"},
@@ -682,8 +666,6 @@ func TestRhinAPIMediaToolsMigratedRoutesDoNotUseLegacySeams(t *testing.T) {
 				err = h.m.img2PromptCmd()(context.Background(), cc)
 			case "whatmusic":
 				err = h.m.whatMusicCmd()(context.Background(), cc)
-			case "transcribe":
-				err = h.m.transcribeCmd()(context.Background(), cc)
 			case "vhd":
 				err = h.m.videoEnhanceCmd()(context.Background(), cc)
 			case "ngl":

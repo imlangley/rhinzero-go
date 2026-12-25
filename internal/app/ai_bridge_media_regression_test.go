@@ -419,10 +419,7 @@ func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			a, replies, _, fake := bridgeProviderApp(t)
 			a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn([]byte("ID3voice-note"), "audio/mpeg")
-			fake.serve = func(req *http.Request, _ []byte) *http.Response {
-				return bridgeHTTPResponse(req, http.StatusServiceUnavailable, "application/json",
-					[]byte(`{"error":{"code":"upstream_unavailable","message":"SECRET","retryable":false,"outcome_unknown":true},"meta":{"request_id":"req-audio-fail"}}`))
-			}
+			fake.sttErr = errors.New("HTTP 503")
 			p := bridgeWireAction(t, a, bridgeActionCall(t, action, `{}`))
 			// The quoted voice note must be transcribed before the AI turn; with
 			// a failing provider that is a real failure, not a silent skip.
@@ -430,8 +427,8 @@ func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 				passiveQuoted("apa lagu ini", passiveAudio()))); got == dispatch.ResultOK {
 				t.Fatalf("untranscribable audio reported OK")
 			}
-			if len(fake.posts("/v1/ai/audio")) != 1 {
-				t.Fatalf("pre-AI transcription POSTs = %d, want one RhinAPI audio call", len(fake.posts("/v1/ai/audio")))
+			if len(fake.sttAudio) != 1 || fake.count() != 0 {
+				t.Fatalf("pre-AI transcriptions = %d, RhinAPI calls = %d, want 1/0", len(fake.sttAudio), fake.count())
 			}
 			if len(p.reqs) != 0 {
 				t.Fatalf("AI turn ran without a transcript: %d provider calls", len(p.reqs))
@@ -457,10 +454,13 @@ func TestAIBridgeAudioActionsNeedLiveTranscription(t *testing.T) {
 // The real seams still validate URL publicness, apply the redirect policy, cap
 // the body, sniff the MIME and redact the key; only the socket is replaced.
 type bridgeProviderHTTP struct {
-	mu     sync.Mutex
-	reqs   []string
-	bodies [][]byte
-	serve  func(*http.Request, []byte) *http.Response
+	sttText  string
+	sttErr   error
+	sttAudio [][]byte
+	mu       sync.Mutex
+	reqs     []string
+	bodies   [][]byte
+	serve    func(*http.Request, []byte) *http.Response
 }
 
 func (f *bridgeProviderHTTP) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -634,6 +634,14 @@ func (f *bridgeProviderHTTP) mediaProviderRoutes(png []byte) {
 	}
 }
 
+// Transcribe is the fake speech-to-text provider; each call is recorded.
+func (f *bridgeProviderHTTP) Transcribe(_ context.Context, audio []byte) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sttAudio = append(f.sttAudio, audio)
+	return f.sttText, f.sttErr
+}
+
 // bridgeProviderApp builds a headless App whose provider calls run through the
 // injected transport. Every provider URL is a public LITERAL IP so the real
 // guards resolve no DNS; the fake transport is the only provider "socket".
@@ -655,6 +663,7 @@ func bridgeProviderApp(t *testing.T) (*App, *captureReply, *bridgeSentMedia, *br
 		t.Fatalf("rhinapi test client: %v", err)
 	}
 	a.pending.cmdDeps.RhinAPI = rhinClient
+	a.pending.cmdDeps.STT = fake
 	return a, replies, sent, fake
 }
 
@@ -717,20 +726,14 @@ func TestAIBridgeVideoEnhanceSendsProviderResult(t *testing.T) {
 
 // TestAIBridgeTranscribeReturnsRealTranscript is the .transcribe happy path: the
 // quoted voice note is transcribed BEFORE the AI turn by the existing offline
-// path, the model action then runs the real RhinAPI .transcribe handler, and the
-// transcript is the reply. Both steps use the same canonical RhinAPI audio POST;
+// path, the model action then runs the real .transcribe handler, and the
+// transcript is the reply. Both steps use the one speech-to-text provider;
 // the model's own `args` URL is never fetched.
 func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	a, replies, _, fake := bridgeProviderApp(t)
 	audio := []byte("ID3voice-note-bytes")
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(audio, "audio/mpeg")
-	fake.serve = func(req *http.Request, _ []byte) *http.Response {
-		if req.Method == http.MethodPost && req.URL.Path == "/v1/ai/audio" {
-			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-				[]byte(`{"data":{"mode":"transcribe","text":"halo dunia"},"meta":{"request_id":"req-audio","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
-		}
-		return bridgeHTTPResponse(req, http.StatusNotFound, "text/plain", nil)
-	}
+	fake.sttText = "halo dunia"
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_transcribe", `{"args":"http://93.184.216.34/evil"}`))
 	event := passiveEvent("tr-ok", passiveChat, passiveUser, passiveQuoted("transkrip audio ini", passiveAudio()))
 	bridgeDispatch(t, a, event)
@@ -738,21 +741,13 @@ func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_transcribe") {
 		t.Fatal("action_transcribe not offered")
 	}
-	if legacy := fake.posts("/api/audioProcessing/transcribe"); len(legacy) != 0 {
-		t.Fatalf("legacy transcribe POSTs = %d, want 0", len(legacy))
-	}
-	service := fake.posts("/v1/ai/audio")
-	if len(service) != 2 {
-		t.Fatalf("RhinAPI transcribe POSTs = %d, want 2 (pre-AI + action)", len(service))
+	service := fake.sttAudio
+	if len(service) != 2 || fake.count() != 0 {
+		t.Fatalf("transcriptions = %d, RhinAPI calls = %d, want 2 (pre-AI + action) and 0", len(service), fake.count())
 	}
 	for i, body := range service {
 		if !bytes.Equal(body, audio) {
 			t.Fatalf("transcribe POST %d body = %d bytes, want the quoted %d", i, len(body), len(audio))
-		}
-	}
-	for _, r := range fake.recorded() {
-		if strings.Contains(r, "/evil") {
-			t.Fatalf("model-supplied URL was fetched: %q", r)
 		}
 	}
 	if len(replies.texts) != 1 || replies.texts[0] != "halo dunia" {
@@ -770,7 +765,7 @@ func TestAIBridgeTranscribeReturnsRealTranscript(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/v1/ai/audio")) != 2 ||
+	if len(fake.sttAudio) != 2 ||
 		len(replies.texts) != 1 || len(bridgeLedger(t, a)) != 2 {
 		t.Fatal("redelivery replayed transcription, replied again or charged again")
 	}
@@ -784,15 +779,12 @@ func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 	a.pending.cmdDeps.DownloadMedia = (&bridgeMediaDownload{}).fn(audio, "audio/mpeg")
 	fake.serve = func(req *http.Request, _ []byte) *http.Response {
 		if req.Method == http.MethodPost && req.URL.Path == "/v1/ai/audio" {
-			if req.URL.Query().Get("mode") == "transcribe" {
-				return bridgeHTTPResponse(req, http.StatusOK, "application/json",
-					[]byte(`{"data":{"mode":"transcribe","text":"lirik lagu ini"},"meta":{"request_id":"req-audio-pre","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
-			}
 			return bridgeHTTPResponse(req, http.StatusOK, "application/json",
 				[]byte(`{"data":{"mode":"whatmusic","title":"Hati","artist":"Nadin"},"meta":{"request_id":"req-audio","provider":"termai","attempts":1,"cached":false,"latency_ms":1}}`))
 		}
 		return bridgeHTTPResponse(req, http.StatusNotFound, "text/plain", nil)
 	}
+	fake.sttText = "lirik lagu ini"
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_whatmusic", `{}`))
 	event := passiveEvent("wm-ok", passiveChat, passiveUser, passiveQuoted("lagu apa ini", passiveAudio()))
 	bridgeDispatch(t, a, event)
@@ -801,8 +793,8 @@ func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 		t.Fatal("action_whatmusic not offered")
 	}
 	posts := fake.posts("/v1/ai/audio")
-	if len(posts) != 2 {
-		t.Fatalf("audio POSTs = %d, want pre-AI transcribe + whatmusic", len(posts))
+	if len(posts) != 1 || len(fake.sttAudio) != 1 {
+		t.Fatalf("whatmusic POSTs = %d, transcriptions = %d, want 1/1", len(posts), len(fake.sttAudio))
 	}
 	for i, body := range posts {
 		if !bytes.Equal(body, audio) {
@@ -823,7 +815,7 @@ func TestAIBridgeWhatMusicReturnsRealMatch(t *testing.T) {
 	if got := a.HandleInboundMessage(context.Background(), event); got != dispatch.ResultDuplicate {
 		t.Fatalf("redelivery = %v, want Duplicate", got)
 	}
-	if len(fake.posts("/v1/ai/audio")) != 2 || len(replies.texts) != 1 {
+	if len(fake.posts("/v1/ai/audio")) != 1 || len(fake.sttAudio) != 1 || len(replies.texts) != 1 {
 		t.Fatal("redelivery replayed the recognition or replied again")
 	}
 }

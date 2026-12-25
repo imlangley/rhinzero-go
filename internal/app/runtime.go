@@ -86,7 +86,7 @@ type pendingWiring struct {
 	// offlineOrder mirrors v1's Object.keys(offresponse)[0] eviction order.
 	offlineOrder []string
 	// transcribeAudio is the offline DM audio seam; production uses the same
-	// RhinAPI audio route as .transcribe, tests swap it to stay hermetic.
+	// provider as .transcribe, tests swap it to stay hermetic.
 	transcribeAudio func(context.Context, ingest.Envelope, []byte) (string, error)
 	// botLID is the bot's own LID as reported by the live client store; empty
 	// when unpaired/headless. Group mention/reply matching accepts either the
@@ -254,6 +254,11 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	// RAM-only latest-inbound-media authority, shared by the runtime admission
 	// (record) and the `.rhin` handler (attach on a delivered analysis).
 	latestMedia := newAILatestMediaState()
+	// Same address and key as the AI chat; nil keeps transcription unconfigured.
+	var stt ai.TranscribeProvider
+	if strings.TrimSpace(a.Env.APIBaseURL) != "" {
+		stt = aiProvider
+	}
 	cmdDeps := &commands.Deps{
 		Credits:      creditSvc,
 		DB:           db,
@@ -264,6 +269,7 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		StartedAt:    time.Now(),
 		AI:           engine,
 		ImageEditP:   aiProvider,
+		STT:          stt,
 		PackStore:    a.packCache,
 		Queue:        ytQueue,
 		GalleryQueue: galQueue,

@@ -135,10 +135,7 @@ func (h *mediaPerfHarness) routeRhinAPI(r *http.Request) (*http.Response, error)
 	case "/v1/ai/image-text", "/v1/ai/translate":
 		return rhinAPIJSONResponse(r, http.StatusOK, rhinAPICanonicalJSON(`{"text":"baseline text"}`)), nil
 	case "/v1/ai/audio":
-		if r.URL.Query().Get("mode") == "whatmusic" {
-			return rhinAPIJSONResponse(r, http.StatusOK, rhinAPICanonicalJSON(`{"title":"Song","artist":"Artist"}`)), nil
-		}
-		return rhinAPIJSONResponse(r, http.StatusOK, rhinAPICanonicalJSON(`{"text":"baseline transcript"}`)), nil
+		return rhinAPIJSONResponse(r, http.StatusOK, rhinAPICanonicalJSON(`{"title":"Song","artist":"Artist"}`)), nil
 	case "/v1/tools/transcript":
 		return rhinAPIJSONResponse(r, http.StatusOK, `{"data":{"title":"t","channel":"c","text":"","lines":[{"start":"0","duration":"1","text":"hello"}]}}`), nil
 	default:

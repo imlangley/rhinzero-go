@@ -6,7 +6,7 @@
 //	.objectdetection                   (tools.js:794)  RhinAPI /v1/ai/detect mode=object
 //	.img2prompt/...                    (tools.js:327)  RhinAPI /v1/ai/image-text mode=prompt
 //	.whatmusic/...                     (tools.js:554)  RhinAPI /v1/ai/audio mode=whatmusic
-//	.transcribe/...                    (tools.js:582)  RhinAPI /v1/ai/audio mode=transcribe
+//	.transcribe/...                    (tools.js:582)  RhinAI /audio/transcriptions
 //	.iqc/.iqc-wa                       (maker.js:746)  local sticker renderer
 //	.ngl/.fake-ngl                     (maker.js:788)  RhinAPI /v1/maker/chat style=ngl
 //	.brat/.bratv families              (maker.js:821)  RhinAPI /v1/maker/brat
@@ -233,6 +233,8 @@ type toolInput struct {
 	// needRhinAPI gates migrated routes on the shared RhinAPI client before
 	// any download or provider work.
 	needRhinAPI bool
+	// unavailable refuses before any download: the provider is not configured.
+	unavailable bool
 	// validate checks the downloaded bytes for this kind (magic + bounded
 	// decode) before any provider call; nil means "no extra check".
 	validate func([]byte) error
@@ -318,6 +320,9 @@ func (m *mediaToolsRegistry) toolMedia(ctx context.Context, cc *dispatch.Command
 	// Canceled before any work: never open a download/HTTP/CLI after cancel.
 	if err := ctx.Err(); err != nil {
 		return nil, "", false, err
+	}
+	if in.unavailable {
+		return nil, "", false, &dispatch.UsageError{Message: mediaToolsUnavailableHint}
 	}
 	if in.needRhinAPI {
 		if _, err := m.rhinAPIClient(); err != nil {
@@ -982,19 +987,17 @@ func (m *mediaToolsRegistry) transcribeCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		data, _, ok, err := m.toolMedia(ctx, cc, toolInput{
 			usage: transcribeUsage(menuPrefixFor(cc)), accept: isAudioKind, maxBytes: rhinAPIAudioMaxInput,
-			needRhinAPI: true, validate: validateAudioInput,
+			unavailable: m.deps.STT == nil, validate: validateAudioInput,
 		})
 		if !ok {
 			return err
 		}
 		cc.MarkNoRetry()
-		var out canonicalTextResult
-		if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
-			data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
+		text, err := m.deps.STT.Transcribe(ctx, data)
+		if err != nil {
 			cc.MarkMediaFailed()
 			return providerFailureNote(fmt.Errorf("transcribe: %w", err))
 		}
-		text := strings.TrimSpace(out.Text)
 		if text == "" {
 			cc.MarkMediaFailed()
 			return &dispatch.FailureNote{

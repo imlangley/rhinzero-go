@@ -114,6 +114,11 @@ type ImageEditProvider interface {
 	EditImage(ctx context.Context, req ImageEditRequest) (ImageEditResponse, error)
 }
 
+// TranscribeProvider turns one audio file into text.
+type TranscribeProvider interface {
+	Transcribe(ctx context.Context, audio []byte) (string, error)
+}
+
 // ToolSpec declares a tool to the model. Parameters is a JSON Schema object.
 // SafeBroadly marks tools that may be offered in any chat (no privacy or
 // spam risk); RequiresMedia tools only appear when the turn has media;

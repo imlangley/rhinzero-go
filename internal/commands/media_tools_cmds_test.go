@@ -47,9 +47,11 @@ import (
 // ── harness ────────────────────────────────────────────────────────────────
 
 type mediaToolsHarness struct {
-	m     *mediaToolsRegistry
-	media *fakeMedia
-	msgr  *captureMessenger
+	sttText string
+	sttErr  error
+	m       *mediaToolsRegistry
+	media   *fakeMedia
+	msgr    *captureMessenger
 	// gets counts every bounded GET the family issued, so a no-work case can
 	// prove zero network.
 	gets int
@@ -105,11 +107,16 @@ func toolJPEG() []byte {
 	return buf.Bytes()
 }
 
+// fakeSTT adapts a func to ai.TranscribeProvider.
+type fakeSTT func(context.Context, []byte) (string, error)
+
+func (f fakeSTT) Transcribe(ctx context.Context, audio []byte) (string, error) { return f(ctx, audio) }
+
 // newMediaToolsHarness wires the registry with fake GET/POST/filter seams.
 func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
 	t.Helper()
 	media := &fakeMedia{}
-	h := &mediaToolsHarness{m: nil, media: media, msgr: &captureMessenger{}}
+	h := &mediaToolsHarness{m: nil, media: media, msgr: &captureMessenger{}, sttText: "halo dunia"}
 	deps := &Deps{
 		Media:         media,
 		DownloadMedia: h.harnessDownload,
@@ -117,6 +124,10 @@ func newMediaToolsHarness(t *testing.T) *mediaToolsHarness {
 			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
 	}
+	deps.STT = fakeSTT(func(_ context.Context, audio []byte) (string, error) {
+		h.postBodies = append(h.postBodies, audio)
+		return h.sttText, h.sttErr
+	})
 	deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rec := rhinAPIRequestRecord{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery}
 		if r.Body != nil {
@@ -158,10 +169,6 @@ func (h *mediaToolsHarness) routeRhinAPI(r *http.Request) *http.Response {
 		return rhinAPIJSONResponse(r, http.StatusOK,
 			`{"data":{"mode":"object","status":"ok","image_url":"https://cdn.termai.cc/obj.png","items":[{"label":"cat","score":0.91,"bounds":{"x":1,"y":2,"width":3,"height":4}}]},"meta":{"request_id":"req-detect","provider":"termai"}}`)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/ai/audio":
-		if r.URL.Query().Get("mode") == "transcribe" {
-			return rhinAPIJSONResponse(r, http.StatusOK,
-				`{"data":{"mode":"transcribe","text":"halo dunia"},"meta":{"request_id":"req-audio","provider":"termai"}}`)
-		}
 		return rhinAPIJSONResponse(r, http.StatusOK,
 			`{"data":{"mode":"whatmusic","title":"Hati","artist":"Nadin"},"meta":{"request_id":"req-audio","provider":"termai"}}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/maker/chat":
@@ -1342,19 +1349,43 @@ func TestWhatMusicPostsRawAudioAndReplies(t *testing.T) {
 	}
 }
 
-func TestTranscribeNonJSONFails(t *testing.T) {
+// TestTranscribeFailureIsOneTryNoReply: no second provider and no invented text.
+func TestTranscribeFailureIsOneTryNoReply(t *testing.T) {
+	boom := errors.New("HTTP 502")
+	for _, tc := range []struct {
+		name, text string
+		err        error
+	}{{"provider error", "", boom}, {"empty text", "", nil}, {"too long", strings.Repeat("a", maxMediaToolReplyText+1), nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaToolsHarness(t)
+			h.sttText, h.sttErr = tc.text, tc.err
+			cc := h.cc("transcribe", ingest.MediaAudio, "")
+			err := h.m.transcribeCmd()(context.Background(), cc)
+			requireNotUsage(t, err)
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want the provider cause", err)
+			}
+			if !cc.MediaFailed() || len(h.msgr.replies) != 0 || len(h.postBodies) != 1 || len(h.rhinRequests) != 0 {
+				t.Fatalf("failed=%v replies=%v stt=%d rhinapi=%d", cc.MediaFailed(), h.msgr.replies, len(h.postBodies), len(h.rhinRequests))
+			}
+		})
+	}
+}
+
+func TestTranscribeUsesSTTOnly(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	h.setRhinAPI(t, rhinAPIRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/v1/ai/audio" {
-			return rhinAPIJSONResponse(r, http.StatusOK, `<html>rate limited</html>`), nil
-		}
-		return h.routeRhinAPI(r), nil
-	}))
-	cc := h.cc("transcribe", ingest.MediaAudio, "")
-	err := h.m.transcribeCmd()(context.Background(), cc)
-	requireNotUsage(t, err)
-	if !cc.MediaFailed() || len(h.msgr.replies) != 0 {
-		t.Fatalf("failed=%v replies=%v", cc.MediaFailed(), h.msgr.replies)
+	h.m.deps.RhinAPI = nil
+	if err := h.m.transcribeCmd()(context.Background(), h.cc("transcribe", ingest.MediaAudio, "")); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.postBodies) != 1 || string(h.postBodies[0]) != "ID3audio-bytes" || len(h.msgr.replies) != 1 || h.msgr.replies[0] != "halo dunia" {
+		t.Fatalf("audio=%q replies=%q", h.postBodies, h.msgr.replies)
+	}
+	h = newMediaToolsHarness(t)
+	h.m.deps.STT = nil
+	hint := requireUsage(t, h.m.transcribeCmd()(context.Background(), h.cc("transcribe", ingest.MediaAudio, "")))
+	if hint.Message != mediaToolsUnavailableHint || h.downloads != 0 {
+		t.Fatalf("hint=%q downloads=%d", hint.Message, h.downloads)
 	}
 }
 

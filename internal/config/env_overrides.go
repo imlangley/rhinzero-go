@@ -37,7 +37,7 @@ var (
 // envRules lists what the panel may change. Keys, addresses, paths, programs,
 // the WhatsApp session and the panel itself are left out on purpose.
 var envRules = map[string]EnvRule{
-	"AI_MODEL": modelName, "FAST_MODEL": modelName, "FALLBACK_MODEL": modelName, "VISION_MODEL": modelName, "IMAGE_EDIT_MODEL": modelName,
+	"AI_MODEL": modelName, "FAST_MODEL": modelName, "FALLBACK_MODEL": modelName, "VISION_MODEL": modelName, "STT_MODEL": modelName, "IMAGE_EDIT_MODEL": modelName,
 	"SEARCH_MODEL": modelName, "SEARCH_FALLBACK_MODEL": modelName, "PERSON_SEARCH_MODEL": modelName, "WEB_FETCH_MODEL": modelName,
 	"THINKING_EFFORT":               {Options: []string{"low", "medium", "high"}},
 	"WEB_FETCH_URLS_MAX":            {Min: 1, Max: 8},

@@ -1,16 +1,12 @@
 // offline_transcribe.go — the offline DM branch's audio step
-// (v1 helpers/interactive.js:1217-1222). It reuses the .transcribe provider
-// contract (v1 services/media/transcribe.js:35-67) instead of adding a second
-// client or a local speech model.
+// (v1 helpers/interactive.js:1217-1222). It uses the same provider as
+// .transcribe.
 package commands
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
-	"strings"
-	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -21,8 +17,8 @@ import (
 // keep the deterministic first one so the user sees one stable hint.
 const offlineTranscribeFailure = "eh gua belum bisa denger vn-nya nih, kayaknya kuping bot gua lagi error. coba ulang bentar lagi atau ketik aja intinya."
 
-// v1 only caps the request time (30s). This metadata cap rejects obviously
-// corrupt/spoofed long notes before a download or provider call.
+// This metadata cap rejects obviously corrupt/spoofed long notes before a
+// download or provider call.
 // shortcut: duration is read from the WhatsWire header, not decoded audio;
 // upgrade if the provider starts accepting longer recordings.
 const maxOfflineTranscribeSeconds = 2 * 60 * 60
@@ -43,30 +39,22 @@ func transcribeOfflineAudio(ctx context.Context, m *mediaToolsRegistry, env inge
 	if env.Media.Seconds > maxOfflineTranscribeSeconds {
 		return "", usage
 	}
-	// The service's canonical /v1/ai/audio input cap is the real bound here;
-	// using the global 100 MB media cap would let 17 MB audio pass preflight and
-	// fail as a provider error instead of an upfront usage hint.
+	// The one input cap every audio path shares, not the 100 MB media cap.
 	if len(data) > rhinAPIAudioMaxInput {
 		return "", &dispatch.UsageError{Message: media.SizeHint(uint64(len(data)), rhinAPIAudioMaxInput)}
 	}
 	if len(data) == 0 || validateAudioInput(data) != nil {
 		return "", usage
 	}
-	if m.deps.RhinAPI == nil {
+	if m.deps.STT == nil {
 		return "", usage
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	// The audio POST below is the remote generative attempt; once it starts, a
-	// same-message redelivery must not replay it (typed OutcomeUnknown alone
-	// does not stop the dispatcher's retry-once journal).
+	// Once the call below starts, a same-message redelivery must not replay it.
 	dispatch.MarkNoRetry(ctx)
-	var out canonicalTextResult
-	if _, err := m.deps.RhinAPI.Post(ctx, "/v1/ai/audio", url.Values{"mode": {"transcribe"}},
-		data, rhinAPIAudioMaxInput, maxMediaToolJSON, &out); err != nil {
+	text, err := m.deps.STT.Transcribe(ctx, data)
+	if err != nil {
 		return "", providerFailureNote(fmt.Errorf("offline transcribe service: %w", err))
 	}
-	text := strings.TrimSpace(out.Text)
 	if text == "" {
 		return "", &dispatch.FailureNote{
 			Note:        offlineTranscribeFailure,

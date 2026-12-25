@@ -552,7 +552,7 @@ func TestAIParityPDFDocumentContextClamped(t *testing.T) {
 func TestAIParityCurrentAudioTranscript(t *testing.T) {
 	h, provider := rhinHarness(t)
 	var calls int
-	fakeQuotedVoiceProvider(t, h, `"isi vn current"`, nil, &calls)
+	fakeQuotedVoiceProvider(t, h, "isi vn current", nil, &calls)
 	h.deps.DownloadMedia = mediaDownload(quotedAudioBytes(), "audio/ogg")
 	env := uxEnvelope("rhin", "")
 	env.Media = ingest.MediaInfo{Kind: ingest.MediaVoiceNote, MimeType: "audio/ogg", Seconds: 2}

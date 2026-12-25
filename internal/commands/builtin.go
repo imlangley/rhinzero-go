@@ -105,6 +105,8 @@ type Deps struct {
 	// "AI belum dikonfigurasi" hint and refund).
 	AI         *pel.Engine
 	ImageEditP ai.ImageEditProvider
+	// STT transcribes voice notes and audio; nil when RhinAI is not configured.
+	STT ai.TranscribeProvider
 
 	// GroupActionTransport drives the kick/promote/demote/link/photo calls
 	// (nil ⇒ those sub-commands degrade to an "adapter belum siap" hint).

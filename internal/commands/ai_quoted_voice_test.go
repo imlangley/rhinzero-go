@@ -1,10 +1,10 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +15,7 @@ import (
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
-// Offline seams only: the provider is a fake RhinAPI transport, so no DNS,
+// Offline seams only: the provider is a fake, so no DNS,
 // socket or live provider call.
 func quotedAudioBytes() []byte { return []byte("OggS-fake-audio") }
 
@@ -46,20 +46,15 @@ func quotedVoiceEnv(id string, seconds uint32) ingest.Envelope {
 	}
 }
 
-func fakeQuotedVoiceProvider(t *testing.T, h *harness, textJSON string, postErr error, calls *int) {
+func fakeQuotedVoiceProvider(t *testing.T, h *harness, text string, err error, calls *int) {
 	t.Helper()
-	h.deps.RhinAPI = newRhinAPITestClient(t, rhinAPIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	h.deps.STT = fakeSTT(func(_ context.Context, audio []byte) (string, error) {
 		(*calls)++
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/ai/audio" || req.URL.Query().Get("mode") != "transcribe" {
-			t.Errorf("provider request = %s %s?%s, want POST /v1/ai/audio?mode=transcribe",
-				req.Method, req.URL.Path, req.URL.RawQuery)
+		if !bytes.Equal(audio, quotedAudioBytes()) {
+			t.Errorf("transcribed audio = %q", audio)
 		}
-		if postErr != nil {
-			return nil, postErr
-		}
-		return rhinAPIJSONResponse(req, http.StatusOK,
-			`{"data":{"mode":"transcribe","text":`+textJSON+`},"meta":{"request_id":"req-quoted","provider":"termai"}}`), nil
-	}))
+		return text, err
+	})
 }
 
 func quotedVoiceDownloader(t *testing.T, data []byte, calls *int) DownloadMediaFunc {
@@ -102,7 +97,7 @@ func TestTruncateAICharsUsesV1UTF16Cap(t *testing.T) {
 func TestRhinQuotedVoiceTranscriptEntersPromptOnce(t *testing.T) {
 	h, provider := rhinHarness(t)
 	var providerCalls, downloads int
-	fakeQuotedVoiceProvider(t, h, `"isi voice note"`, nil, &providerCalls)
+	fakeQuotedVoiceProvider(t, h, "isi voice note", nil, &providerCalls)
 	h.deps.DownloadMedia = quotedVoiceDownloader(t, quotedAudioBytes(), &downloads)
 
 	env := quotedVoiceEnv("rhin-quoted-voice", 4)
@@ -139,7 +134,7 @@ func TestRhinQuotedVoiceTranscriptEntersPromptOnce(t *testing.T) {
 func TestRhinQuotedVoiceWithTextAndCurrentImage(t *testing.T) {
 	h, provider := rhinHarness(t)
 	var providerCalls, downloads int
-	fakeQuotedVoiceProvider(t, h, `"dari voice"`, nil, &providerCalls)
+	fakeQuotedVoiceProvider(t, h, "dari voice", nil, &providerCalls)
 	current := realPNG(t, 24, 24)
 	h.deps.DownloadMedia = func(_ context.Context, env ingest.Envelope) ([]byte, string, error) {
 		downloads++
@@ -191,7 +186,7 @@ func TestRhinQuotedVoiceBadInputIsUsageNoAI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, provider := rhinHarness(t)
 			var providerCalls, downloads int
-			fakeQuotedVoiceProvider(t, h, `"must not happen"`, nil, &providerCalls)
+			fakeQuotedVoiceProvider(t, h, "must not happen", nil, &providerCalls)
 			if !tc.missingDownload {
 				h.deps.DownloadMedia = quotedVoiceDownloader(t, tc.data, &downloads)
 			}
@@ -246,7 +241,7 @@ func TestRhinQuotedVoiceRefundOutcomes(t *testing.T) {
 		wantRefund int64
 		wantReason string
 	}{
-		{name: "usage", body: `"x"`, wantResult: dispatch.ResultOK, wantRefund: 1, wantReason: "usage"},
+		{name: "usage", body: "x", wantResult: dispatch.ResultOK, wantRefund: 1, wantReason: "usage"},
 		{name: "provider", postErr: boom, wantResult: dispatch.ResultFailed, wantRefund: 1, wantReason: "media_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

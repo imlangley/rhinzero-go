@@ -488,7 +488,7 @@ func TestMediaToolsAmbiguousPostRedeliveryIsDuplicateNoDoubleBilling(t *testing.
 		cost int64
 	}{
 		{"video", "vhd", ingest.MediaVideo, "/v1/ai/video-enhance", 20},
-		{"audio", "transcribe", ingest.MediaAudio, "/v1/ai/audio", 5},
+		{"audio", "transcribe", ingest.MediaAudio, "", 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, mh, d := newVHDDispatchHarness(t, false)
@@ -499,6 +499,7 @@ func TestMediaToolsAmbiguousPostRedeliveryIsDuplicateNoDoubleBilling(t *testing.
 				}
 				return mh.routeRhinAPI(req), nil
 			}))
+			mh.sttErr = errors.New("HTTP 503")
 			if _, err := h.deps.DB.GetOrCreateProfile(context.Background(), userJID, "fixture"); err != nil {
 				t.Fatal(err)
 			}
