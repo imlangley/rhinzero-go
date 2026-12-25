@@ -15,7 +15,7 @@
   const since = $derived(page.data?.changes.find((c) => c.state === page.data?.state)?.at ?? 0);
 
   async function reconnect() {
-    await act({ title: 'Sambungkan ulang WhatsApp?', detail: 'Bot berhenti menjawab beberapa detik, lalu tersambung lagi dengan sesi yang sama.', label: 'Sambungkan ulang', done: 'Bot sedang menyambung ulang.', run: (o) => send('POST', '/whatsapp/reconnect', undefined, o) });
+    await act({ label: 'Sambungkan ulang', done: 'Bot sedang menyambung ulang.', run: (o) => send('POST', '/whatsapp/reconnect', undefined, o) });
     await page.reload();
   }
 </script>

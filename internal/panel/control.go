@@ -17,7 +17,6 @@ const (
 	restartDelay   = time.Second
 	stateChanges   = 30
 	qrPixels       = 512
-	wordRestart    = "RESTART"
 	needsOwnPhone  = "Sesi WhatsApp ini tidak bisa disambungkan lagi dari sini. Restart bot, lalu lihat statusnya."
 	reconnectFails = "WhatsApp belum bisa dihubungi. Bot tetap mencoba sendiri."
 )
@@ -78,7 +77,7 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(png)
 	})
-	s.change(mux, "POST /whatsapp/reconnect", "whatsapp.reconnect", "", func(*http.Request) (any, error) {
+	s.change(mux, "POST /whatsapp/reconnect", "whatsapp.reconnect", func(*http.Request) (any, error) {
 		ses := s.session()
 		if ses == nil {
 			return nil, errStarting
@@ -93,7 +92,7 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 		}
 		return true, nil
 	})
-	s.change(mux, "POST /restart", actionRestart, wordRestart, func(r *http.Request) (any, error) {
+	s.change(mux, "POST /restart", actionRestart, func(r *http.Request) (any, error) {
 		if s.opts.Restart == nil {
 			return nil, errStarting
 		}

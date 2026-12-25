@@ -350,6 +350,7 @@ func envelopeContent(env ingest.Envelope) *diagnostics.Content {
 // "unsolicited" flag, never a fabricated user context. An unknown outcome
 // (panic/ambiguous) is never shown as delivered.
 func (a *App) observeSend(o wa.SendObservation) {
+	a.panelSent(o)
 	if a.diag == nil {
 		return
 	}

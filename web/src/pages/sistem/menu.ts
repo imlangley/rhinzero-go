@@ -6,7 +6,7 @@ export const menu = [
   { path: '/sistem/antrean', name: 'Antrean', about: 'Pekerjaan yang jalan dan menunggu' },
   { path: '/sistem/unduhan', name: 'Unduhan', about: 'yt-dlp, gallery-dl, hasil per situs, dan cookie' },
   { path: '/sistem/penyimpanan', name: 'Penyimpanan', about: 'Isi disk, bersih-bersih, dan cadangan database' },
-  { path: '/sistem/server', name: 'Setelan server', about: 'Isi .env, hanya bisa dilihat' },
+  { path: '/sistem/server', name: 'Setelan server', about: 'Model AI, batas, dan unduhan dari .env' },
   { path: '/sistem/log', name: 'Log', about: '2.000 baris terakhir, tampil langsung' },
   { path: '/sistem/catatan', name: 'Catatan perubahan', about: 'Siapa mengubah apa, dari panel dan WhatsApp' },
   { path: '/sistem/perangkat', name: 'Perangkat', about: 'Browser yang sedang masuk ke panel' },

@@ -57,7 +57,7 @@ func TestStickerPage(t *testing.T) {
 			t.Fatalf("%s = %d %s", path, res.StatusCode, res.Header.Get("Content-Type"))
 		}
 	}
-	if code, e := c.call("DELETE", "/api/v1/stickers/"+hash, "", nil, confirmed("HAPUS")); code != 409 || e != "still_on" {
+	if code, e := c.call("DELETE", "/api/v1/stickers/"+hash, "", nil, nil); code != 409 || e != "still_on" {
 		t.Fatalf("delete while on = %d %s", code, e)
 	}
 	if code, _ := c.call("POST", "/api/v1/stickers/"+hash+"/off", "", nil, nil); code != 200 {
@@ -66,7 +66,7 @@ func TestStickerPage(t *testing.T) {
 	if read("off"); page.Total != 1 {
 		t.Fatalf("off page = %+v", page)
 	}
-	if code, _ := c.call("DELETE", "/api/v1/stickers/"+hash, "", nil, confirmed("HAPUS")); code != 200 {
+	if code, _ := c.call("DELETE", "/api/v1/stickers/"+hash, "", nil, nil); code != 200 {
 		t.Fatalf("delete = %d", code)
 	}
 	if res := c.request("GET", "/api/v1/stickers/"+hash, "", nil); res.StatusCode != 404 {

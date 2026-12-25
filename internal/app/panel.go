@@ -76,6 +76,7 @@ func (a *App) attachPanel(sched *scheduler) {
 		tools = toolsupdate.New(toolsupdate.Options{BinDir: a.Env.ToolBinDir, Logger: a.Logger, GalleryDLBinary: a.Env.GalleryDLBinary})
 	}
 	rt := panel.Runtime{Deps: a.pending.cmdDeps, Dispatcher: a.pending.dispatcher, Tools: tools}
+	rt.Send = a.sendFromPanel
 	if sched != nil {
 		rt.Lanes = sched.lanes
 	}
@@ -107,8 +108,11 @@ func (a *App) observeCommand(o dispatch.Observation) {
 
 // auditConfig logs every accepted config change with its old and new values.
 func (a *App) auditConfig(origin string, before, after *config.FileConfig) {
-	was, errWas := json.Marshal(before)
-	now, errNow := json.Marshal(after)
+	// The panel logs a price change itself, in words.
+	old1, new1 := *before, *after
+	old1.Cfg.Prices, new1.Cfg.Prices = nil, nil
+	was, errWas := json.Marshal(old1)
+	now, errNow := json.Marshal(new1)
 	if errWas != nil || errNow != nil {
 		a.Logger.Warn("config_audit_encode_failed")
 		return

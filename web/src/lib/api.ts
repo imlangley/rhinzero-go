@@ -11,8 +11,6 @@ export class ApiError extends Error {
 }
 
 export interface CallOptions {
-  /** Word typed for an irreversible action. */
-  confirm?: string;
   /** Kept for a retry, so the server runs the change once. */
   key?: string;
   signal?: AbortSignal;
@@ -26,7 +24,6 @@ const readWait = 20_000;
 async function call<T>(method: string, path: string, body?: unknown, opts: CallOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (method !== 'GET') headers['Idempotency-Key'] = opts.key ?? newKey();
-  if (opts.confirm) headers['X-Confirm'] = opts.confirm;
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined) {

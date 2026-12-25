@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytes, span, took, when } from './format.ts';
+import { bytes, dayName, initials, span, took, when } from './format.ts';
 
 test('times follow WIB, not the device', () => {
   const now = Date.UTC(2026, 11, 25, 18, 0); // 01.00 WIB on the 26th
@@ -18,4 +18,14 @@ test('sizes and durations pick one readable unit', () => {
   assert.equal(bytes(999), '999 B');
   assert.equal(bytes(1536), '1,5 KB');
   assert.equal(bytes(3.8 * 1024 ** 3), '3,8 GB');
+});
+
+test('chat days and avatar letters', () => {
+  const now = Date.UTC(2026, 11, 25, 18, 0); // 01.00 WIB on the 26th
+  assert.equal(dayName(Date.UTC(2026, 11, 25, 17, 5), now), 'Hari ini');
+  assert.equal(dayName(Date.UTC(2026, 11, 25, 16, 55), now), 'Kemarin');
+  assert.equal(dayName(Date.UTC(2026, 11, 24, 10), now), '24 Desember 2026');
+  assert.equal(initials('Dewi Lestari Ayu'), 'DL');
+  assert.equal(initials('🔥 sari'), 'S');
+  assert.equal(initials('🔥'), '');
 });

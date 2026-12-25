@@ -9,6 +9,13 @@ type EnvSetting struct {
 	Hidden bool   `json:"hidden"` // Value is withheld; Set says if there is one
 	Set    bool   `json:"set"`
 	Value  string `json:"value,omitempty"`
+	// Rule is set when the panel may change it.
+	Rule *EnvRule `json:"rule,omitempty"`
+	// FromFile is what .env says, Own what the panel set, and Waiting is true
+	// while a change needs a restart.
+	FromFile string `json:"fromFile,omitempty"`
+	Own      string `json:"own,omitempty"`
+	Waiting  bool   `json:"waiting,omitempty"`
 }
 
 // envSettings follows .env.example. hidden entries hold a key, a password, a

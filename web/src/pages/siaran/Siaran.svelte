@@ -1,7 +1,7 @@
 <script lang="ts">
   import { act, say, toast } from '../../lib/actions.svelte.ts';
   import { get, send } from '../../lib/api.ts';
-  import { byName, bytes, number, span, when } from '../../lib/format.ts';
+  import { byName, bytes, number, span } from '../../lib/format.ts';
   import { on } from '../../lib/live.svelte.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import { param, setParam } from '../../lib/router.svelte.ts';
@@ -84,10 +84,8 @@
     setParam('bagian', 'simpanan');
   }
   async function schedule() {
-    const big = picked.length > 50;
     const ok = await act({
-      title: `Jadwalkan ke ${number(picked.length)} grup?`, detail: `Dikirim ${when(sendAt)} WIB sebagai ${status ? 'status grup' : 'pesan di grup'}. Kalau bot mati lebih dari 30 menit saat itu, siarannya dibatalkan.`,
-      label: 'Jadwalkan', word: big ? 'KIRIM' : undefined, done: 'Siaran dijadwalkan.', run: (o) => send('POST', big ? '/broadcast-plans/large' : '/broadcast-plans', { ...body, sendAt }, o),
+      label: 'Jadwalkan', done: 'Siaran dijadwalkan.', run: (o) => send('POST', '/broadcast-plans', { ...body, sendAt }, o),
     });
     if (ok) await saved();
   }
@@ -112,11 +110,10 @@
     testing = false;
   }
   async function start() {
-    const big = picked.length > 50;
     sending = true;
     const ok = await act({
       title: `Kirim ke ${number(picked.length)} grup?`, detail: `${status ? 'Muncul sebagai status grup' : 'Masuk sebagai pesan di grup'}. Pesan yang sudah terkirim tidak ditarik lagi oleh panel.`,
-      label: 'Kirim sekarang', word: big ? 'KIRIM' : undefined, done: 'Siaran mulai dikirim.', run: (o) => send('POST', big ? '/broadcasts/large' : '/broadcasts', body, o),
+      label: 'Kirim sekarang', done: 'Siaran mulai dikirim.', run: (o) => send('POST', '/broadcasts', body, o),
     });
     sending = false;
     if (ok) {

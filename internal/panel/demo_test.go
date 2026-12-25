@@ -16,6 +16,7 @@ import (
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/health"
 	"github.com/imlangley/rhinzero-go/internal/store"
@@ -83,7 +84,21 @@ func demoData(t *testing.T, s *Server) {
 		t.Fatal(err)
 	}
 	deps.Router = reg.Freeze()
-	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}})
+	send := func(_ context.Context, m ChatSend) error {
+		quote := ""
+		if m.Quote != nil {
+			quote = m.Quote.ID
+		}
+		s.Heard(m.Chat, ChatMessage{ID: newID("x"), Quote: quote, Mine: true, Name: "Bot", Kind: map[bool]string{true: "image", false: "text"}[len(m.Media) > 0], Text: m.Text, At: time.Now()})
+		return nil
+	}
+	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}, Send: send})
+	s.opts.Config.SetOnChange(func(_ string, _, after *config.FileConfig) { credits.SetPrices(after.Cfg.Prices) })
+	for i := range 90 {
+		chat := []string{testJID, "120363000000000001@g.us", "120363000000000002@g.us", "6281234007919@s.whatsapp.net"}[i%4]
+		s.Heard(chat, ChatMessage{ID: fmt.Sprint("d", i), Sender: testJID, Name: []string{"Sari", "Dewi Lestari", "Agus"}[i%3], Quote: map[bool]string{true: fmt.Sprint("d", i-8)}[i%9 == 0], Mine: i%5 == 4, Kind: []string{"text", "text", "image", "text", "view_once", "text", "sticker"}[i%7],
+			Text: []string{"halo bot", "tolong bikinin stiker dari foto ini ya, yang tulisannya di bawah", "", "ok makasih\nnanti gue coba lagi", "", "https://contoh.example/alamat-yang-panjang-sekali-tanpa-spasi-supaya-kelihatan-terpotong-atau-tidak", ""}[i%7], At: time.Now().Add(time.Duration(i-90) * time.Minute)})
+	}
 	seedUsers(t, c)
 	demoContent(t, s, deps)
 	for i := range 60 {

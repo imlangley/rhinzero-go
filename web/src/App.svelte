@@ -26,6 +26,8 @@
     [/^\/ai\/ingatan$/, () => import('./pages/ai/Chat.svelte')],
     [/^\/ai\/chat\/([\w-]+)$/, () => import('./pages/ai/Obrolan.svelte')],
     [/^\/ai\/rekaman\/([\w-]+)$/, () => import('./pages/ai/Rekaman.svelte')],
+    [/^\/chat$/, () => import('./pages/Chat.svelte')],
+    [/^\/chat\/([\w-]+)$/, () => import('./pages/Chat.svelte')],
     [/^\/konten$/, () => import('./pages/konten/Konten.svelte')],
     [/^\/siaran$/, () => import('./pages/siaran/Siaran.svelte')],
     [/^\/laporan$/, () => import('./pages/Laporan.svelte')],
@@ -46,15 +48,16 @@
     [/^\/sistem\/tentang$/, () => import('./pages/sistem/Tentang.svelte')],
   ];
   // A phone bar fits five; the rest sits behind Lainnya there.
-  const menu: { path: string; name: string; phone?: string; icon: IconName; only?: 'phone' | 'wide' }[] = [
+  const menu: { path: string; name: string; icon: IconName; only?: 'phone' | 'wide'; gap?: boolean }[] = [
     { path: '/', name: 'Beranda', icon: 'home' },
+    { path: '/laporan', name: 'Laporan', icon: 'chart', only: 'wide' },
+    { path: '/chat', name: 'Chat', icon: 'chat', gap: true },
     { path: '/user', name: 'User', icon: 'user' },
     { path: '/grup', name: 'Grup', icon: 'group' },
-    { path: '/konten', name: 'Konten', phone: 'Stiker', icon: 'content' },
+    { path: '/konten', name: 'Konten', icon: 'content', only: 'wide', gap: true },
     { path: '/siaran', name: 'Siaran', icon: 'cast', only: 'wide' },
     { path: '/jadwal', name: 'Jadwal', icon: 'wait', only: 'wide' },
-    { path: '/laporan', name: 'Laporan', icon: 'chart', only: 'wide' },
-    { path: '/ai', name: 'AI', icon: 'ai', only: 'wide' },
+    { path: '/ai', name: 'AI', icon: 'ai', only: 'wide', gap: true },
     { path: '/sistem', name: 'Sistem', icon: 'system', only: 'wide' },
     { path: '/lainnya', name: 'Lainnya', icon: 'more', only: 'phone' },
   ];
@@ -67,7 +70,7 @@
     }
     return null;
   });
-  const active = (path: string) => (path === '/' ? route.path === '/' : path === '/lainnya' ? /^\/(lainnya|siaran|jadwal|laporan|ai|sistem)/.test(route.path) : route.path.startsWith(path));
+  const active = (path: string) => (path === '/' ? route.path === '/' : path === '/lainnya' ? /^\/(lainnya|konten|siaran|jadwal|laporan|ai|sistem)/.test(route.path) : route.path.startsWith(path));
 
   $effect(() => {
     if (session.state !== 'unknown') return;
@@ -101,17 +104,17 @@
 {:else if session.state === 'in'}
   <a href="#isi" class="btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-30" target="_self">Lewati menu</a>
   <div class="lg:grid lg:grid-cols-[13rem_1fr]">
-    <nav aria-label="Menu utama" class="fixed inset-x-0 bottom-0 z-10 border-t border-line bg-raised pb-[env(safe-area-inset-bottom)] lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:border-t-0 lg:border-r lg:bg-paper lg:px-3 lg:py-5">
-      <p class="mb-4 hidden px-3 text-lg font-semibold tracking-tight lg:block">Rhinzero</p>
-      <button class="mb-3 hidden min-h-11 items-center gap-3 rounded-md border border-line bg-raised px-3 text-soft hover:border-edge hover:text-ink lg:flex" onclick={() => search?.open()}><Icon name="search" /><span class="grow text-left">Cari</span><kbd class="font-sans text-[0.8125rem]">Ctrl K</kbd></button>
+    <nav aria-label="Menu utama" class="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-10 rounded-full bg-raised p-1 shadow-[0_8px_28px_-6px_rgb(0_0_0/0.35)] sm:max-lg:mx-auto sm:max-lg:max-w-md lg:sticky lg:inset-auto lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:rounded-none lg:bg-transparent lg:px-3 lg:py-5 lg:shadow-none">
+      <p class="mb-4 hidden px-3 text-xl font-bold tracking-tight lg:block">Rhinzero</p>
+      <button class="mb-3 hidden min-h-11 items-center gap-3 rounded-full bg-fill px-3.5 text-soft hover:bg-fillmore hover:text-ink lg:flex" onclick={() => search?.open()}><Icon name="search" /><span class="grow text-left">Cari</span><kbd class="font-sans text-[0.8125rem]">Ctrl K</kbd></button>
       <ul class="flex justify-around lg:flex-col lg:gap-0.5">
         {#each menu as m (m.path)}
-          <li class="max-lg:min-w-0 max-lg:flex-1 {m.only === 'wide' ? 'max-lg:hidden' : m.only === 'phone' ? 'lg:hidden' : ''}"><a href={m.path} aria-current={active(m.path) ? 'page' : undefined} class="flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs no-underline lg:min-h-11 lg:flex-row lg:justify-start lg:gap-3 lg:rounded-md lg:px-3 lg:text-[0.9375rem] {active(m.path) ? 'font-semibold text-accent lg:bg-tint' : 'text-soft hover:text-ink lg:hover:bg-sunken'}"><Icon name={m.icon} />{#if m.phone}<span class="lg:hidden">{m.phone}</span><span class="max-lg:hidden">{m.name}</span>{:else}{m.name}{/if}</a></li>
+          <li class="max-lg:min-w-0 max-lg:flex-1 {m.only === 'wide' ? 'max-lg:hidden' : m.only === 'phone' ? 'lg:hidden' : ''} {m.gap ? 'lg:mt-4' : ''}"><a href={m.path} aria-current={active(m.path) ? 'page' : undefined} class="flex min-h-13 flex-col items-center justify-center gap-0.5 rounded-full text-[0.6875rem] no-underline lg:min-h-11 lg:flex-row lg:justify-start lg:gap-3 lg:px-3.5 lg:text-[0.9375rem] {active(m.path) ? 'bg-tint font-semibold text-accent' : 'text-soft hover:text-ink lg:hover:bg-sunken'}"><Icon name={m.icon} />{m.name}</a></li>
         {/each}
       </ul>
       <button class="btn btn-quiet mt-auto hidden justify-start gap-3 px-3 font-normal text-soft lg:flex" onclick={signOut}><Icon name="out" />Keluar</button>
     </nav>
-    <main id="isi" tabindex="-1" class="min-w-0 px-4 pt-6 pb-28 outline-none sm:px-8 lg:px-10 lg:pt-8 lg:pb-16">
+    <main id="isi" tabindex="-1" class="min-w-0 px-4 pt-6 pb-28 outline-none sm:px-8 lg:px-8 lg:pt-8 lg:pb-16">
       {#if route.path === '/'}
         <Beranda />
       {:else if match}

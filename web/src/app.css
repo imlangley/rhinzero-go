@@ -1,93 +1,107 @@
 @import 'tailwindcss';
 
-/* A tool the owner opens on a phone, often in a hurry: ink on cool paper,
-   one cobalt accent for what can be pressed, colour otherwise only for state. */
+/* Grouped like an iPhone settings screen, in solid surfaces: cards on a quiet
+   canvas, big corners, pill controls. Green is what can be pressed; other
+   colour only tells a state. */
 @theme {
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
   --font-mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
-  --color-paper: light-dark(oklch(97.4% 0.004 258), oklch(20.5% 0.013 258));
-  --color-raised: light-dark(oklch(99.6% 0.001 258), oklch(24.5% 0.015 258));
-  --color-sunken: light-dark(oklch(94.4% 0.007 258), oklch(27.5% 0.017 258));
-  --color-line: light-dark(oklch(88.6% 0.01 258), oklch(33% 0.018 258));
-  --color-edge: light-dark(oklch(62% 0.02 258), oklch(56% 0.022 258));
-  --color-ink: light-dark(oklch(24% 0.025 258), oklch(94% 0.006 258));
-  --color-soft: light-dark(oklch(46% 0.025 258), oklch(75% 0.017 258));
-  --color-accent: light-dark(oklch(48% 0.19 262), oklch(76% 0.115 262));
-  --color-onaccent: light-dark(oklch(99% 0.003 262), oklch(20% 0.04 262));
-  --color-tint: light-dark(oklch(94% 0.03 262), oklch(31% 0.055 262));
-  --color-good: light-dark(oklch(47% 0.115 155), oklch(79% 0.135 155));
+  --radius-sm: 0.5rem;
+  --radius-md: 0.875rem;
+  --radius-lg: 1.375rem;
+  --radius-xl: 1.75rem;
+  --color-paper: light-dark(oklch(96.2% 0.004 270), oklch(16.5% 0.006 270));
+  --color-raised: light-dark(oklch(100% 0 0), oklch(22.5% 0.007 270));
+  --color-sunken: light-dark(oklch(94.6% 0.005 270), oklch(27.5% 0.008 270));
+  --color-fill: light-dark(oklch(50% 0.015 270 / 0.13), oklch(80% 0.015 270 / 0.15));
+  --color-fillmore: light-dark(oklch(50% 0.015 270 / 0.22), oklch(80% 0.015 270 / 0.24));
+  --color-line: light-dark(oklch(90.5% 0.005 270), oklch(31% 0.008 270));
+  --color-edge: light-dark(oklch(62% 0.012 270), oklch(57% 0.012 270));
+  --color-ink: light-dark(oklch(22% 0.01 270), oklch(95% 0.004 270));
+  --color-soft: light-dark(oklch(46% 0.012 270), oklch(74% 0.01 270));
+  --color-accent: light-dark(oklch(46% 0.115 156), oklch(79% 0.16 154));
+  --color-onaccent: light-dark(oklch(99% 0.005 156), oklch(20% 0.045 156));
+  --color-tint: light-dark(oklch(93.5% 0.045 156), oklch(32% 0.055 158));
+  --color-good: light-dark(oklch(46% 0.115 156), oklch(79% 0.16 154));
   --color-warn: light-dark(oklch(50% 0.11 72), oklch(83% 0.125 80));
   --color-warnbg: light-dark(oklch(95.5% 0.04 85), oklch(30% 0.045 75));
-  --color-bad: light-dark(oklch(50% 0.185 27), oklch(77% 0.13 25));
-  --color-badbg: light-dark(oklch(95% 0.025 25), oklch(30% 0.06 25));
+  --color-bad: light-dark(oklch(51% 0.195 26), oklch(76% 0.14 25));
+  --color-badbg: light-dark(oklch(94.5% 0.03 25), oklch(30% 0.065 25));
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @layer base {
   :root { color-scheme: light dark; accent-color: var(--color-accent); }
   body { @apply bg-paper text-ink font-sans text-[0.9375rem] leading-normal; -webkit-tap-highlight-color: transparent; }
-  h1 { @apply text-[1.375rem] leading-tight font-semibold tracking-[-0.012em] text-balance; }
-  h2 { @apply text-base leading-snug font-semibold; }
+  h1 { @apply text-[1.75rem] leading-tight font-bold tracking-[-0.02em] text-balance; }
+  h2 { @apply text-[1.0625rem] leading-snug font-semibold; }
   a { text-underline-offset: 0.2em; }
   ::selection { background: var(--color-tint); color: var(--color-ink); }
-  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
   button, summary, [role='button'] { cursor: pointer; }
   :disabled { cursor: not-allowed; }
   * { scrollbar-width: thin; scrollbar-color: var(--color-edge) transparent; }
   dialog { margin: auto; }
+  option { background: var(--color-raised); }
 }
 
 @layer components {
   .num { font-variant-numeric: tabular-nums; }
   .btn {
-    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-edge bg-raised px-4 font-medium whitespace-nowrap text-ink no-underline;
-    transition: background-color 120ms, border-color 120ms, transform 120ms var(--ease-out);
-    &:hover:not(:disabled) { @apply border-ink bg-sunken; }
-    &:active:not(:disabled) { transform: translateY(1px); }
-    &:disabled { @apply border-line text-soft; }
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-fill px-4.5 font-semibold whitespace-nowrap text-ink no-underline;
+    transition: background-color 120ms, transform 160ms var(--ease-out);
+    &:hover:not(:disabled) { @apply bg-fillmore; }
+    &:active:not(:disabled) { transform: scale(0.96); }
+    &:disabled { @apply text-soft opacity-60; }
   }
   .btn-main {
-    @apply border-accent bg-accent text-onaccent;
-    &:hover:not(:disabled) { @apply border-accent bg-accent; filter: brightness(1.12); }
-    &:disabled { @apply border-line bg-sunken text-soft; }
+    @apply bg-accent text-onaccent;
+    &:hover:not(:disabled) { @apply bg-accent; filter: brightness(1.1); }
+    &:disabled { @apply bg-fill text-soft; }
   }
-  .btn-bad {
-    @apply border-bad text-bad;
-    &:hover:not(:disabled) { @apply border-bad bg-badbg; }
-  }
-  .btn-quiet { @apply border-transparent bg-transparent text-accent; &:hover:not(:disabled) { @apply border-transparent bg-tint; } }
+  .btn-bad { @apply bg-badbg text-bad; &:hover:not(:disabled) { @apply bg-badbg; filter: brightness(0.96); } }
+  .btn-quiet { @apply bg-transparent text-accent; &:hover:not(:disabled) { @apply bg-tint; } }
   .btn-icon { @apply min-w-11 px-0; }
   .field {
-    @apply min-h-11 w-full rounded-md border border-edge bg-raised px-3 text-base text-ink sm:text-[0.9375rem];
+    @apply min-h-11 w-full rounded-md border border-transparent bg-raised px-3.5 text-base text-ink sm:text-[0.9375rem];
     &::placeholder { @apply text-soft; }
-    &:hover:not(:disabled) { @apply border-ink; }
-    &:disabled { @apply border-line bg-sunken text-soft; }
+    &:hover:not(:disabled) { @apply border-line; }
+    &:disabled { @apply text-soft opacity-60; }
     &[aria-invalid='true'] { @apply border-bad; }
   }
   textarea.field { @apply min-h-28 py-2.5 leading-relaxed; }
-  .rows { @apply divide-y divide-line border-y border-line; }
-  .row { @apply flex min-h-13 items-center gap-3 py-2.5; }
+  .card { @apply overflow-clip rounded-lg bg-raised px-4; & tr:last-child { @apply border-b-0; } }
+  .rows { @apply divide-y divide-line overflow-clip rounded-lg bg-raised px-4; }
+  .rows :focus-visible { outline-offset: -2px; }
+  dialog .rows, .rows .rows { @apply bg-sunken; }
+  .row { @apply flex min-h-14 items-center gap-3 py-2.5; }
   a.row, button.row {
-    @apply -mx-3 rounded-md px-3 text-left text-ink no-underline;
-    &:hover { @apply bg-sunken; }
+    @apply -mx-4 px-4 text-left text-ink no-underline;
+    transition: background-color 120ms;
+    &:hover { @apply bg-fill; }
   }
-  button.row { width: calc(100% + 1.5rem); }
-  .tag { @apply inline-flex items-center gap-1 rounded-sm bg-sunken px-1.5 py-0.5 text-[0.8125rem] leading-tight font-medium text-soft; }
-  .tag-good { @apply text-good; }
+  button.row { width: calc(100% + 2rem); }
+  .tag { @apply inline-flex items-center gap-1 rounded-full bg-fill px-2 py-0.5 text-[0.8125rem] leading-tight font-medium text-soft; }
+  .tag-good { @apply bg-tint text-good; }
   .tag-warn { @apply bg-warnbg text-warn; }
   .tag-bad { @apply bg-badbg text-bad; }
-  .note { @apply rounded-md bg-sunken px-3.5 py-2.5 text-soft; }
-  .bone { @apply block rounded-sm bg-sunken; animation: bone 1.4s ease-in-out infinite alternate; }
+  .note { @apply rounded-md bg-raised px-4 py-3 text-soft; }
+  :is(.rows, .card, .sheet) :is(.field, .note) { @apply bg-fill; }
+  .bone { @apply block rounded-full bg-fill; animation: bone 1.4s ease-in-out infinite alternate; }
+  .sheet { @apply rounded-xl bg-raised p-0 text-ink shadow-[0_16px_48px_-12px_rgb(0_0_0/0.45)]; &::backdrop { background: rgb(0 0 0 / 0.45); } }
+  .sheet[open] { animation: rise 260ms var(--ease-out); }
+  @media (width < 40rem) { .sheet { margin-bottom: calc(0.75rem + env(safe-area-inset-bottom)); } }
   .switch {
-    @apply relative inline-flex h-11 w-12 shrink-0 cursor-pointer appearance-none items-center;
-    &::before { content: ''; @apply h-6.5 w-full rounded-full border border-edge bg-sunken; transition: background-color 140ms, border-color 140ms; }
-    &::after { content: ''; @apply absolute left-1 size-4.5 rounded-full bg-edge; transition: transform 180ms var(--ease-out), background-color 140ms; }
-    &:checked::before { @apply border-accent bg-accent; }
-    &:checked::after { @apply bg-onaccent; transform: translateX(1.375rem); }
+    @apply relative inline-flex h-11 w-13 shrink-0 cursor-pointer appearance-none items-center;
+    &::before { content: ''; @apply h-8 w-full rounded-full bg-edge; transition: background-color 180ms; }
+    &::after { content: ''; @apply absolute left-0.5 size-7 rounded-full bg-white shadow-[0_2px_5px_rgb(0_0_0/0.25)]; transition: transform 220ms var(--ease-out); }
+    &:checked::before { background: light-dark(oklch(56% 0.15 152), oklch(62% 0.17 152)); }
+    &:checked::after { transform: translateX(1.25rem); }
     &:disabled { @apply cursor-not-allowed opacity-55; }
   }
 }
 
+@keyframes rise { from { opacity: 0; transform: translateY(1rem); } }
 @keyframes bone { from { opacity: 0.5; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {

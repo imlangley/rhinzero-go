@@ -1,12 +1,14 @@
 package panel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/config"
@@ -41,7 +43,24 @@ func (s *Server) tools() (Tools, error) {
 
 func (s *Server) systemRoutes(mux *http.ServeMux) {
 	s.storageRoutes(mux)
-	s.get(mux, "/env", func(*http.Request) (any, error) { return config.DescribeEnv(os.LookupEnv), nil })
+	ownEnv := s.path(config.EnvOverridesPath)
+	s.get(mux, "/env", func(*http.Request) (any, error) { return config.EditableEnv(ownEnv) })
+	s.change(mux, "PUT /env/{name}", "env.change", func(r *http.Request) (any, error) {
+		var body struct {
+			Value string `json:"value"`
+		}
+		if err := decode(r, &body); err != nil {
+			return nil, err
+		}
+		n := noteOf(r)
+		n.target, n.after = r.PathValue("name"), cmp.Or(strings.TrimSpace(body.Value), "ikut .env")
+		before, err := config.SaveEnvOverride(ownEnv, n.target, body.Value)
+		n.before = cmp.Or(before, "ikut .env")
+		if errors.Is(err, config.ErrEnvValue) {
+			return nil, badRequest("Setelan ini tidak bisa diisi seperti itu.")
+		}
+		return true, err
+	})
 
 	s.get(mux, "/downloads", func(r *http.Request) (any, error) {
 		sites, err := s.stats.daily(r.Context(), store.MetricDownload, siteDays)
@@ -83,7 +102,7 @@ func (s *Server) systemRoutes(mux *http.ServeMux) {
 		return out, nil
 	})
 	for _, name := range toolNames {
-		s.change(mux, "POST /tools/"+name+"/update", "tool.update", "", func(r *http.Request) (any, error) {
+		s.change(mux, "POST /tools/"+name+"/update", "tool.update", func(r *http.Request) (any, error) {
 			tools, err := s.tools()
 			if err != nil {
 				return nil, err
@@ -103,7 +122,7 @@ func (s *Server) systemRoutes(mux *http.ServeMux) {
 		})
 	}
 
-	s.change(mux, "PUT /cookies/{name}", "cookie.replace", "", func(r *http.Request) (any, error) {
+	s.change(mux, "PUT /cookies/{name}", "cookie.replace", func(r *http.Request) (any, error) {
 		name := r.PathValue("name")
 		noteOf(r).target = name
 		data, err := s.upload(r, download.MaxCookieFile)
@@ -119,7 +138,7 @@ func (s *Server) systemRoutes(mux *http.ServeMux) {
 		}
 		return map[string]int{"rows": rows}, err
 	})
-	s.change(mux, "DELETE /cookies/{name}", "cookie.delete", wordDelete, func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /cookies/{name}", "cookie.delete", func(r *http.Request) (any, error) {
 		noteOf(r).target = r.PathValue("name")
 		err := download.DeleteCookieFile(s.opts.Root, r.PathValue("name"))
 		if errors.Is(err, fs.ErrNotExist) {

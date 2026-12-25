@@ -28,7 +28,7 @@
     if (!file) return;
     const form = new FormData();
     form.set('file', file);
-    await act({ title: 'Ganti foto profil bot?', detail: `Semua orang langsung melihat foto baru: ${file.name}.`, label: 'Ganti foto', done: 'Foto profil diganti.', run: async (o) => {
+    await act({ label: 'Ganti foto', done: 'Foto profil diganti.', run: async (o) => {
       uploading = true;
       try { await send('POST', '/bot-photo', form, o); } finally { uploading = false; }
     } });
@@ -36,11 +36,11 @@
   async function addOwner(e: SubmitEvent) {
     e.preventDefault();
     const number = ownerNumber.trim();
-    if (await act({ title: `Jadikan ${number} owner?`, detail: 'Owner bisa mengubah semua setelan bot dan memakai semua perintah tanpa batas.', label: 'Jadikan owner', word: 'OWNER', done: 'Owner ditambah.', run: (o) => send('POST', '/owners', { number }, o) })) ownerNumber = '';
+    if (await act({ title: `Jadikan ${number} owner?`, detail: 'Owner bisa mengubah semua setelan bot dan memakai semua perintah tanpa batas.', label: 'Jadikan owner', done: 'Owner ditambah.', run: (o) => send('POST', '/owners', { number }, o) })) ownerNumber = '';
     await page.reload();
   }
   async function dropOwner(o: Settings['owners'][number]) {
-    await act({ title: `Hapus owner ${o.number}?`, detail: 'Nomor ini kembali jadi user biasa.', label: 'Hapus owner', word: 'OWNER', done: 'Owner dihapus.', run: (opts) => send('DELETE', `/owners/${o.id}`, undefined, opts) });
+    await act({ label: 'Hapus owner', danger: true, done: 'Owner dihapus.', run: (opts) => send('DELETE', `/owners/${o.id}`, undefined, opts) });
     await page.reload();
   }
 </script>

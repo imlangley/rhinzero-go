@@ -2,6 +2,7 @@ const zone = 'Asia/Jakarta';
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: zone });
 const dayTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: zone });
 const full = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: zone });
+const longDay = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: zone });
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: zone });
 const digits = new Intl.NumberFormat('id-ID');
 
@@ -42,3 +43,17 @@ export function bytes(n: number): string {
 
 /** Sorts names the way people count: "Kelas 2" before "Kelas 10". */
 export const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'id', { numeric: true });
+
+export const clockOf = (ms: number) => clock.format(ms);
+
+/** The heading over one day of a chat: "Hari ini", "Kemarin", "24 Desember 2026". */
+export function dayName(ms: number, now = Date.now()): string {
+  const day = dayKey.format(ms);
+  if (day === dayKey.format(now)) return 'Hari ini';
+  if (day === dayKey.format(now - 86_400_000)) return 'Kemarin';
+  return longDay.format(ms);
+}
+
+/** Up to two first letters for an avatar, "" when the name has none. */
+export const initials = (name: string) =>
+  name.split(/\s+/).map((w) => /[\p{L}\p{N}]/u.exec(w)?.[0] ?? '').join('').replace(/^(.)(.).*$/u, '$1$2').toUpperCase();

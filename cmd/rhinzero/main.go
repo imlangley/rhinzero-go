@@ -51,6 +51,10 @@ func run(args []string) error {
 	if err := config.LoadDotEnvFile(*envFile); err != nil {
 		return fmt.Errorf("env-file: %w", err)
 	}
+	// The panel's own settings win over .env. A damaged file must not stop the bot.
+	if err := config.ApplyEnvOverrides(config.EnvOverridesPath); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: panel settings are ignored:", err)
+	}
 	env := config.LoadEnv(os.LookupEnv)
 	if err := env.Validate(); err != nil {
 		return err

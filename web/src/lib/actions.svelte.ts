@@ -1,13 +1,11 @@
-import { ApiError, newKey, send, type CallOptions } from './api.ts';
+import { ApiError, newKey, type CallOptions } from './api.ts';
 
 export interface Action {
-  /** A question naming what is changed. Without it the action runs at once. */
+  /** A question, only for what cannot be undone or reaches many people. */
   title?: string;
   /** What happens to whom. */
   detail?: string;
   label: string;
-  /** Word to type before an irreversible action. */
-  word?: string;
   danger?: boolean;
   done: string;
   run: (opts: CallOptions) => Promise<unknown>;
@@ -47,6 +45,11 @@ export function finished(a: Action) {
   });
 }
 
+/** Sends a long list in parts the server accepts. Each part has its own key. */
+export async function inParts(list: string[], o: CallOptions, one: (part: string[], o: CallOptions) => Promise<unknown>) {
+  for (let i = 0; i < list.length; i += 200) await one(list.slice(i, i + 200), { ...o, key: `${o.key ?? newKey()}-${i}` });
+}
+
 /** Runs an action, asking first when it has a title. Resolves to whether it ran. */
 export async function act(a: Action): Promise<boolean> {
   if (a.title) return new Promise((finish) => (ui.ask = { ...a, finish }));
@@ -59,5 +62,3 @@ export async function act(a: Action): Promise<boolean> {
     return false;
   }
 }
-
-export const confirmPassword = (password: string) => send('POST', '/session/confirm', { password });

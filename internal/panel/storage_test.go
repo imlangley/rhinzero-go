@@ -35,10 +35,6 @@ func write(t *testing.T, path string, size int, age time.Duration) {
 	}
 }
 
-func confirmed(word string) func(*http.Request) {
-	return func(r *http.Request) { r.Header.Set(confirmHeader, word) }
-}
-
 func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 	c := newPanel(t, nil).signIn()
 	root := c.s.opts.Root
@@ -61,13 +57,13 @@ func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 		}
 		return items, list
 	}
-	clean := func(area, word string, items []storedItem) (int, string) {
+	clean := func(area string, items []storedItem) (int, string) {
 		t.Helper()
 		raw, err := json.Marshal(map[string]any{"items": items})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c.call("POST", "/api/v1/storage/"+area+"/clean", string(raw), nil, confirmed(word))
+		return c.call("POST", "/api/v1/storage/"+area+"/clean", string(raw), nil, nil)
 	}
 	old, list := names("releases")
 	if !slices.Equal(list, []string{"update-2", "update-1"}) {
@@ -76,18 +72,15 @@ func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 	if _, list := names("temp"); !slices.Equal(list, []string{"old.mp4"}) {
 		t.Fatalf("temp = %v", list)
 	}
-	if code, name := clean("releases", "", old); code != 400 || name != "confirm_word" {
-		t.Fatalf("no word = %d %s", code, name)
-	}
 	for _, bad := range []storedItem{{Name: "update-5", Bytes: 100}, {Name: "../.auth"}, {Name: "session.sqlite"}, {Name: "update-1", Bytes: 1, At: old[1].At}} {
-		if code, name := clean("releases", "HAPUS", []storedItem{old[0], bad}); code != 409 {
+		if code, name := clean("releases", []storedItem{old[0], bad}); code != 409 {
 			t.Fatalf("%+v = %d %s", bad, code, name)
 		}
 	}
 	if _, list := names("releases"); len(list) != 2 {
 		t.Fatalf("a refused cleanup deleted something: %v", list)
 	}
-	if code, name := clean("releases", "HAPUS", old[:1]); code != 200 {
+	if code, name := clean("releases", old[:1]); code != 200 {
 		t.Fatalf("clean = %d %s", code, name)
 	}
 	left, err := os.ReadDir(filepath.Join(root, ".backups"))
@@ -95,7 +88,7 @@ func TestCleanupDeletesExactlyTheListedItems(t *testing.T) {
 		t.Fatalf("left = %v, %v", left, err)
 	}
 	for _, area := range []string{"session", "data", "tools", "files", "unknown:misteri"} {
-		if code, _ := c.call("POST", "/api/v1/storage/"+area+"/clean", `{"items":[{"name":"x"}]}`, nil, confirmed("HAPUS")); code != 404 {
+		if code, _ := c.call("POST", "/api/v1/storage/"+area+"/clean", `{"items":[{"name":"x"}]}`, nil, nil); code != 404 {
 			t.Fatalf("%s can be cleaned: %d", area, code)
 		}
 	}
@@ -135,10 +128,7 @@ func TestBackupIsAWorkingCopyBehindThePassword(t *testing.T) {
 		t.Fatalf("copy = %q, %d users, %v", check, users, err)
 	}
 	var link string
-	if code, e := c.call("POST", "/api/v1/backups/"+name+"/open", "", &link, nil); code != 400 || e != "confirm_word" {
-		t.Fatalf("open without a word = %d %s", code, e)
-	}
-	if code, _ := c.call("POST", "/api/v1/backups/"+name+"/open", "", &link, confirmed("UNDUH")); code != 200 {
+	if code, _ := c.call("POST", "/api/v1/backups/"+name+"/open", "", &link, nil); code != 200 {
 		t.Fatalf("open = %d", code)
 	}
 	res := c.request("GET", link, "", nil)
@@ -154,12 +144,12 @@ func TestBackupIsAWorkingCopyBehindThePassword(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"..%2f..%2fapp.sqlite", "app.sqlite"} {
-		if code, _ := c.call("DELETE", "/api/v1/backups/"+bad, "", nil, confirmed("HAPUS")); code != 404 {
+		if code, _ := c.call("DELETE", "/api/v1/backups/"+bad, "", nil, nil); code != 404 {
 			t.Fatalf("delete %s = %d", bad, code)
 		}
 	}
 	_ = db.Close() // Windows keeps an open file
-	if code, _ := c.call("DELETE", "/api/v1/backups/"+name, "", nil, confirmed("HAPUS")); code != 200 {
+	if code, _ := c.call("DELETE", "/api/v1/backups/"+name, "", nil, nil); code != 200 {
 		t.Fatalf("delete = %d", code)
 	}
 }

@@ -109,6 +109,28 @@ func (s *Server) stickerRoutes(mux *http.ServeMux) {
 		return map[string]any{"items": list, "total": len(items), "pageSize": stickerPage, "counts": counts, "bytes": bytes,
 			"name": meta.Name, "publisher": meta.Publisher}, nil
 	})
+	// Everything behind one filter, to choose it all at once.
+	s.get(mux, "/sticker-choices", func(r *http.Request) (any, error) {
+		_, store, err := s.stickers()
+		if err != nil {
+			return nil, err
+		}
+		keep, ok := stickerKinds[r.URL.Query().Get("kind")]
+		if !ok {
+			return nil, badRequest("Saringan itu tidak ada.")
+		}
+		items, err := store.Items(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		off := map[string]bool{}
+		for _, i := range items {
+			if v := stickerView(i); keep(i) && !v.Locked {
+				off[v.Hash] = v.Off
+			}
+		}
+		return off, nil
+	})
 	s.file(mux, "/stickers/{hash}", func(r *http.Request) (string, []byte, error) {
 		_, store, err := s.stickers()
 		if err != nil {
@@ -135,15 +157,15 @@ func (s *Server) stickerRoutes(mux *http.ServeMux) {
 		return "image/webp", raw, stickerFailure(err)
 	})
 	s.get(mux, "/sticker-twins", s.stickerTwins)
-	s.change(mux, "POST /stickers", "sticker.add", "", s.addSticker)
+	s.change(mux, "POST /stickers", "sticker.add", s.addSticker)
 	for path, off := range map[string]bool{"off": true, "on": false} {
-		s.change(mux, "POST /sticker-bulk/"+path, "sticker.bulk_"+path, "", func(r *http.Request) (any, error) {
+		s.change(mux, "POST /sticker-bulk/"+path, "sticker.bulk_"+path, func(r *http.Request) (any, error) {
 			return s.eachSticker(r, func(ctx context.Context, store *pack.Store, hash string) error { return store.SetOff(ctx, hash, off) })
 		})
 	}
-	s.change(mux, "POST /sticker-bulk/delete", "sticker.bulk_delete", wordDelete, func(r *http.Request) (any, error) {
+	s.change(mux, "POST /sticker-bulk/delete", "sticker.bulk_delete", func(r *http.Request) (any, error) {
 		return s.eachSticker(r, func(ctx context.Context, store *pack.Store, hash string) error {
-			// Deleting needs "off" first; the typed word covers both steps here.
+			// Deleting needs "off" first; the owner chose to delete, so both happen here.
 			if err := store.SetOff(ctx, hash, true); err != nil {
 				return err
 			}
@@ -151,7 +173,7 @@ func (s *Server) stickerRoutes(mux *http.ServeMux) {
 		})
 	})
 	for path, off := range map[string]bool{"off": true, "on": false} {
-		s.change(mux, "POST /stickers/{hash}/"+path, "sticker."+path, "", func(r *http.Request) (any, error) {
+		s.change(mux, "POST /stickers/{hash}/"+path, "sticker."+path, func(r *http.Request) (any, error) {
 			_, store, err := s.stickers()
 			if err != nil {
 				return nil, err
@@ -161,7 +183,7 @@ func (s *Server) stickerRoutes(mux *http.ServeMux) {
 			return true, stickerFailure(store.SetOff(r.Context(), hash, off))
 		})
 	}
-	s.change(mux, "DELETE /stickers/{hash}", "sticker.delete", wordDelete, func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /stickers/{hash}", "sticker.delete", func(r *http.Request) (any, error) {
 		_, store, err := s.stickers()
 		if err != nil {
 			return nil, err
@@ -175,7 +197,7 @@ func (s *Server) stickerRoutes(mux *http.ServeMux) {
 		}
 		return true, nil
 	})
-	s.change(mux, "PUT /sticker-pack", "sticker.pack", "", func(r *http.Request) (any, error) {
+	s.change(mux, "PUT /sticker-pack", "sticker.pack", func(r *http.Request) (any, error) {
 		_, store, err := s.stickers()
 		if err != nil {
 			return nil, err

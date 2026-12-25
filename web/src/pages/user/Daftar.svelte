@@ -5,6 +5,7 @@
   import { resource } from '../../lib/resource.svelte.ts';
   import { param } from '../../lib/router.svelte.ts';
   import type { Result, User } from '../../lib/types.ts';
+  import Avatar from '../../ui/Avatar.svelte';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
   import Pick from '../../ui/Pick.svelte';
@@ -56,7 +57,7 @@
   {#snippet tools()}<a class="btn" href="/user/kredit">Riwayat kredit</a><button class="btn" onclick={() => (picking ? stop() : (picking = true))}>{picking ? 'Selesai memilih' : 'Pilih banyak'}</button>{/snippet}
   <div class="mb-4 flex flex-col gap-2 lg:flex-row">
     <Search label="Cari nama atau nomor" value={text} onsearch={(t) => (text = t)} />
-    <div class="flex gap-2">
+    <div class="flex flex-wrap gap-2 lg:flex-nowrap">
       <Pick label="Paket" name="paket" options={[['', 'Semua paket'], ['free', 'Free'], ['lite', 'Lite'], ['plus', 'Plus'], ['pro', 'Pro'], ['vip', 'VIP']]} />
       <Pick label="Tampilkan" name="tampil" options={[['', 'Semua user'], ['banned', 'Diblokir'], ['idle', 'Diam 30 hari'], ['ending', 'Paket hampir habis']]} />
       <Pick label="Urutkan" name="urut" options={[['', 'Terakhir aktif'], ['credits', 'Kredit tetap'], ['xp', 'XP'], ['name', 'Nama']]} />
@@ -74,7 +75,7 @@
         <ul class="rows">
           {#each page.list as u (u.id)}
             {#snippet cells()}
-              <span class="min-w-0"><span class="block truncate font-medium">{u.name || 'Tanpa nama'}</span><span class="block text-soft">{u.number}</span></span>
+              <span class="flex min-w-0 items-center gap-3"><Avatar name={u.name} /><span class="min-w-0"><span class="block truncate font-medium">{u.name || 'Tanpa nama'}</span><span class="block text-soft">{u.number}</span></span></span>
               <span class="max-md:text-right">{#if u.bannedUntil}<span class="tag tag-bad">diblokir</span>{:else}{u.plan}{/if}</span>
               <span class="max-md:hidden">{u.unlimited ? 'tanpa batas' : `sisa ${number(u.remaining)} dari ${number(u.limit)}`}</span>
               <span class="max-md:hidden">{number(u.credits)} kredit tetap</span>

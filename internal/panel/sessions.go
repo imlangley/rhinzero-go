@@ -49,7 +49,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	now, device := time.Now(), deviceName(r.UserAgent())
 	sess := store.PanelSession{TokenHash: tokenHash(token), AuthTag: s.auth.tag, Login: login, Device: device,
-		CreatedAt: now.UnixMilli(), LastSeenAt: now.UnixMilli(), ConfirmedAt: now.UnixMilli()}
+		CreatedAt: now.UnixMilli(), LastSeenAt: now.UnixMilli()}
 	if err := s.opts.DB.CreatePanelSession(r.Context(), sess); err != nil {
 		s.writeError(w, r, err)
 		return
@@ -87,18 +87,6 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 		}
 		return out, nil
 	})
-	mux.HandleFunc("POST /api/v1/session/confirm", func(w http.ResponseWriter, r *http.Request) {
-		sess := sessionOf(r)
-		if err := s.verify(r, sess.Login); err != nil {
-			s.writeError(w, r, err)
-			return
-		}
-		if err := s.opts.DB.TouchPanelSession(r.Context(), sess.TokenHash, time.Now(), true); err != nil {
-			s.writeError(w, r, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": true})
-	})
 	mux.HandleFunc("DELETE /api/v1/session", func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionOf(r)
 		if err := s.opts.DB.DeletePanelSession(r.Context(), sess.TokenHash); err != nil {
@@ -109,7 +97,7 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 		http.SetCookie(w, s.auth.sessionCookie("", -1))
 		writeJSON(w, http.StatusOK, map[string]any{"data": true})
 	})
-	s.change(mux, "DELETE /sessions/{id}", actionLogout, "", func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /sessions/{id}", actionLogout, func(r *http.Request) (any, error) {
 		n := noteOf(r)
 		n.target = sessionOf(r).Login
 		if r.PathValue("id") == "all" {

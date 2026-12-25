@@ -206,7 +206,7 @@ func TestPanelSessionCookieAndExpiry(t *testing.T) {
 	if _, err := db.GetPanelSession(t.Context(), hash, c.s.auth.tag, now.Add(store.PanelSessionIdle+time.Minute)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("idle session: %v", err)
 	}
-	if err := db.TouchPanelSession(t.Context(), hash, now.Add(store.PanelSessionMax), false); err != nil {
+	if err := db.TouchPanelSession(t.Context(), hash, now.Add(store.PanelSessionMax)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.GetPanelSession(t.Context(), hash, c.s.auth.tag, now.Add(store.PanelSessionMax+time.Minute)); !errors.Is(err, store.ErrNotFound) {
@@ -272,12 +272,11 @@ func TestPanelChangeRunsOnceAndSurvivesPanic(t *testing.T) {
 	c := newPanel(t, nil).signIn()
 	runs := 0
 	mux := http.NewServeMux()
-	c.s.change(mux, "POST /once", "test.once", "", func(r *http.Request) (any, error) {
+	c.s.change(mux, "POST /once", "test.once", func(r *http.Request) (any, error) {
 		runs++
 		noteOf(r).after = "done"
 		return runs, nil
 	})
-	c.s.change(mux, "POST /danger", "test.danger", "HAPUS", func(*http.Request) (any, error) { return true, nil })
 	c.s.get(mux, "/panic", func(*http.Request) (any, error) { panic("boom") })
 	c.s.handler = c.s.guard(c.s.signedIn(mux))
 
@@ -296,20 +295,6 @@ func TestPanelChangeRunsOnceAndSurvivesPanic(t *testing.T) {
 		t.Fatalf("panic = %d %q", got, code)
 	}
 
-	if got, code := c.call("POST", "/api/v1/danger", "", nil, nil); got != 400 || code != "confirm_word" {
-		t.Fatalf("no word = %d %q", got, code)
-	}
-	word := func(r *http.Request) { r.Header.Set(confirmHeader, "HAPUS") }
-	if got, code := c.call("POST", "/api/v1/danger", "", nil, word); got != 200 {
-		t.Fatalf("fresh password = %d %q", got, code)
-	}
-	old := time.Now().Add(-confirmWindow - time.Minute)
-	if err := c.s.opts.DB.TouchPanelSession(t.Context(), tokenHash(c.cookie.Value), old, true); err != nil {
-		t.Fatal(err)
-	}
-	if got, code := c.call("POST", "/api/v1/danger", "", nil, word); got != 403 || code != "confirm_password" {
-		t.Fatalf("old password entry = %d %q", got, code)
-	}
 }
 
 func TestOverviewNamesProblems(t *testing.T) {

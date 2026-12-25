@@ -37,7 +37,7 @@
       {#if d.words.length}
         <input class="field mb-3" type="search" aria-label="Cari kata" placeholder="Cari kata" bind:value={find} />
         <ul class="flex flex-wrap gap-2">
-          {#each list as word (word)}<li class="inline-flex max-w-full items-center rounded-md bg-sunken pl-3"><span class="min-w-0 truncate">{word}</span><button class="flex min-h-11 min-w-11 items-center justify-center text-soft hover:text-bad" aria-label="Hapus {word}" onclick={() => drop(word)}><Icon name="close" size={16} /></button></li>{/each}
+          {#each list as word (word)}<li class="inline-flex max-w-full items-center rounded-full bg-fill pl-4"><span class="min-w-0 truncate">{word}</span><button class="flex min-h-11 min-w-11 items-center justify-center text-soft hover:text-bad" aria-label="Hapus {word}" onclick={() => drop(word)}><Icon name="close" size={16} /></button></li>{/each}
         </ul>
         {#if !list.length}<p class="text-soft">Tidak ada kata yang cocok.</p>{/if}
       {/if}

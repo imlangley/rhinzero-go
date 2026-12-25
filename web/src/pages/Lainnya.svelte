@@ -15,7 +15,7 @@
 <Page title="Lainnya">
   <ul class="rows">
     {#each items as m (m.path)}
-      <li><a class="row" href={m.path}><span class="text-soft"><Icon name={m.icon} /></span><span class="min-w-0 grow"><span class="block font-medium">{m.name}</span><span class="block text-soft">{m.about}</span></span><Icon name="next" /></a></li>
+      <li><a class="row" href={m.path}><span class="flex size-10 shrink-0 items-center justify-center rounded-[0.75rem] bg-tint text-accent"><Icon name={m.icon} /></span><span class="min-w-0 grow"><span class="block font-medium">{m.name}</span><span class="block text-soft">{m.about}</span></span><span class="text-soft"><Icon name="next" size={18} /></span></a></li>
     {/each}
   </ul>
 </Page>

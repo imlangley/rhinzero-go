@@ -15,7 +15,7 @@
   let timer = 0;
 
   const pages: Hit[] = [
-    ...[['Beranda', '/'], ['User', '/user'], ['Riwayat kredit', '/user/kredit'], ['Grup', '/grup'], ['Stiker', '/konten'], ['Balasan otomatis', '/konten?bagian=balasan'], ['Kata terlarang', '/konten?bagian=kata'], ['Audio sambutan', '/konten?bagian=audio'], ['Menu bot', '/konten?bagian=menu'], ['Siaran', '/siaran'], ['Draf dan jadwal siaran', '/siaran?bagian=simpanan'], ['Jadwal', '/jadwal'], ['Laporan', '/laporan'], ['Stiker kembar', '/konten?jenis=kembar'], ['AI', '/ai'], ['Ingatan AI per chat', '/ai/ingatan']].map(([name, to]) => ({ kind: 'Halaman', name: name!, to: to! })),
+    ...[['Beranda', '/'], ['User', '/user'], ['Riwayat kredit', '/user/kredit'], ['Grup', '/grup'], ['Chat', '/chat'], ['Stiker', '/konten'], ['Balasan otomatis', '/konten?bagian=balasan'], ['Kata terlarang', '/konten?bagian=kata'], ['Audio sambutan', '/konten?bagian=audio'], ['Menu bot', '/konten?bagian=menu'], ['Siaran', '/siaran'], ['Draf dan jadwal siaran', '/siaran?bagian=simpanan'], ['Jadwal', '/jadwal'], ['Laporan', '/laporan'], ['Stiker kembar', '/konten?jenis=kembar'], ['AI', '/ai'], ['Ingatan AI per chat', '/ai/ingatan']].map(([name, to]) => ({ kind: 'Halaman', name: name!, to: to! })),
     ...menu.map((m) => ({ kind: 'Halaman', name: m.name, about: m.about, to: m.path })),
   ];
   const hits = $derived.by(() => {
@@ -70,7 +70,7 @@
 <svelte:window onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!dialog?.open) open(); } }} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -- arrow keys only add to Tab -->
-<dialog bind:this={dialog} class="mt-[12vh] mb-auto w-[min(36rem,calc(100vw-1.5rem))] rounded-lg border border-line bg-raised p-0 text-ink shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)] backdrop:bg-black/45" aria-label="Cari cepat" onkeydown={keys}>
+<dialog bind:this={dialog} class="mt-[12vh] mb-auto w-[min(36rem,calc(100vw-1.5rem))] sheet" aria-label="Cari cepat" onkeydown={keys}>
   <form class="flex items-center gap-2 border-b border-line p-2" onsubmit={(e) => { e.preventDefault(); if (hits[0]) pick(hits[0]); }}>
     <span class="pl-2 text-soft"><Icon name="search" /></span>
     <input class="min-h-11 min-w-0 grow bg-transparent text-base outline-none placeholder:text-soft" type="search" aria-label="Cari halaman, user, grup, perintah, atau setelan" placeholder="Cari user, grup, perintah, setelan" bind:value={text} oninput={typed} autocomplete="off" spellcheck="false" />

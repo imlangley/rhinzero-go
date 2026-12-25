@@ -94,8 +94,30 @@ type RuntimeCfg struct {
 	// OwnerAlerts sends trouble found by the web panel to the first owner; nil
 	// means on.
 	OwnerAlerts *bool `json:"owner_alerts,omitempty"`
+	// Prices replaces built-in prices one by one; see credits.SetPrices.
+	Prices *PriceCfg `json:"prices,omitempty"`
 
 	extras map[string]json.RawMessage // keys inside "cfg" outside the known set
+}
+
+// PriceCfg holds only the prices the owner changed, by command, plan and
+// top-up key.
+type PriceCfg struct {
+	Commands map[string]int        `json:"commands,omitempty"`
+	Plans    map[string]PlanPrice  `json:"plans,omitempty"`
+	Topups   map[string]TopupPrice `json:"topups,omitempty"`
+}
+
+// PlanPrice is the 12-hour credit and the price in rupiah of a plan.
+type PlanPrice struct {
+	Limit int `json:"limit"`
+	Price int `json:"price"`
+}
+
+// TopupPrice is the credit and the price in rupiah of a top-up.
+type TopupPrice struct {
+	Credit int `json:"credit"`
+	Price  int `json:"price"`
 }
 
 // OfflineCfg mirrors owner.js cfg.offline; Time is Unix milliseconds.
@@ -222,7 +244,7 @@ var rootKnownKeys = map[string]bool{
 var cfgKnownKeys = map[string]bool{
 	"public": true, "ai_interactive": true, "autotyping": true, "autoreadsw": true,
 	"autoreadpc": true, "autoreadgc": true, "linkpreview": true, "welcome": true,
-	"batch_style": true, "owner_alerts": true, "prefixes": true, "ai_voice": true, "ai_config": true,
+	"batch_style": true, "owner_alerts": true, "prices": true, "prefixes": true, "ai_voice": true, "ai_config": true,
 	"ephemeral": true, "ephemeralGroup": true, "ephemeralPrivate": true,
 	"affinity_tiers": true, "menu": true,
 	// Typed in this struct (see the field comments above) — explicit so the

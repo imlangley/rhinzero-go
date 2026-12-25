@@ -4,6 +4,7 @@
   import { resource } from '../../lib/resource.svelte.ts';
   import { param } from '../../lib/router.svelte.ts';
   import type { Group, Result } from '../../lib/types.ts';
+  import Avatar from '../../ui/Avatar.svelte';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
   import Pick from '../../ui/Pick.svelte';
@@ -53,7 +54,7 @@
   {/snippet}
   <div class="mb-4 flex flex-col gap-2 lg:flex-row">
     <Search label="Cari nama grup" />
-    <div class="flex gap-2">
+    <div class="flex flex-wrap gap-2 lg:flex-nowrap">
       <Pick label="Tampilkan" name="tampil" options={[['', 'Semua grup'], ['admin', 'Bot jadi admin'], ['bukan', 'Bot bukan admin'], ['ai', 'AI otomatis nyala'], ['sepi', 'Sepi 7 hari']]} />
       <Pick label="Urutkan" name="urut" options={[['', 'Nama'], ['ramai', 'Paling ramai'], ['besar', 'Paling banyak anggota']]} />
     </div>
@@ -73,7 +74,7 @@
         <ul class="rows num">
           {#each shown as g (g.id)}
             {#snippet row()}
-              <span class="min-w-0 grow"><span class="block truncate font-medium">{g.name || 'Tanpa nama'}</span>
+              <Avatar name={g.name} group /><span class="min-w-0 grow"><span class="block truncate font-medium">{g.name || 'Tanpa nama'}</span>
                 <span class="block text-soft">{number(g.members)} anggota, {number(g.messages)} pesan 7 hari</span></span>
               {#if g.ai}<span class="tag">AI</span>{/if}
               {#if !g.botAdmin}<span class="tag max-sm:hidden">bukan admin</span>{/if}

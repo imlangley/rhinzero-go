@@ -19,7 +19,6 @@ const (
 type PanelSession struct {
 	TokenHash, AuthTag, Login, Device string
 	CreatedAt, LastSeenAt             int64
-	ConfirmedAt                       int64
 }
 
 // CreatePanelSession stores a new session.
@@ -28,18 +27,18 @@ func (db *DB) CreatePanelSession(ctx context.Context, s PanelSession) error {
 		if _, err := tx.Exec(`INSERT INTO panel_sessions
 			(token_hash, auth_tag, login, device, created_at, last_seen_at, confirmed_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			s.TokenHash, s.AuthTag, s.Login, s.Device, s.CreatedAt, s.LastSeenAt, s.ConfirmedAt); err != nil {
+			s.TokenHash, s.AuthTag, s.Login, s.Device, s.CreatedAt, s.LastSeenAt, s.CreatedAt); err != nil {
 			return fmt.Errorf("store: create panel session: %w", err)
 		}
 		return nil
 	})
 }
 
-const panelSessionCols = `token_hash, auth_tag, login, device, created_at, last_seen_at, confirmed_at`
+const panelSessionCols = `token_hash, auth_tag, login, device, created_at, last_seen_at`
 
 func scanPanelSession(row interface{ Scan(...any) error }) (PanelSession, error) {
 	var s PanelSession
-	err := row.Scan(&s.TokenHash, &s.AuthTag, &s.Login, &s.Device, &s.CreatedAt, &s.LastSeenAt, &s.ConfirmedAt)
+	err := row.Scan(&s.TokenHash, &s.AuthTag, &s.Login, &s.Device, &s.CreatedAt, &s.LastSeenAt)
 	return s, err
 }
 
@@ -58,17 +57,10 @@ func (db *DB) GetPanelSession(ctx context.Context, tokenHash, authTag string, no
 	return s, nil
 }
 
-// TouchPanelSession moves the idle deadline; confirmed also restarts the
-// window in which irreversible actions need no new password.
-func (db *DB) TouchPanelSession(ctx context.Context, tokenHash string, now time.Time, confirmed bool) error {
-	q := `UPDATE panel_sessions SET last_seen_at = ? WHERE token_hash = ?`
-	args := []any{now.UnixMilli(), tokenHash}
-	if confirmed {
-		q = `UPDATE panel_sessions SET last_seen_at = ?, confirmed_at = ? WHERE token_hash = ?`
-		args = []any{now.UnixMilli(), now.UnixMilli(), tokenHash}
-	}
+// TouchPanelSession moves the idle deadline.
+func (db *DB) TouchPanelSession(ctx context.Context, tokenHash string, now time.Time) error {
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(q, args...); err != nil {
+		if _, err := tx.Exec(`UPDATE panel_sessions SET last_seen_at = ? WHERE token_hash = ?`, now.UnixMilli(), tokenHash); err != nil {
 			return fmt.Errorf("store: touch panel session: %w", err)
 		}
 		return nil

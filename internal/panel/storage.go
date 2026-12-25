@@ -28,8 +28,6 @@ const (
 // cleaned; every other folder is shown as unknown and never touched.
 type area struct {
 	id, dir, label, hint string
-	// word is the confirmation word, "" for a cleanup that loses nothing.
-	word string
 	// clean picks what may go from the folder's entries, newest first.
 	clean func(entries []storedItem) []storedItem
 }
@@ -47,7 +45,6 @@ type areaView struct {
 	Bytes     int64  `json:"bytes"`
 	Files     int    `json:"files"`
 	Cleanable bool   `json:"cleanable"`
-	Word      string `json:"word"`
 	Known     bool   `json:"known"`
 	Closed    bool   `json:"closed"` // the bot may not read it
 }
@@ -74,9 +71,9 @@ func (s *Server) areas() []area {
 	return []area{
 		{id: "session", dir: s.inside(cmp.Or(s.opts.Env.AuthDir, ".auth")), label: "Database dan sesi WhatsApp", hint: "Tidak pernah dihapus dari panel."},
 		{id: "data", dir: "data", label: "Stiker dan data bot", hint: "Stiker dihapus lewat halaman Stiker."},
-		{id: "releases", dir: ".backups", label: "Cadangan rilis", hint: "Tiga yang terbaru selalu disisakan.", word: wordDelete,
+		{id: "releases", dir: ".backups", label: "Cadangan rilis", hint: "Tiga yang terbaru selalu disisakan.",
 			clean: func(entries []storedItem) []storedItem { return entries[min(keepRelease, len(entries)):] }},
-		{id: "updates", dir: ".updates", label: "Sisa pembaruan", hint: "File program dari rilis yang sudah terpasang.", word: wordDelete, clean: olderThan(stagedAge)},
+		{id: "updates", dir: ".updates", label: "Sisa pembaruan", hint: "File program dari rilis yang sudah terpasang.", clean: olderThan(stagedAge)},
 		temp,
 		{id: "tools", dir: ".bin", label: "Program unduhan", hint: "Dipakai untuk mengunduh dan mengolah media."},
 		{id: "cookies", dir: ".cookies", label: "Cookie unduhan", hint: "Diatur lewat halaman Unduhan."},
@@ -206,7 +203,7 @@ func (s *Server) countStorage(ctx context.Context) (storageView, error) {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		out.Areas = append(out.Areas, areaView{ID: a.id, Label: a.label, Hint: a.hint, Bytes: it.Bytes, Files: files, Word: a.word,
+		out.Areas = append(out.Areas, areaView{ID: a.id, Label: a.label, Hint: a.hint, Bytes: it.Bytes, Files: files,
 			Known: true, Cleanable: a.clean != nil && err == nil, Closed: err != nil})
 	}
 	entries, err := os.ReadDir(s.opts.Root)
@@ -264,7 +261,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 			continue
 		}
 		s.get(mux, "/storage/"+a.id, func(r *http.Request) (any, error) { return s.candidates(r.Context(), a) })
-		s.change(mux, "POST /storage/"+a.id+"/clean", "storage.clean", a.word, func(r *http.Request) (any, error) {
+		s.change(mux, "POST /storage/"+a.id+"/clean", "storage.clean", func(r *http.Request) (any, error) {
 			var body struct {
 				Items []storedItem `json:"items"`
 			}
@@ -285,7 +282,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		items, err := s.backups(r.Context())
 		return map[string]any{"items": items, "max": maxBackups}, err
 	})
-	s.change(mux, "POST /backups", "backup.create", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /backups", "backup.create", func(r *http.Request) (any, error) {
 		if !s.backingUp.TryLock() {
 			return nil, conflict("busy", "Cadangan lain sedang dibuat.")
 		}
@@ -305,9 +302,9 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		noteOf(r).target = name
 		return name, s.opts.DB.Backup(r.Context(), filepath.Join(s.path(backupDir), name))
 	})
-	// The copy holds private chats, so a download needs the password again and
-	// leaves a record; its address works for two minutes.
-	s.change(mux, "POST /backups/{name}/open", "view.backup", "UNDUH", func(r *http.Request) (any, error) {
+	// The copy holds private chats, so a download leaves a record; its address
+	// works for two minutes.
+	s.change(mux, "POST /backups/{name}/open", "view.backup", func(r *http.Request) (any, error) {
 		name, err := s.backup(r)
 		if err != nil {
 			return nil, err
@@ -316,7 +313,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		return fmt.Sprintf("/api/v1/backup-files/%s", s.auth.sealFor(ticketFor(r), fmt.Sprintf("%d\n%s", until, name))), nil
 	})
 	mux.HandleFunc("GET /api/v1/backup-files/{ticket}", s.sendBackup)
-	s.change(mux, "DELETE /backups/{name}", "backup.delete", wordDelete, func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /backups/{name}", "backup.delete", func(r *http.Request) (any, error) {
 		name, err := s.backup(r)
 		if err != nil {
 			return nil, err
@@ -343,7 +340,7 @@ func (s *Server) backup(r *http.Request) (string, error) {
 	return name, nil
 }
 
-// ticketFor ties a download link to the browser that typed the word for it.
+// ticketFor ties a download link to the browser that asked for it.
 func ticketFor(r *http.Request) string { return "backup " + sessionOf(r).TokenHash }
 
 func (s *Server) sendBackup(w http.ResponseWriter, r *http.Request) {

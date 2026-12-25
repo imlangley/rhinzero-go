@@ -454,7 +454,7 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 			// assigning it would hand out unlimited credit for free.
 			return replyText(ctx, cc, "plan owner ga bisa di-set lewat perintah ini \npilihan: "+planKeyList())
 		}
-		info, ok := credits.Plans[plan]
+		info, ok := credits.CurrentPlans()[plan]
 		if !ok {
 			return replyText(ctx, cc, "plan ga valid. pilihan: "+planKeyList())
 		}

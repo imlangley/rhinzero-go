@@ -3,7 +3,6 @@ package panel
 import (
 	"context"
 	"io"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,20 +91,16 @@ func itoa(n uint64) string {
 func TestOwnerListKeepsOneOwner(t *testing.T) {
 	c := newPanel(t, withConfig(t)).signIn()
 	attachDeps(t, c, nil)
-	word := func(r *http.Request) { r.Header.Set(confirmHeader, "OWNER") }
-	if code, _ := c.call("POST", "/api/v1/owners", `{"number":"6281200000001"}`, nil, nil); code != 400 {
-		t.Fatalf("without the word = %d", code)
-	}
-	if code, _ := c.call("DELETE", "/api/v1/owners/"+c.s.auth.seal(ownerJID), "", nil, word); code != 400 {
+	if code, _ := c.call("DELETE", "/api/v1/owners/"+c.s.auth.seal(ownerJID), "", nil, nil); code != 400 {
 		t.Fatalf("removing the last owner = %d", code)
 	}
-	if code, _ := c.call("POST", "/api/v1/owners", `{"number":"6281200000001"}`, nil, word); code != 200 {
+	if code, _ := c.call("POST", "/api/v1/owners", `{"number":"6281200000001"}`, nil, nil); code != 200 {
 		t.Fatalf("add = %d", code)
 	}
-	if code, _ := c.call("POST", "/api/v1/owners", `{"number":"bukan nomor"}`, nil, word); code != 400 {
+	if code, _ := c.call("POST", "/api/v1/owners", `{"number":"bukan nomor"}`, nil, nil); code != 400 {
 		t.Fatalf("bad number = %d", code)
 	}
-	if code, _ := c.call("DELETE", "/api/v1/owners/"+c.s.auth.seal(ownerJID), "", nil, word); code != 200 {
+	if code, _ := c.call("DELETE", "/api/v1/owners/"+c.s.auth.seal(ownerJID), "", nil, nil); code != 200 {
 		t.Fatalf("remove = %d", code)
 	}
 	res := c.request("GET", "/api/v1/settings", "", nil)
@@ -184,11 +179,7 @@ func TestAIResetGoesThroughTheBarrier(t *testing.T) {
 	if code, _ := c.call("DELETE", "/api/v1/ai/chats/"+c.s.auth.seal("1@g.us"), "", nil, nil); code != 200 || len(reset) != 1 || reset[0] != "1@g.us" {
 		t.Fatalf("one = %d, %v", code, reset)
 	}
-	if code, _ := c.call("POST", "/api/v1/ai/reset", `{"kind":"private"}`, nil, nil); code != 400 || len(reset) != 1 {
-		t.Fatalf("all without the word = %d, %v", code, reset)
-	}
-	word := func(r *http.Request) { r.Header.Set(confirmHeader, "RESET") }
-	if code, _ := c.call("POST", "/api/v1/ai/reset", `{"kind":"private"}`, nil, word); code != 200 || len(reset) != 3 {
+	if code, _ := c.call("POST", "/api/v1/ai/reset", `{"kind":"private"}`, nil, nil); code != 200 || len(reset) != 3 {
 		t.Fatalf("all = %d, %v", code, reset)
 	}
 }

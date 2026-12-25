@@ -76,7 +76,6 @@ func TestUserChangesMatchOwnerCommands(t *testing.T) {
 	seedUsers(t, c)
 	db, id := c.s.opts.DB, c.s.auth.seal(testJID)
 	owner := c.s.auth.seal(ownerJID)
-	word := func(r *http.Request) { r.Header.Set(confirmHeader, "HAPUS") }
 	tests := []struct {
 		method, path, body string
 		edit               func(*http.Request)
@@ -100,8 +99,7 @@ func TestUserChangesMatchOwnerCommands(t *testing.T) {
 		{"POST", "/users/" + id + "/ban", `{"hours":24}`, nil, 200},
 		{"POST", "/users/" + id + "/ban", `{"hours":0}`, nil, 400},
 		{"POST", "/users/" + owner + "/ban", `{"hours":1}`, nil, 400},
-		{"DELETE", "/users/" + id + "/facts", ``, nil, 400},
-		{"DELETE", "/users/" + id + "/facts", ``, word, 200},
+		{"DELETE", "/users/" + id + "/facts", ``, nil, 200},
 		{"PATCH", "/users/" + c.s.auth.seal("1@g.us"), `{"plan":"pro"}`, nil, 404},
 		{"PATCH", "/users/6281200000001", `{"plan":"pro"}`, nil, 404},
 	}

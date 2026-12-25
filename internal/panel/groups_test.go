@@ -3,7 +3,6 @@ package panel
 import (
 	"context"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -200,13 +199,10 @@ func TestLiveGroupActionsCheckTheGroupAgain(t *testing.T) {
 	if code, _ := c.call("PATCH", path+"/info", `{"what":"name","value":"dua\nbaris"}`, nil, nil); code != 400 {
 		t.Fatalf("name with a line break = %d", code)
 	}
-	if code, _ := c.call("POST", path+"/leave", "", nil, nil); code != 400 || slices.Contains(wa.calls, "leave "+testGroup) {
-		t.Fatalf("leave without the word = %d", code)
-	}
-	if code, _ := c.call("POST", path+"/leave", "", nil, func(r *http.Request) { r.Header.Set(confirmHeader, "KELUAR") }); code != 200 {
+	if code, _ := c.call("POST", path+"/leave", "", nil, nil); code != 200 {
 		t.Fatalf("leave = %d", code)
 	}
-	if code, _ := c.call("DELETE", path, "", nil, func(r *http.Request) { r.Header.Set(confirmHeader, "HAPUS") }); code != 200 {
+	if code, _ := c.call("DELETE", path, "", nil, nil); code != 200 {
 		t.Fatalf("forget = %d", code)
 	}
 	if f, err := d.DB.GetGroupFeatures(t.Context(), testGroup); err != nil || len(f.Blacklist) != 0 {

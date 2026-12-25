@@ -15,6 +15,6 @@
 
 <label class="relative block min-w-0 grow">
   <span class="sr-only">{label}</span>
-  <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-soft"><Icon name="search" /></span>
-  <input class="field pl-10" type="search" placeholder={label} value={value ?? param(name)} oninput={typed} autocomplete="off" spellcheck="false" />
+  <span class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-soft"><Icon name="search" /></span>
+  <input class="field rounded-full pl-10.5" type="search" placeholder={label} value={value ?? param(name)} oninput={typed} autocomplete="off" spellcheck="false" />
 </label>

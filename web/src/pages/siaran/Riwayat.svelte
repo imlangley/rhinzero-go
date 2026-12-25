@@ -21,7 +21,7 @@
   const tried = (r: BroadcastRun) => r.sent + r.failed + r.unknown;
 
   async function stop(r: BroadcastRun) {
-    await act({ title: 'Hentikan siaran?', detail: `Sudah terkirim ke ${number(r.sent)} grup. Sisanya tidak dikirim.`, label: 'Hentikan', danger: true, done: 'Siaran dihentikan.', run: (o) => send('POST', `/broadcasts/${r.id}/stop`, undefined, o) });
+    await act({ label: 'Hentikan', danger: true, done: 'Siaran dihentikan.', run: (o) => send('POST', `/broadcasts/${r.id}/stop`, undefined, o) });
     await from.reload();
   }
 </script>

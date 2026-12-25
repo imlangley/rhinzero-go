@@ -133,7 +133,7 @@ func (s *Server) report(ctx context.Context, days int) (report, error) {
 	if err != nil {
 		return out, err
 	}
-	for key, plan := range credits.Plans {
+	for key, plan := range credits.CurrentPlans() {
 		if !plan.Unlimited {
 			out.Plans = append(out.Plans, reportPlan{Name: plan.Name, Users: counts[key], Price: plan.Price})
 		}
@@ -224,7 +224,7 @@ func (s *Server) agendaRoutes(mux *http.ServeMux) {
 		}
 		return map[string]any{"schedules": groups, "reminders": reminders, "reminderTotal": total}, nil
 	})
-	s.change(mux, "DELETE /users/{id}/reminders/{reminder}", "user.reminder_cancel", "", func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /users/{id}/reminders/{reminder}", "user.reminder_cancel", func(r *http.Request) (any, error) {
 		jid, err := s.userID(r)
 		if err != nil {
 			return nil, err

@@ -11,7 +11,7 @@
   {#each days as d (d.day)}
     <li class="flex min-w-0 flex-1 flex-col items-center gap-1 text-[0.8125rem] text-soft">
       <span class="text-ink">{number(d.value)}</span>
-      <span class="w-full max-w-12 rounded-t-sm bg-accent" style:height="{Math.max(2, Math.round((d.value / top) * 96))}px" aria-hidden="true"></span>
+      <span class="w-full max-w-12 rounded-t-md bg-accent" style:height="{Math.max(2, Math.round((d.value / top) * 96))}px" aria-hidden="true"></span>
       <span>{name(d.day)}</span>
     </li>
   {/each}

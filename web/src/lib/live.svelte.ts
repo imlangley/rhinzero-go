@@ -3,6 +3,7 @@ import type { Activity, LogLine } from './types.ts';
 interface Events {
   storage: number;
   broadcast: { id: string };
+  chat: { id: string };
   state: { whatsapp: string };
   activity: Activity;
   log: LogLine;
@@ -26,7 +27,7 @@ export function connect() {
   source = new EventSource('/api/v1/events');
   source.onopen = () => (live.connected = true);
   source.onerror = () => (live.connected = false);
-  for (const name of ['state', 'activity', 'log', 'storage', 'broadcast', 'signed_out'] satisfies (keyof Events)[]) {
+  for (const name of ['state', 'activity', 'log', 'storage', 'broadcast', 'chat', 'signed_out'] satisfies (keyof Events)[]) {
     source.addEventListener(name, (e) => {
       const data = JSON.parse((e as MessageEvent<string>).data) as never;
       for (const fn of listeners.get(name) ?? []) fn(data);

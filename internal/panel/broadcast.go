@@ -87,7 +87,7 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		}
 		return v, nil
 	})
-	s.change(mux, "POST /broadcast-media", "broadcast.media", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /broadcast-media", "broadcast.media", func(r *http.Request) (any, error) {
 		draft, size, err := s.keepDraft(r)
 		if err != nil {
 			return nil, err
@@ -95,7 +95,7 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		noteOf(r).after = fmt.Sprintf("%s, %d KB", draft.mime, size>>10)
 		return map[string]any{"id": draft.id, "mime": draft.mime, "bytes": size}, nil
 	})
-	s.change(mux, "POST /broadcasts/preview", "broadcast.preview", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /broadcasts/preview", "broadcast.preview", func(r *http.Request) (any, error) {
 		b, _, _, err := s.planBroadcast(r)
 		if err != nil {
 			return nil, err
@@ -112,38 +112,33 @@ func (s *Server) broadcastRoutes(mux *http.ServeMux) {
 		}
 		return true, nil
 	})
-	for _, route := range []struct{ path, word string }{{"/broadcasts", ""}, {"/broadcasts/large", wordSend}} {
-		s.change(mux, "POST "+route.path, "broadcast.send", route.word, func(r *http.Request) (any, error) {
-			b, body, req, err := s.planBroadcast(r)
-			if err != nil {
-				return nil, err
-			}
-			if b.Large() && route.word == "" {
-				return nil, badRequest("Tujuannya lebih dari 50 grup, jadi perlu ketik KIRIM.")
-			}
-			d, err := s.deps()
-			if err != nil {
-				return nil, err
-			}
-			if !s.sending.CompareAndSwap(false, true) {
-				return nil, conflict("busy", "Siaran lain masih berjalan. Tunggu selesai atau hentikan dulu.")
-			}
-			if len(d.BroadcastRunning()) > 0 {
-				s.sending.Store(false)
-				return nil, conflict("busy", "Siaran dari WhatsApp masih berjalan. Tunggu selesai atau hentikan dulu.")
-			}
-			id, err := b.Prepare(r.Context())
-			if err != nil {
-				s.sending.Store(false)
-				return nil, settingFailure(err)
-			}
-			noteOf(r).target, noteOf(r).after = id, fmt.Sprintf("%d grup", b.Targets())
-			s.keepSent(r.Context(), body, req, id)
-			s.deliver(b, body.Media)
-			return map[string]string{"id": id}, nil
-		})
-	}
-	s.change(mux, "POST /broadcasts/{id}/stop", "broadcast.stop", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /broadcasts", "broadcast.send", func(r *http.Request) (any, error) {
+		b, body, req, err := s.planBroadcast(r)
+		if err != nil {
+			return nil, err
+		}
+		d, err := s.deps()
+		if err != nil {
+			return nil, err
+		}
+		if !s.sending.CompareAndSwap(false, true) {
+			return nil, conflict("busy", "Siaran lain masih berjalan. Tunggu selesai atau hentikan dulu.")
+		}
+		if len(d.BroadcastRunning()) > 0 {
+			s.sending.Store(false)
+			return nil, conflict("busy", "Siaran dari WhatsApp masih berjalan. Tunggu selesai atau hentikan dulu.")
+		}
+		id, err := b.Prepare(r.Context())
+		if err != nil {
+			s.sending.Store(false)
+			return nil, settingFailure(err)
+		}
+		noteOf(r).target, noteOf(r).after = id, fmt.Sprintf("%d grup", b.Targets())
+		s.keepSent(r.Context(), body, req, id)
+		s.deliver(b, body.Media)
+		return map[string]string{"id": id}, nil
+	})
+	s.change(mux, "POST /broadcasts/{id}/stop", "broadcast.stop", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err

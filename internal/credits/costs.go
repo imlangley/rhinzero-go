@@ -192,9 +192,15 @@ func CommandCost(cmd string) CostSpec {
 	if _, ok := zeroCostCommands[key]; ok {
 		return CostSpec{Cost: 0, Category: "status", ExemptReadOnly: true}
 	}
-	if spec, ok := commandCosts[key]; ok {
-		return spec
+	spec, ok := commandCosts[key]
+	if !ok {
+		// Unknown commands carry a default cost of 1 (v1 fallback).
+		spec = CostSpec{Cost: 1, Category: "ai"}
 	}
-	// Unknown commands carry a default cost of 1 (v1 fallback).
-	return CostSpec{Cost: 1, Category: "ai"}
+	if own := ownPrices.Load(); own != nil {
+		if cost, ok := own.commands[key]; ok {
+			spec.Cost, spec.ExemptReadOnly = cost, cost == 0
+		}
+	}
+	return spec
 }

@@ -19,7 +19,7 @@
   let voice = $state('');
 
   async function upload(form: FormData, file: string) {
-    await act({ title: 'Ganti gambar menu?', detail: `Semua yang membuka menu bot langsung melihat ${file}.`, label: 'Ganti', done: 'Gambar menu diganti.', run: async (o) => {
+    await act({ label: 'Ganti', done: 'Gambar menu diganti.', run: async (o) => {
       sending = true;
       try { await send('POST', '/menu/media', form, o); } finally { sending = false; }
     } });
@@ -30,7 +30,8 @@
     await page.reload();
   }
   async function drop(c: BotMenu['contacts'][number]) {
-    await act({ title: `Hapus kontak ${c.name || c.number}?`, detail: 'Kontak ini tidak lagi dikirim oleh .owner.', label: 'Hapus', danger: true, done: 'Kontak dihapus.', run: (o) => send('DELETE', `/menu/contacts/${c.id}`, undefined, o) });
+    await act({ label: 'Hapus', done: 'Kontak dihapus.', run: (o) => send('DELETE', `/menu/contacts/${c.id}`, undefined, o),
+      undo: async (o) => { await send('POST', '/menu/contacts', { name: c.name, number: c.number }, o); await page.reload(); } });
     await page.reload();
   }
 </script>

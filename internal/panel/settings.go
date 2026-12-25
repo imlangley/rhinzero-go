@@ -99,8 +99,8 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		return out, nil
 	})
 	// Config changes are logged by the config observer, with old and new values.
-	onConfig := func(pattern, action, confirm string, h func(r *http.Request, d *commands.Deps) error) {
-		s.change(mux, pattern, action, confirm, func(r *http.Request) (any, error) {
+	onConfig := func(pattern, action string, h func(r *http.Request, d *commands.Deps) error) {
+		s.change(mux, pattern, action, func(r *http.Request) (any, error) {
 			d, err := s.configured()
 			if err != nil {
 				return nil, err
@@ -112,7 +112,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 			return map[string]uint64{"version": d.Config.Version()}, nil
 		})
 	}
-	onConfig("PATCH /settings", "settings", "", func(r *http.Request, d *commands.Deps) error {
+	onConfig("PATCH /settings", "settings", func(r *http.Request, d *commands.Deps) error {
 		var body struct {
 			Version uint64 `json:"version"`
 			Key     string `json:"key"`
@@ -127,7 +127,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		noteOf(r).target = body.Key
 		return d.ChangeSetting(r.Context(), store.OriginPanel, body.Version, body.Key, body.Value)
 	})
-	onConfig("POST /offline", "settings", "", func(r *http.Request, d *commands.Deps) error {
+	onConfig("POST /offline", "settings", func(r *http.Request, d *commands.Deps) error {
 		var body struct {
 			On     bool   `json:"on"`
 			Reason string `json:"reason"`
@@ -137,7 +137,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		}
 		return d.SetOffline(store.OriginPanel, body.On, body.Reason)
 	})
-	onConfig("POST /owners", "owner.add", "OWNER", func(r *http.Request, d *commands.Deps) error {
+	onConfig("POST /owners", "owner.add", func(r *http.Request, d *commands.Deps) error {
 		var body struct {
 			Number string `json:"number"`
 		}
@@ -146,7 +146,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		}
 		return d.ChangeOwner(store.OriginPanel, body.Number, true)
 	})
-	onConfig("DELETE /owners/{id}", "owner.remove", "OWNER", func(r *http.Request, d *commands.Deps) error {
+	onConfig("DELETE /owners/{id}", "owner.remove", func(r *http.Request, d *commands.Deps) error {
 		jid, ok := s.auth.open(r.PathValue("id"))
 		if !ok {
 			return notFound("Owner itu tidak ditemukan.")
@@ -154,7 +154,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		noteOf(r).target = jid
 		return d.ChangeOwner(store.OriginPanel, jid, false)
 	})
-	s.change(mux, "POST /bot-photo", "bot.photo", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /bot-photo", "bot.photo", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
@@ -165,12 +165,12 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		}
 		return true, settingFailure(d.SetBotPhoto(r.Context(), data))
 	})
-	s.change(mux, "PATCH /about", "bot.about", "", func(r *http.Request) (any, error) {
+	s.change(mux, "PATCH /about", "bot.about", func(r *http.Request) (any, error) {
 		return true, s.changeLabel(r, store.BotLabelAbout, botlabel.MaxAboutRunes)
 	})
 
 	s.get(mux, "/commands", s.commandList)
-	s.change(mux, "POST /commands/{name}/off", "command.off", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /commands/{name}/off", "command.off", func(r *http.Request) (any, error) {
 		name, err := s.commandName(r)
 		if err != nil {
 			return nil, err
@@ -200,7 +200,7 @@ func (s *Server) settingRoutes(mux *http.ServeMux) {
 		}
 		return true, s.loadOverrides(r.Context())
 	})
-	s.change(mux, "POST /commands/{name}/on", "command.on", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /commands/{name}/on", "command.on", func(r *http.Request) (any, error) {
 		name, err := s.commandName(r)
 		if err != nil {
 			return nil, err

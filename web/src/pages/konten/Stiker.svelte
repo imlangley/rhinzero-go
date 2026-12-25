@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { act, say } from '../../lib/actions.svelte.ts';
+  import { act, inParts, say, toast } from '../../lib/actions.svelte.ts';
   import { get, query, send, type CallOptions } from '../../lib/api.ts';
   import { bytes, number, when } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
@@ -11,7 +11,6 @@
   import Sheet from '../../ui/Sheet.svelte';
   import Kembar from './Kembar.svelte';
 
-  const most = 200; // stickers in one change
   const kinds: [string, string][] = [['', 'Semua'], ['still', 'Diam'], ['animated', 'Bergerak'], ['sound', 'Bersuara'], ['legacy', 'Koleksi lama'], ['off', 'Dimatikan']];
   const list = (page?: number) => '/stickers' + query({ kind: param('jenis'), page });
   const twins = $derived(param('jenis') === 'kembar');
@@ -25,6 +24,7 @@
   let failed = $state('');
   let picking = $state(false);
   let picked = $state<string[]>([]);
+  let choices = $state.raw<Record<string, boolean>>({}); // off or not, for stickers that are not on screen yet
   let uploading = $state(false);
   let open = $state<Sticker | null>(null);
   let dialog = $state<HTMLDialogElement>();
@@ -83,8 +83,10 @@
 
   async function turn(hashes: string[], off: boolean) {
     const set = (list: string[], to: boolean) => async (o: CallOptions) => {
-      const { done } = await send<{ done: string[] }>('POST', `/sticker-bulk/${to ? 'off' : 'on'}`, { hashes: list }, o);
-      turned = { ...turned, ...Object.fromEntries(done.map((h) => [h, to])) };
+      await inParts(list, o, async (hashes, one) => {
+        const { done } = await send<{ done: string[] }>('POST', `/sticker-bulk/${to ? 'off' : 'on'}`, { hashes }, one);
+        turned = { ...turned, ...Object.fromEntries(done.map((h) => [h, to])) };
+      });
       void recount();
     };
     dialog?.close();
@@ -94,11 +96,10 @@
   async function drop(hashes: string[]) {
     dialog?.close();
     const ok = await act({
-      title: hashes.length === 1 ? 'Hapus stiker ini selamanya?' : `Hapus ${number(hashes.length)} stiker selamanya?`, detail: 'Gambar dan suaranya dihapus dari server dan tidak bisa dikembalikan.', label: 'Hapus selamanya', word: 'HAPUS',
-      done: hashes.length === 1 ? 'Stiker dihapus.' : `${number(hashes.length)} stiker dihapus.`, run: (o) => send('POST', '/sticker-bulk/delete', { hashes }, o),
+      title: hashes.length === 1 ? 'Hapus stiker ini selamanya?' : `Hapus ${number(hashes.length)} stiker selamanya?`, detail: 'Gambar dan suaranya dihapus dari server dan tidak bisa dikembalikan.', label: 'Hapus selamanya', danger: true,
+      done: hashes.length === 1 ? 'Stiker dihapus.' : `${number(hashes.length)} stiker dihapus.`, run: (o) => inParts(hashes, o, async (part, one) => { await send('POST', '/sticker-bulk/delete', { hashes: part }, one); gone = [...gone, ...part]; }),
     });
     if (!ok) return;
-    gone = [...gone, ...hashes];
     picked = [];
     void recount();
   }
@@ -111,13 +112,23 @@
     picking = false;
     picked = [];
   }
-  const chosen = $derived(shown.filter((s) => picked.includes(s.hash)));
+  async function pickAll() {
+    try {
+      choices = await get<Record<string, boolean>>('/sticker-choices' + query({ kind: param('jenis') }));
+      picked = Object.keys(choices).filter((h) => !gone.includes(h));
+    } catch (err) {
+      toast(say(err), { bad: true });
+    }
+  }
+  const offNow = $derived({ ...choices, ...Object.fromEntries(shown.map((s) => [s.hash, s.off])), ...turned });
+  const chosenOn = $derived(picked.filter((h) => !offNow[h]));
+  const chosenOff = $derived(picked.filter((h) => offNow[h]));
 </script>
 
 {#snippet filters(counts?: Record<string, number>)}
   <div class="mb-4 flex flex-wrap gap-2" role="group" aria-label="Saring stiker">
     {#each [...kinds, ['kembar', 'Kembar']] as [kind, label] (kind)}
-      <button class="min-h-11 rounded-md px-3 {param('jenis') === kind ? 'bg-tint font-semibold text-accent' : 'bg-sunken text-soft hover:text-ink'}" aria-pressed={param('jenis') === kind} onclick={() => { picked = []; setParam('jenis', kind!); }}>{label}{#if counts && kind !== 'kembar'}{' '}<span class="num font-normal">{number(counts[kind!] ?? 0)}</span>{/if}</button>
+      <button class="min-h-11 rounded-full px-4 {param('jenis') === kind ? 'bg-tint font-semibold text-accent' : 'bg-fill text-soft hover:text-ink'}" aria-pressed={param('jenis') === kind} onclick={() => { picked = []; setParam('jenis', kind!); }}>{label}{#if counts && kind !== 'kembar'}{' '}<span class="num font-normal">{number(counts[kind!] ?? 0)}</span>{/if}</button>
     {/each}
   </div>
 {/snippet}
@@ -134,16 +145,17 @@
         <p class="num min-w-0 grow">{number(numbers?.counts[''] ?? 0)} stiker, {number(numbers?.counts.sound ?? 0)} bersuara, {bytes(numbers?.bytes ?? 0)}<span class="block text-soft wrap-break-word">Paket: {d.name}, oleh {d.publisher}</span></p>
         <button class="btn" onclick={() => { name = d.name; publisher = d.publisher; naming = true; }}>Ubah nama paket</button>
         <FileButton label={uploading ? 'Membuat stiker…' : 'Tambah stiker'} accept="image/png,image/jpeg,image/webp,image/gif,video/mp4" disabled={uploading} onfile={add} />
-        <button class="btn" onclick={() => (picking ? stop() : (picking = true))}>{picking ? 'Selesai memilih' : 'Pilih banyak'}</button>
+        <button class="btn {picking ? '' : 'btn-main'}" onclick={() => (picking ? stop() : (picking = true))}>{picking ? 'Selesai memilih' : 'Pilih stiker'}</button>
       </div>
       {@render filters(numbers?.counts)}
       {#if picking}
-        <div class="sticky top-0 z-5 mb-3 flex flex-wrap items-center gap-2 border-b border-line bg-paper py-2">
-          <p class="num grow" role="status">{number(picked.length)} dipilih{picked.length > most ? `, paling banyak ${most} sekali jalan` : ''}</p>
-          <button class="btn btn-quiet" onclick={() => (picked = picked.length ? [] : shown.filter((s) => !s.locked).slice(0, most).map((s) => s.hash))}>{picked.length ? 'Kosongkan' : 'Pilih yang tampil'}</button>
-          {#if chosen.some((s) => s.off)}<button class="btn" disabled={picked.length > most} onclick={() => turn(chosen.filter((s) => s.off).map((s) => s.hash), false)}>Nyalakan</button>{/if}
-          <button class="btn" disabled={!chosen.some((s) => !s.off) || picked.length > most} onclick={() => turn(chosen.filter((s) => !s.off).map((s) => s.hash), true)}>Matikan</button>
-          <button class="btn btn-bad" disabled={!picked.length || picked.length > most} onclick={() => drop(picked)}>Hapus</button>
+        <div class="sticky top-0 z-5 mb-3 flex flex-wrap items-center gap-2 bg-paper py-2">
+          <p class="num grow" role="status">{number(picked.length)} dipilih</p>
+          {#if picked.length}<button class="btn btn-quiet" onclick={() => (picked = [])}>Kosongkan</button>{/if}
+          <button class="btn btn-quiet" onclick={pickAll}>Pilih semua</button>
+          {#if chosenOff.length}<button class="btn" onclick={() => turn(chosenOff, false)}>Nyalakan</button>{/if}
+          <button class="btn" disabled={!chosenOn.length} onclick={() => turn(chosenOn, true)}>Matikan</button>
+          <button class="btn btn-bad" disabled={!picked.length} onclick={() => drop(picked)}>Hapus</button>
         </div>
       {/if}
       {#if shown.length}
@@ -154,8 +166,8 @@
               {#if s.sound}<span class="absolute right-1 bottom-1 rounded-sm bg-raised p-0.5 text-ink"><Icon name="play" size={14} /></span>{/if}
               {#if s.animated}<span class="absolute bottom-1 left-1 rounded-sm bg-raised px-1 text-[0.6875rem] leading-4 font-semibold text-ink">GIF</span>{/if}
             {/snippet}
-            <li>{#if picking}<label class="relative block aspect-square w-full rounded-md bg-sunken p-1.5 has-checked:bg-tint has-checked:outline-2 has-checked:outline-accent has-focus-visible:outline-2 {s.locked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-tint'}"><input type="checkbox" class="absolute top-1.5 left-1.5 size-5" aria-label={describe(s, i)} value={s.hash} disabled={s.locked} bind:group={picked} />{@render tile()}</label>
-              {:else}<button class="relative block aspect-square w-full rounded-md bg-sunken p-1.5 hover:bg-tint" aria-label={describe(s, i)} onclick={() => show(s)}>{@render tile()}</button>{/if}</li>
+            <li>{#if picking}<label class="relative block aspect-square w-full rounded-md bg-raised p-1.5 has-checked:bg-tint has-checked:outline-2 has-checked:outline-accent has-focus-visible:outline-2 {s.locked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-tint'}"><input type="checkbox" class="absolute top-1.5 left-1.5 size-5" aria-label={describe(s, i)} value={s.hash} disabled={s.locked} bind:group={picked} />{@render tile()}</label>
+              {:else}<button class="relative block aspect-square w-full rounded-md bg-raised p-1.5 hover:bg-tint" aria-label={describe(s, i)} onclick={() => show(s)} oncontextmenu={(e) => { if (s.locked) return; e.preventDefault(); picking = true; picked = [s.hash]; }}>{@render tile()}</button>{/if}</li>
           {/each}
         </ul>
         {#if hasMore}
@@ -171,7 +183,7 @@
   </Load>
 {/if}
 
-<dialog bind:this={dialog} class="w-[min(26rem,calc(100vw-2rem))] rounded-lg border border-line bg-raised p-0 text-ink shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)] backdrop:bg-black/45" aria-label="Rincian stiker" onclose={() => (open = null)}>
+<dialog bind:this={dialog} class="w-[min(26rem,calc(100vw-2rem))] sheet" aria-label="Rincian stiker" onclose={() => (open = null)}>
   {#snippet detail(s: Sticker)}
     <div class="flex flex-col gap-4 p-5">
       <img src={url(s.hash)} alt="Stiker ukuran penuh" width="512" height="512" class="mx-auto aspect-square w-full max-w-72 rounded-md bg-sunken object-contain p-3" />
@@ -181,7 +193,8 @@
         <button class="btn" onclick={() => dialog?.close()}>Tutup</button>
         <a class="btn" href={url(s.hash)} download="stiker-{s.hash.slice(0, 8)}.webp">Unduh</a>
         {#if !s.off}<button class="btn" onclick={() => turn([s.hash], true)}>Matikan</button>
-        {:else if !s.locked}<button class="btn" onclick={() => turn([s.hash], false)}>Nyalakan</button><button class="btn btn-bad" onclick={() => drop([s.hash])}>Hapus selamanya</button>{/if}
+        {:else if !s.locked}<button class="btn" onclick={() => turn([s.hash], false)}>Nyalakan</button>{/if}
+        {#if !s.locked}<button class="btn btn-bad" onclick={() => drop([s.hash])}>Hapus</button>{/if}
       </div>
     </div>
   {/snippet}

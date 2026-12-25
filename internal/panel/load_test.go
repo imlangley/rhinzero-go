@@ -94,7 +94,7 @@ func TestLoadLimits(t *testing.T) {
 	user, group := c.s.auth.seal(testJID), c.s.auth.seal("120363000000000001@g.us")
 	for _, path := range []string{"/overview", "/users", "/users?q=sari", "/users/" + user, "/transactions", "/groups", "/groups/" + group,
 		"/commands", "/settings", "/stickers", "/answers", "/broadcasts", "/audit", "/logs", "/queues", "/about", "/ai", "/ai/chats", "/storage", "/downloads", "/env",
-		"/report?days=90", "/agenda", "/health-history?hours=720", "/broadcast-plans"} {
+		"/report?days=90", "/agenda", "/health-history?hours=720", "/broadcast-plans", "/inbox", "/pricing", "/sticker-choices"} {
 		took := make([]time.Duration, 60)
 		var wg sync.WaitGroup
 		for worker := range 3 {

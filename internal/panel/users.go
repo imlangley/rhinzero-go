@@ -6,7 +6,6 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,8 +103,8 @@ func (s *Server) userID(r *http.Request) (string, error) {
 
 // onUser registers a change of one user. The store logs it unless the handler
 // clears stored.
-func (s *Server) onUser(mux *http.ServeMux, pattern, action, confirm string, h func(r *http.Request, jid string) (any, error)) {
-	s.change(mux, pattern, action, confirm, func(r *http.Request) (any, error) {
+func (s *Server) onUser(mux *http.ServeMux, pattern, action string, h func(r *http.Request, jid string) (any, error)) {
+	s.change(mux, pattern, action, func(r *http.Request) (any, error) {
 		jid, err := s.userID(r)
 		if err != nil {
 			return nil, err
@@ -192,7 +191,7 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		return "+" + number, nil
 	})
 
-	s.onUser(mux, "PATCH /users/{id}", "user.edit", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "PATCH /users/{id}", "user.edit", func(r *http.Request, jid string) (any, error) {
 		var body struct {
 			Plan     *string `json:"plan"`
 			Affinity *string `json:"affinity"`
@@ -218,7 +217,7 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		}
 		return true, db.SetAffinityOverride(r.Context(), jid, *body.Affinity)
 	})
-	s.onUser(mux, "PUT /users/{id}/note", "user.note", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "PUT /users/{id}/note", "user.note", func(r *http.Request, jid string) (any, error) {
 		var body struct {
 			Note string `json:"note"`
 		}
@@ -231,8 +230,8 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		}
 		return true, db.SetUserNote(r.Context(), jid, note)
 	})
-	s.change(mux, "POST /users/bulk", "user.bulk", "", s.bulkUsers)
-	s.onUser(mux, "POST /users/{id}/credits", "user.credits", "", func(r *http.Request, jid string) (any, error) {
+	s.change(mux, "POST /users/bulk", "user.bulk", s.bulkUsers)
+	s.onUser(mux, "POST /users/{id}/credits", "user.credits", func(r *http.Request, jid string) (any, error) {
 		var body struct {
 			Amount int64  `json:"amount"`
 			Reason string `json:"reason"`
@@ -255,16 +254,16 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		}
 		return balance, err
 	})
-	s.onUser(mux, "POST /users/{id}/reset-window", "user.window_reset", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "POST /users/{id}/reset-window", "user.window_reset", func(r *http.Request, jid string) (any, error) {
 		return true, db.ResetDailyWindow(r.Context(), jid)
 	})
-	s.onUser(mux, "POST /users/{id}/reset-rate", "user.rate_reset", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "POST /users/{id}/reset-rate", "user.rate_reset", func(r *http.Request, jid string) (any, error) {
 		noteOf(r).stored = false
 		n, err := db.DeleteRateLimits(r.Context(), credits.CanonicalUserJID(jid))
 		noteOf(r).before = fmt.Sprintf("%d batas", n)
 		return n, err
 	})
-	s.onUser(mux, "POST /users/{id}/ban", "user.ban", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "POST /users/{id}/ban", "user.ban", func(r *http.Request, jid string) (any, error) {
 		var body struct {
 			Hours int `json:"hours"`
 		}
@@ -281,10 +280,10 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 		until := time.Now().Add(length).UnixMilli()
 		return until, db.SetBanned(r.Context(), jid, until)
 	})
-	s.onUser(mux, "DELETE /users/{id}/ban", "user.unban", "", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "DELETE /users/{id}/ban", "user.unban", func(r *http.Request, jid string) (any, error) {
 		return true, db.ClearBanned(r.Context(), jid)
 	})
-	s.onUser(mux, "DELETE /users/{id}/facts", "user.memory_clear", "HAPUS", func(r *http.Request, jid string) (any, error) {
+	s.onUser(mux, "DELETE /users/{id}/facts", "user.memory_clear", func(r *http.Request, jid string) (any, error) {
 		return db.ClearFactsOf(r.Context(), jid)
 	})
 
@@ -311,11 +310,12 @@ func (s *Server) userRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/v1/transactions.csv", s.exportTransactions)
 	s.get(mux, "/pricing", s.pricing)
+	s.change(mux, "PUT /prices", "price.change", s.setPrice)
 }
 
 // setPlan follows .setplan: the unlimited plan belongs to verified owners.
 func (s *Server) setPlan(ctx context.Context, jid, key string, days int) error {
-	plan, ok := credits.Plans[key]
+	plan, ok := credits.CurrentPlans()[key]
 	if !ok || plan.Unlimited {
 		return badRequest("Paket itu tidak bisa dipilih.")
 	}
@@ -437,42 +437,4 @@ func (s *Server) exportTransactions(w http.ResponseWriter, r *http.Request) {
 		s.opts.Logger.Warn("panel_export_failed", "err", err)
 		panic(http.ErrAbortHandler)
 	}
-}
-
-type commandPrice struct {
-	Name string `json:"name"`
-	Cost int    `json:"cost"`
-}
-
-func (s *Server) pricing(*http.Request) (any, error) {
-	rt := s.runtime.Load()
-	if rt == nil {
-		return nil, errStarting
-	}
-	plans := make([]credits.Plan, 0, len(credits.Plans))
-	for _, p := range credits.Plans {
-		plans = append(plans, p)
-	}
-	slices.SortFunc(plans, func(a, b credits.Plan) int {
-		if a.Unlimited != b.Unlimited {
-			if a.Unlimited {
-				return 1
-			}
-			return -1
-		}
-		return a.CreditLimit - b.CreditLimit
-	})
-	topups := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
-	for _, t := range credits.TopupPackages {
-		topups = append(topups, t)
-	}
-	slices.SortFunc(topups, func(a, b credits.TopupPackage) int { return a.Price - b.Price })
-	prices := []commandPrice{}
-	for _, spec := range rt.Deps.Router.Routes() {
-		if !spec.Spec.Hidden && !spec.Spec.OwnerOnly {
-			prices = append(prices, commandPrice{Name: spec.Spec.Name, Cost: credits.CommandCost(spec.Spec.Name).Cost})
-		}
-	}
-	slices.SortFunc(prices, func(a, b commandPrice) int { return strings.Compare(a.Name, b.Name) })
-	return map[string]any{"plans": plans, "topups": topups, "commands": prices}, nil
 }

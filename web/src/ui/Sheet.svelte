@@ -39,13 +39,13 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="w-[min(30rem,calc(100vw-2rem))] rounded-lg border border-line bg-raised p-0 text-ink shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)] backdrop:bg-black/45" aria-label={title} onclose={() => (open = false)}>
+<dialog bind:this={dialog} class="w-[min(30rem,calc(100vw-2rem))] sheet" aria-label={title} onclose={() => (open = false)}>
   {#if open}
     <form class="flex flex-col gap-4 p-5" onsubmit={submit}>
       <h2 class="text-lg">{title}</h2>
       {@render children()}
       {#if error}<p class="text-bad" role="alert">{error}</p>{/if}
-      <div class="flex flex-wrap justify-end gap-2">
+      <div class="flex flex-wrap justify-end gap-2 max-sm:*:flex-1">
         <button type="button" class="btn" disabled={busy} onclick={() => (open = false)}>Batal</button>
         <button class="btn {danger ? 'btn-bad' : 'btn-main'}" disabled={busy || !ready}>{busy ? 'Sebentar…' : label}</button>
       </div>

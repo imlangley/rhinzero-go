@@ -48,18 +48,18 @@
   <label class="flex flex-col gap-1.5">Nomor<input class="field num" type="tel" bind:value={phone} placeholder="628xxxxxxxxxx" autocomplete="off" /></label>
 </Sheet>
 
-<dialog class="w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-line bg-raised p-0 text-ink shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)] backdrop:bg-black/45" aria-label="Atur anggota" {@attach (d: HTMLDialogElement) => { if (menuOpen) d.showModal(); else d.close(); }} onclose={() => (menuOpen = false)}>
+<dialog class="w-[min(24rem,calc(100vw-2rem))] sheet" aria-label="Atur anggota" {@attach (d: HTMLDialogElement) => { if (menuOpen) d.showModal(); else d.close(); }} onclose={() => (menuOpen = false)}>
   {#each chosen ? [chosen] : [] as m (m.id)}
     <div class="flex flex-col p-5"><h2 class="mb-2 text-lg">{who(m)}</h2>
       {#if !m.gone && !m.admin}
-        <button class="row" onclick={() => run(m, 'warn', { title: `Beri peringatan ke ${who(m)}?`, detail: 'Hanya dicatat. Bot tidak mengirim pesan ke grup.', label: 'Beri peringatan', done: 'Peringatan dicatat.' })}>Beri peringatan</button>
+        <button class="row" onclick={() => run(m, 'warn', { label: 'Beri peringatan', done: 'Peringatan dicatat.' })}>Beri peringatan</button>
       {/if}
       {#if m.warnings}<button class="row" onclick={() => run(m, 'unwarn', { label: 'Kurangi', done: 'Peringatan dikurangi satu.' })}>Kurangi peringatan</button>{/if}
       {#if m.blacklisted}<button class="row" onclick={() => run(m, 'unblacklist', { label: 'Cabut', done: 'Dicabut dari daftar hitam.' })}>Cabut dari daftar hitam</button>
-      {:else if !m.admin}<button class="row" onclick={() => run(m, 'blacklist', { title: `Masukkan ${who(m)} ke daftar hitam?`, detail: 'Bot menghapus setiap pesan orang ini di grup.', label: 'Masukkan', danger: true, done: 'Masuk daftar hitam.' })}>Masukkan ke daftar hitam</button>{/if}
+      {:else if !m.admin}<button class="row" onclick={() => run(m, 'blacklist', { label: 'Masukkan', danger: true, done: 'Masuk daftar hitam.' })}>Masukkan ke daftar hitam</button>{/if}
       {#if !m.gone}
-        {#if m.admin}<button class="row disabled:text-soft" disabled={!botAdmin} onclick={() => run(m, 'demote', { title: `Turunkan ${who(m)} dari admin?`, detail: `Berlaku langsung di ${name}.`, label: 'Turunkan', danger: true, done: 'Diturunkan dari admin.' })}>Turunkan dari admin</button>
-        {:else}<button class="row disabled:text-soft" disabled={!botAdmin} onclick={() => run(m, 'promote', { title: `Jadikan ${who(m)} admin?`, detail: `Orang ini bisa mengatur ${name}.`, label: 'Jadikan admin', done: 'Jadi admin.' })}>Jadikan admin</button>{/if}
+        {#if m.admin}<button class="row disabled:text-soft" disabled={!botAdmin} onclick={() => run(m, 'demote', { label: 'Turunkan', danger: true, done: 'Diturunkan dari admin.' })}>Turunkan dari admin</button>
+        {:else}<button class="row disabled:text-soft" disabled={!botAdmin} onclick={() => run(m, 'promote', { label: 'Jadikan admin', done: 'Jadi admin.' })}>Jadikan admin</button>{/if}
         <button class="row text-bad disabled:text-soft" disabled={!botAdmin} onclick={() => run(m, 'kick', { title: `Keluarkan ${who(m)}?`, detail: `Orang ini langsung keluar dari ${name}.`, label: 'Keluarkan', danger: true, done: 'Anggota dikeluarkan.' })}>Keluarkan dari grup</button>
       {/if}
       {#if !botAdmin}<p class="mt-2 text-soft">Pilihan yang mati butuh bot jadi admin.</p>{/if}

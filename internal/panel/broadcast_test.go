@@ -176,11 +176,8 @@ func TestReconnectPairingAndRestart(t *testing.T) {
 			t.Fatalf("reconnect with %v = %d", tt.err, code)
 		}
 	}
-	if code, e := c.call("POST", "/api/v1/restart", "", nil, nil); code != 400 || e != "confirm_word" {
-		t.Fatalf("restart without a word = %d %s", code, e)
-	}
 	for i, want := range []int{200, 200, 409} {
-		if code, _ := c.call("POST", "/api/v1/restart", "", nil, confirmed("RESTART")); code != want {
+		if code, _ := c.call("POST", "/api/v1/restart", "", nil, nil); code != want {
 			t.Fatalf("restart %d = %d, want %d", i+1, code, want)
 		}
 	}

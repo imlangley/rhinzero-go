@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,12 +55,26 @@ var planLimits = map[string]int64{
 	"vip":  5000,
 }
 
+// ownPlanLimits holds the limits the owner changed.
+var ownPlanLimits atomic.Pointer[map[string]int64]
+
+// SetPlanLimits replaces the limits the owner changed; other plans keep theirs.
+func SetPlanLimits(own map[string]int64) { ownPlanLimits.Store(&own) }
+
+// PlanLimit is the credit a plan gives per window, without any bonus.
+func PlanLimit(plan string) int64 { return effectivePlanLimit(plan) }
+
 // effectivePlanLimit maps any stored plan onto its deductible daily limit.
 func effectivePlanLimit(plan string) int64 {
-	if v, ok := planLimits[plan]; ok {
-		return v
+	if _, ok := planLimits[plan]; !ok {
+		plan = "free"
 	}
-	return planLimits["free"]
+	if own := ownPlanLimits.Load(); own != nil {
+		if v, ok := (*own)[plan]; ok {
+			return v
+		}
+	}
+	return planLimits[plan]
 }
 
 // affinityCreditBonus/effectiveDailyAllowance live in affinity.go: one shared

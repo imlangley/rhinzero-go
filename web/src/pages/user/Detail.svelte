@@ -47,16 +47,16 @@
     await refresh();
   }
   async function resetWindow(u: UserDetail) {
-    await act({ title: `Reset jatah ${name(u)}?`, detail: 'Jatah 12 jam ini penuh lagi dan batas laju perintahnya dihapus. Kredit tetap tidak berubah.', label: 'Reset jatah', done: 'Jatah direset.',
+    await act({ label: 'Reset jatah', done: 'Jatah direset.',
       run: async (o) => { await send('POST', `/users/${id}/reset-window`, undefined, o); await send('POST', `/users/${id}/reset-rate`, undefined, o); } });
     await refresh();
   }
   async function unban(u: UserDetail) {
-    await act({ title: `Buka blokir ${name(u)}?`, detail: 'Orang ini langsung bisa memakai bot lagi.', label: 'Buka blokir', done: 'Blokir dibuka.', run: (o) => send('DELETE', `/users/${id}/ban`, undefined, o) });
+    await act({ label: 'Buka blokir', done: 'Blokir dibuka.', run: (o) => send('DELETE', `/users/${id}/ban`, undefined, o) });
     await refresh();
   }
   async function forget(u: UserDetail) {
-    await act({ title: `Hapus ${number(u.personal.facts)} ingatan AI tentang ${name(u)}?`, detail: 'Berlaku di semua chat dan tidak bisa dikembalikan.', label: 'Hapus ingatan', word: 'HAPUS', done: 'Ingatan dihapus.', run: (o) => send('DELETE', `/users/${id}/facts`, undefined, o) });
+    await act({ title: `Hapus ${number(u.personal.facts)} ingatan AI tentang ${name(u)}?`, detail: 'Berlaku di semua chat dan tidak bisa dikembalikan.', label: 'Hapus ingatan', danger: true, done: 'Ingatan dihapus.', run: (o) => send('DELETE', `/users/${id}/facts`, undefined, o) });
     await refresh();
   }
 </script>
@@ -67,6 +67,7 @@
       <div class="-mt-3 mb-8 flex flex-wrap items-center gap-x-3 gap-y-2">
         <span class="num">{shownNumber || u.number}</span>
         {#if !shownNumber}<button class="btn btn-quiet" onclick={reveal}>Lihat nomor</button>{/if}
+        <a class="btn" href="/chat/{id}">Kirim pesan</a>
         {#if u.owner}<span class="tag">owner</span>{/if}
         {#if u.bannedUntil}<span class="tag tag-bad">diblokir sampai {when(u.bannedUntil)}</span>{/if}
       </div>
@@ -96,10 +97,10 @@
       <section class="mt-8" aria-labelledby="pakai">
         <h2 id="pakai" class="mb-2">Pemakaian 30 hari</h2>
         {#if u.spending.length}
-          <table class="num w-full text-right">
+          <div class="card"><table class="num w-full text-right">
             <thead class="text-soft"><tr class="border-b border-line"><th class="py-2 text-left font-normal" scope="col">Perintah</th><th class="py-2 font-normal" scope="col">Kali</th><th class="py-2 font-normal" scope="col">Kredit</th></tr></thead>
             <tbody>{#each u.spending as s (s.command)}<tr class="border-b border-line"><th scope="row" class="py-2.5 text-left font-medium">{s.command}</th><td>{number(s.runs)}</td><td>{number(s.credits)}</td></tr>{/each}</tbody>
-          </table>
+          </table></div>
         {:else}<p class="note">Belum memakai kredit dalam 30 hari.</p>{/if}
         <p class="num mt-2 text-soft">Terakhir aktif {when(u.lastSeen) || 'belum pernah'}. Dikenal bot sejak {when(u.created)}.</p>
       </section>

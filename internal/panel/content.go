@@ -12,10 +12,6 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/store"
 )
 
-const (
-	wordDelete = "HAPUS"
-)
-
 type customView struct {
 	ID      string `json:"id"`
 	Chat    string `json:"chat"`
@@ -75,7 +71,7 @@ func (s *Server) answerRoutes(mux *http.ServeMux) {
 		}
 		return map[string]any{"answers": answers, "media": cmds}, nil
 	})
-	s.change(mux, "POST /answers", "answer.add", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /answers", "answer.add", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
@@ -97,7 +93,7 @@ func (s *Server) answerRoutes(mux *http.ServeMux) {
 		return true, settingFailure(err)
 	})
 	remove := func(path, action string, del func(r *http.Request, chat, key string) error) {
-		s.change(mux, "DELETE /"+path+"/{id}", action, "", func(r *http.Request) (any, error) {
+		s.change(mux, "DELETE /"+path+"/{id}", action, func(r *http.Request) (any, error) {
 			raw, _ := s.auth.open(r.PathValue("id"))
 			chat, key, ok := strings.Cut(raw, "\n")
 			if !ok {
@@ -126,7 +122,7 @@ func (s *Server) answerRoutes(mux *http.ServeMux) {
 		return out, nil
 	})
 	audio := func(method, action string, run func(r *http.Request, d *commands.Deps, list, link string) error) {
-		s.change(mux, method+" /notice-audio", action, "", func(r *http.Request) (any, error) {
+		s.change(mux, method+" /notice-audio", action, func(r *http.Request) (any, error) {
 			d, err := s.deps()
 			if err != nil {
 				return nil, err
@@ -161,7 +157,7 @@ func (s *Server) answerRoutes(mux *http.ServeMux) {
 		return map[string]any{"words": words, "max": store.MaxBadwords}, err
 	})
 	words := func(method, action string, run func(r *http.Request, words []string) (int, error)) {
-		s.change(mux, method+" /badwords", action, "", func(r *http.Request) (any, error) {
+		s.change(mux, method+" /badwords", action, func(r *http.Request) (any, error) {
 			var body struct {
 				Words []string `json:"words"`
 			}
@@ -226,7 +222,7 @@ func (s *Server) menuRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", map[string]string{"image": "image/jpeg", "video": "video/mp4"}[kind])
 		_, _ = w.Write(data)
 	})
-	s.change(mux, "POST /menu/media", "menu.media", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /menu/media", "menu.media", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
@@ -237,14 +233,14 @@ func (s *Server) menuRoutes(mux *http.ServeMux) {
 		}
 		return true, settingFailure(d.SetMenuMedia(data))
 	})
-	s.change(mux, "DELETE /menu/media", "menu.media_reset", "", func(*http.Request) (any, error) {
+	s.change(mux, "DELETE /menu/media", "menu.media_reset", func(*http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
 		}
 		return true, d.ResetMenuMedia()
 	})
-	s.change(mux, "POST /menu/contacts", "menu.contact_add", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /menu/contacts", "menu.contact_add", func(r *http.Request) (any, error) {
 		d, err := s.configured()
 		if err != nil {
 			return nil, err
@@ -256,7 +252,7 @@ func (s *Server) menuRoutes(mux *http.ServeMux) {
 		noteOf(r).target, noteOf(r).stored = body.Name, true
 		return true, settingFailure(d.AddOwnerContact(store.OriginPanel, body.Name, body.Number))
 	})
-	s.change(mux, "DELETE /menu/contacts/{id}", "menu.contact_delete", "", func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /menu/contacts/{id}", "menu.contact_delete", func(r *http.Request) (any, error) {
 		d, err := s.configured()
 		if err != nil {
 			return nil, err
@@ -270,7 +266,7 @@ func (s *Server) menuRoutes(mux *http.ServeMux) {
 		return true, settingFailure(d.RemoveOwnerContact(store.OriginPanel, number))
 	})
 	for method, add := range map[string]bool{"POST": true, "DELETE": false} {
-		s.change(mux, method+" /menu/group-links", "menu.group_link", "", func(r *http.Request) (any, error) {
+		s.change(mux, method+" /menu/group-links", "menu.group_link", func(r *http.Request) (any, error) {
 			d, err := s.configured()
 			if err != nil {
 				return nil, err
@@ -285,7 +281,7 @@ func (s *Server) menuRoutes(mux *http.ServeMux) {
 			return true, settingFailure(d.ChangeGroupLinks(store.OriginPanel, body.URL, add))
 		})
 	}
-	s.change(mux, "PUT /menu/voices", "menu.voices", "", func(r *http.Request) (any, error) {
+	s.change(mux, "PUT /menu/voices", "menu.voices", func(r *http.Request) (any, error) {
 		d, err := s.configured()
 		if err != nil {
 			return nil, err

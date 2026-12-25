@@ -24,7 +24,6 @@ const (
 	planSoonest   = time.Minute
 	maxPlanName   = 60
 	maxTargetList = 500
-	wordSend      = "KIRIM"
 )
 
 type planView struct {
@@ -87,10 +86,8 @@ func (s *Server) planRoutes(mux *http.ServeMux) {
 		}
 		return p.Mime, p.Media, err
 	})
-	for _, route := range []struct{ path, word string }{{"/broadcast-plans", ""}, {"/broadcast-plans/large", wordSend}} {
-		s.change(mux, "POST "+route.path, "broadcast.plan", route.word, func(r *http.Request) (any, error) { return s.savePlan(r, route.word != "") })
-	}
-	s.change(mux, "DELETE /broadcast-plans/{id}", "broadcast.plan_delete", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /broadcast-plans", "broadcast.plan", s.savePlan)
+	s.change(mux, "DELETE /broadcast-plans/{id}", "broadcast.plan_delete", func(r *http.Request) (any, error) {
 		p, err := db.GetBroadcastPlan(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return nil, err
@@ -110,7 +107,7 @@ func (s *Server) planRoutes(mux *http.ServeMux) {
 		}
 		return out, nil
 	})
-	s.change(mux, "POST /target-lists", "broadcast.list", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /target-lists", "broadcast.list", func(r *http.Request) (any, error) {
 		var body struct {
 			Name    string   `json:"name"`
 			Targets []string `json:"targets"`
@@ -132,7 +129,7 @@ func (s *Server) planRoutes(mux *http.ServeMux) {
 		noteOf(r).target, noteOf(r).after = name, fmt.Sprintf("%d grup", len(targets))
 		return true, db.SaveTargetList(r.Context(), store.TargetList{ID: newID("l"), Name: name, Targets: targets})
 	})
-	s.change(mux, "DELETE /target-lists/{id}", "broadcast.list_delete", "", func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /target-lists/{id}", "broadcast.list_delete", func(r *http.Request) (any, error) {
 		return true, db.DeleteTargetList(r.Context(), r.PathValue("id"))
 	})
 }
@@ -204,7 +201,7 @@ func (s *Server) broadcastRequest(ctx context.Context, body broadcastBody) (comm
 }
 
 // savePlan stores a draft, or a broadcast that is sent at its time.
-func (s *Server) savePlan(r *http.Request, large bool) (any, error) {
+func (s *Server) savePlan(r *http.Request) (any, error) {
 	d, err := s.deps()
 	if err != nil {
 		return nil, err
@@ -241,8 +238,6 @@ func (s *Server) savePlan(r *http.Request, large bool) (any, error) {
 			return nil, badRequest("Pilih grup tujuannya dulu.")
 		case b.Targets() > limit:
 			return nil, badRequest(fmt.Sprintf("Satu siaran paling banyak %d grup per jam.", limit))
-		case b.Large() && !large:
-			return nil, badRequest("Tujuannya lebih dari 50 grup, jadi perlu ketik " + wordSend + ".")
 		}
 		p.Status, p.SendAt = store.PlanScheduled, body.SendAt
 	}

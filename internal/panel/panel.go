@@ -61,6 +61,7 @@ type Server struct {
 	runtime atomic.Pointer[Runtime]
 	replays *replayCache
 	groups  groupCache
+	recent  recentChats
 	// snapshots holds each group's live state for a minute, by group id.
 	snapshots sync.Map
 	// overrides holds the commands switched off for every chat.

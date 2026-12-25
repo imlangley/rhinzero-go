@@ -690,6 +690,7 @@ func (a *App) HandleInboundMessage(ctx context.Context, evt *events.Message) dis
 			wiring.reactionTargets.remember(env.ChatJID, evt.Info.Chat.ToNonAD().String(), env.MessageID, env.SenderJID, env.IsFromMe, leaf, time.Now())
 		}
 	}
+	a.panelHeard(env, evt.Message)
 	if env.Kind == ingest.KindReaction {
 		if wiring == nil || wiring.reactionTargets == nil {
 			return dispatch.ResultOK

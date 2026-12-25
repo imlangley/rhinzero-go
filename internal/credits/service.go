@@ -108,7 +108,7 @@ func statusFromProfile(p *store.Profile, isOwner bool, customTiers map[string]in
 	if isOwner {
 		status.Plan = "owner"
 	}
-	plan := Plans[status.Plan]
+	plan := CurrentPlans()[status.Plan]
 	status.PlanName = plan.Name
 	status.Unlimited = plan.Unlimited || isOwner
 	if !status.Unlimited {

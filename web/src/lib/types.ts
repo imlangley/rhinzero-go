@@ -129,9 +129,9 @@ export interface Transaction {
 }
 
 export interface Pricing {
-  plans: { Key: string; Name: string; CreditLimit: number; Price: number; Unlimited: boolean }[];
-  topups: { Key: string; Name: string; Price: number; Credit: number }[];
-  commands: { name: string; cost: number }[];
+  plans: { Key: string; Name: string; CreditLimit: number; Price: number; Unlimited: boolean; changed: boolean }[];
+  topups: { Key: string; Name: string; Price: number; Credit: number; changed: boolean }[];
+  commands: { name: string; cost: number; fixed: boolean; changed: boolean }[];
 }
 
 export interface Setting {
@@ -311,7 +311,7 @@ export interface Storage {
   at: number;
   free: number;
   total: number;
-  areas: { id: string; label: string; hint: string; bytes: number; files: number; cleanable: boolean; word: string; known: boolean; closed: boolean }[];
+  areas: { id: string; label: string; hint: string; bytes: number; files: number; cleanable: boolean; known: boolean; closed: boolean }[];
 }
 
 export interface Downloads {
@@ -327,6 +327,11 @@ export interface EnvSetting {
   hidden: boolean;
   set: boolean;
   value?: string;
+  /** Set when the panel may change it: options, a number range, or else a model name. */
+  rule?: { options?: string[]; min?: number; max?: number };
+  fromFile?: string;
+  own?: string;
+  waiting?: boolean;
 }
 
 export interface BroadcastRun {
@@ -419,4 +424,31 @@ export interface Health {
   memoryHigh: number;
   diskFree: number;
   diskTotal: number;
+}
+
+export interface RecentChat {
+  id: string;
+  name: string;
+  detail: string;
+  group: boolean;
+  unread: number;
+  at: number;
+  last: ChatLine;
+}
+
+export interface ChatLine {
+  id: string;
+  from: string;
+  mine: boolean;
+  kind: string;
+  text: string;
+  quote?: string;
+  at: number;
+}
+
+export interface Conversation {
+  name: string;
+  detail: string;
+  group: boolean;
+  messages: ChatLine[];
 }

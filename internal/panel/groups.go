@@ -155,8 +155,8 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 
 	// onGroup runs one change on the group in the address. Stored settings are
 	// logged by the store, live WhatsApp changes by the shared change handler.
-	onGroup := func(pattern, action, confirm string, stored bool, h func(r *http.Request, d *commands.Deps, jid string) (any, error)) {
-		s.change(mux, pattern, action, confirm, func(r *http.Request) (any, error) {
+	onGroup := func(pattern, action string, stored bool, h func(r *http.Request, d *commands.Deps, jid string) (any, error)) {
+		s.change(mux, pattern, action, func(r *http.Request) (any, error) {
 			d, jid, err := s.group(r)
 			if err != nil {
 				return nil, err
@@ -180,14 +180,14 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 			return out, nil
 		})
 	}
-	onGroup("PATCH /groups/{id}", "group.features", "", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("PATCH /groups/{id}", "group.features", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct{ Key, Value string }
 		if err := decode(r, &body); err != nil {
 			return nil, err
 		}
 		return nil, d.SetGroupFeature(r.Context(), jid, body.Key, body.Value)
 	})
-	onGroup("PATCH /groups/{id}/list", "group.features", "", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("PATCH /groups/{id}/list", "group.features", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct {
 			List  commands.GroupList `json:"list"`
 			Value string             `json:"value"`
@@ -198,7 +198,7 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		}
 		return nil, d.ChangeGroupList(r.Context(), jid, body.List, body.Value, body.Add)
 	})
-	onGroup("PATCH /groups/{id}/notice", "group.settings", "", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("PATCH /groups/{id}/notice", "group.settings", true, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct {
 			Leave bool   `json:"leave"`
 			Type  string `json:"type"`
@@ -209,14 +209,14 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		}
 		return nil, d.SetWelcome(r.Context(), jid, body.Leave, body.Type, body.Text)
 	})
-	s.change(mux, "PATCH /groups/{id}/label", "group.label", "", func(r *http.Request) (any, error) {
+	s.change(mux, "PATCH /groups/{id}/label", "group.label", func(r *http.Request) (any, error) {
 		_, jid, err := s.group(r)
 		if err != nil {
 			return nil, err
 		}
 		return true, s.changeLabel(r, jid, botlabel.MaxTagRunes)
 	})
-	onGroup("POST /groups/{id}/schedules", "group.schedule_add", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/schedules", "group.schedule_add", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body commands.ScheduleRequest
 		if err := decode(r, &body); err != nil {
 			return nil, err
@@ -224,15 +224,15 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		noteOf(r).after = strings.TrimSpace(body.Action + " " + body.Kind + " " + body.Day + body.Date + " " + body.Time)
 		return nil, d.AddGroupSchedule(r.Context(), jid, body, time.Now())
 	})
-	onGroup("DELETE /groups/{id}/schedules/{schedule}", "group.schedule_remove", "", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
+	onGroup("DELETE /groups/{id}/schedules/{schedule}", "group.schedule_remove", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
 		return nil, s.opts.DB.DeleteGroupSchedule(r.Context(), jid, r.PathValue("schedule"))
 	})
 	for path, paused := range map[string]bool{"pause": true, "resume": false} {
-		onGroup("POST /groups/{id}/schedules/{schedule}/"+path, "group.schedule_"+path, "", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
+		onGroup("POST /groups/{id}/schedules/{schedule}/"+path, "group.schedule_"+path, false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
 			return nil, s.pauseSchedule(r.Context(), jid, r.PathValue("schedule"), paused)
 		})
 	}
-	onGroup("PATCH /groups/{id}/info", "group.edit", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("PATCH /groups/{id}/info", "group.edit", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct{ What, Value string }
 		if err := decode(r, &body); err != nil {
 			return nil, err
@@ -240,14 +240,14 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		noteOf(r).after = strings.TrimSpace(body.What + " " + body.Value)
 		return nil, d.EditGroup(r.Context(), jid, body.What, body.Value)
 	})
-	onGroup("POST /groups/{id}/photo", "group.photo", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/photo", "group.photo", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		data, err := s.upload(r, maxPhotoBytes)
 		if err != nil {
 			return nil, err
 		}
 		return nil, d.SetGroupPhoto(r.Context(), jid, data)
 	})
-	onGroup("POST /groups/{id}/invite", "group.invite", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/invite", "group.invite", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct {
 			Reset bool `json:"reset"`
 		}
@@ -257,7 +257,7 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		noteOf(r).after = map[bool]string{true: "tautan baru", false: "tautan dibuka"}[body.Reset]
 		return d.GroupInvite(r.Context(), jid, body.Reset)
 	})
-	onGroup("POST /groups/{id}/members", "group.member_add", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/members", "group.member_add", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		var body struct {
 			Number string `json:"number"`
 		}
@@ -271,7 +271,7 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		noteOf(r).after = member
 		return nil, d.ChangeGroupMember(r.Context(), jid, member, "add")
 	})
-	onGroup("POST /groups/{id}/members/{member}/{action}", "group.member", "", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/members/{member}/{action}", "group.member", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		member, ok := s.auth.open(r.PathValue("member"))
 		if !ok {
 			return nil, notFound("Orang itu tidak ditemukan.")
@@ -279,14 +279,14 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		noteOf(r).after = r.PathValue("action") + " " + member
 		return nil, d.ChangeGroupMember(r.Context(), jid, member, r.PathValue("action"))
 	})
-	onGroup("POST /groups/{id}/leave", "group.leave", "KELUAR", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
+	onGroup("POST /groups/{id}/leave", "group.leave", false, func(r *http.Request, d *commands.Deps, jid string) (any, error) {
 		return nil, d.LeaveGroup(r.Context(), jid)
 	})
-	onGroup("DELETE /groups/{id}", "group.forget", "HAPUS", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
+	onGroup("DELETE /groups/{id}", "group.forget", false, func(r *http.Request, _ *commands.Deps, jid string) (any, error) {
 		return nil, s.opts.DB.ForgetChat(r.Context(), jid)
 	})
 
-	s.change(mux, "POST /groups/join", "group.join", "", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /groups/join", "group.join", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
@@ -302,8 +302,8 @@ func (s *Server) groupRoutes(mux *http.ServeMux) {
 		s.forgetGroups()
 		return true, settingFailure(err)
 	})
-	s.change(mux, "POST /groups/bulk", "group.bulk", "", s.bulkFeature)
-	s.change(mux, "POST /groups/copy", "group.copy", "", s.copyGroup)
+	s.change(mux, "POST /groups/bulk", "group.bulk", s.bulkFeature)
+	s.change(mux, "POST /groups/copy", "group.copy", s.copyGroup)
 }
 
 // group resolves the group in the address.

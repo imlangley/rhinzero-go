@@ -21,8 +21,6 @@ const (
 	maxBody       = 1 << 20
 	writeDeadline = 30 * time.Second
 	slotWait      = 10 * time.Second
-	// confirmHeader carries the word the owner typed for an R3 action.
-	confirmHeader = "X-Confirm"
 	idemHeader    = "Idempotency-Key"
 )
 
@@ -151,25 +149,14 @@ func (s *Server) get(mux *http.ServeMux, pattern string, h handlerFunc) {
 	})
 }
 
-// change registers a mutation. confirm is the word an irreversible action (R3)
-// needs; "" is for the rest.
-func (s *Server) change(mux *http.ServeMux, pattern, action, confirm string, h handlerFunc) {
+// change registers a mutation. The page asks first when it cannot be undone.
+func (s *Server) change(mux *http.ServeMux, pattern, action string, h handlerFunc) {
 	method, path, _ := strings.Cut(pattern, " ")
 	mux.HandleFunc(method+" /api/v1"+path, func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get(idemHeader)
 		if len(key) < 8 || len(key) > 100 {
 			s.writeError(w, r, badRequest("Nomor aksi tidak ada. Muat ulang halaman."))
 			return
-		}
-		if confirm != "" {
-			if r.Header.Get(confirmHeader) != confirm {
-				s.writeError(w, r, &apiError{status: 400, code: "confirm_word", message: "Ketik " + confirm + " untuk melanjutkan."})
-				return
-			}
-			if time.Since(time.UnixMilli(sessionOf(r).ConfirmedAt)) > confirmWindow {
-				s.writeError(w, r, &apiError{status: 403, code: "confirm_password", message: "Masukkan password lagi untuk aksi ini."})
-				return
-			}
 		}
 		// The session is part of the key, so one browser can never replay
 		// another's answer.

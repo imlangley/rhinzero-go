@@ -22,6 +22,7 @@ import (
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/diagnostics"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -351,7 +352,11 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	}
 	if cfg != nil {
 		a.ConfigMgr = config.NewManager(cfgPath, cfg)
-		a.ConfigMgr.SetOnChange(a.auditConfig)
+		credits.SetPrices(cfg.Cfg.Prices)
+		a.ConfigMgr.SetOnChange(func(origin string, before, after *config.FileConfig) {
+			credits.SetPrices(after.Cfg.Prices)
+			a.auditConfig(origin, before, after)
+		})
 	}
 
 	// 5) Preflight. Strict mode fails fast. The env map is built from the

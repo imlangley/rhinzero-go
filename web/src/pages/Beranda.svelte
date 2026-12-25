@@ -59,7 +59,7 @@
       {/if}
 
       <section class="mt-8" aria-labelledby="today">
-        <table class="num w-full border-collapse text-right">
+        <div class="card"><table class="num w-full border-collapse text-right">
           <caption class="sr-only">Angka hari ini dibanding rata-rata 7 hari</caption>
           <thead><tr class="border-b border-line text-soft">
             <th id="today" scope="col" class="py-2 text-left text-base font-semibold text-ink">Hari ini</th>
@@ -74,7 +74,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
+        </table></div>
         <a class="btn btn-quiet mt-2 -ml-4" href="/laporan">Lihat laporan<Icon name="next" size={18} /></a>
       </section>
 

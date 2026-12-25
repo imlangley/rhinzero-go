@@ -16,7 +16,7 @@
   {/if}
   {@render children(from.data)}
 {:else if from.error}
-  <div class="flex flex-col items-start gap-3 border-y border-line py-6" role="alert">
+  <div class="flex flex-col items-start gap-3 rounded-lg bg-raised p-5" role="alert">
     <p class="flex items-start gap-2"><span class="mt-0.5 text-bad"><Icon name="alert" /></span>{from.error.message}</p>
     <button class="btn" onclick={() => from.reload()}><Icon name="reload" />Coba lagi</button>
   </div>

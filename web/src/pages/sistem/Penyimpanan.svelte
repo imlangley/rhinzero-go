@@ -37,7 +37,7 @@
   }
   async function clean(a: Area) {
     const list = chosen;
-    if (await act({ title: `Hapus ${number(list.length)} item, ${bytes(size)}?`, detail: `Dari ${a.label.toLowerCase()}. Hanya yang kamu centang yang dihapus, dan tidak bisa dikembalikan.`, label: 'Hapus', word: a.word || undefined, danger: true, done: `${bytes(size)} dibersihkan.`, run: (o) => send('POST', `/storage/${a.id}/clean`, { items: list }, o) })) area = null;
+    if (await act({ title: `Hapus ${number(list.length)} item, ${bytes(size)}?`, detail: `Dari ${a.label.toLowerCase()}. Hanya yang kamu centang yang dihapus, dan tidak bisa dikembalikan.`, label: 'Hapus', danger: true, done: `${bytes(size)} dibersihkan.`, run: (o) => send('POST', `/storage/${a.id}/clean`, { items: list }, o) })) area = null;
     await page.reload();
   }
   async function backup() {
@@ -48,10 +48,10 @@
   }
   async function download(b: StoredItem) {
     let link = '';
-    if (await act({ title: 'Unduh cadangan database?', detail: 'Isinya obrolan AI, ingatan, dan nomor semua user. Simpan di tempat yang aman.', label: 'Unduh', word: 'UNDUH', done: 'Unduhan dimulai.', run: async (o) => { link = await send<string>('POST', `/backups/${b.name}/open`, undefined, o); } })) location.href = link;
+    if (await act({ label: 'Unduh', done: 'Unduhan dimulai.', run: async (o) => { link = await send<string>('POST', `/backups/${b.name}/open`, undefined, o); } })) location.href = link;
   }
   async function drop(b: StoredItem) {
-    await act({ title: `Hapus cadangan ${when(b.at)}?`, detail: b.name, label: 'Hapus', word: 'HAPUS', done: 'Cadangan dihapus.', run: (o) => send('DELETE', `/backups/${b.name}`, undefined, o) });
+    await act({ title: `Hapus cadangan ${when(b.at)}?`, detail: b.name, label: 'Hapus', danger: true, done: 'Cadangan dihapus.', run: (o) => send('DELETE', `/backups/${b.name}`, undefined, o) });
     await backups.reload();
   }
 </script>

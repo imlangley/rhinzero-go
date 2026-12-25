@@ -11,10 +11,10 @@
   const list = resource<PanelSession[]>(() => '/sessions');
 
   async function drop(s: PanelSession) {
-    if (await act({ title: `Keluarkan ${s.device}?`, detail: 'Browser itu harus memasukkan password lagi.', label: 'Keluarkan', done: `${s.device} dikeluarkan.`, run: (o) => send('DELETE', `/sessions/${s.id}`, undefined, o) })) await list.reload();
+    if (await act({ label: 'Keluarkan', done: `${s.device} dikeluarkan.`, run: (o) => send('DELETE', `/sessions/${s.id}`, undefined, o) })) await list.reload();
   }
   async function dropAll() {
-    if (await act({ title: 'Keluarkan semua perangkat?', detail: 'Termasuk browser ini. Semua harus masuk lagi.', label: 'Keluarkan semua', danger: true, done: 'Semua perangkat dikeluarkan.', run: (o) => send('DELETE', '/sessions/all', undefined, o) })) session.state = 'out';
+    if (await act({ label: 'Keluarkan semua', danger: true, done: 'Semua perangkat dikeluarkan.', run: (o) => send('DELETE', '/sessions/all', undefined, o) })) session.state = 'out';
   }
 </script>
 

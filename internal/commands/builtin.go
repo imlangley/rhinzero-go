@@ -740,8 +740,15 @@ func affinityLabel(st credits.UserCreditStatus) string {
 // ---------- .pricing / .affinity ----------
 
 func (dp *Deps) pricing() dispatch.HandlerFunc {
-	plans := make([]credits.Plan, 0, len(credits.Plans))
-	for _, p := range credits.Plans {
+	return func(ctx context.Context, cc *dispatch.CommandContext) error {
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, pricingText())
+	}
+}
+
+func pricingText() string {
+	table := credits.CurrentPlans()
+	plans := make([]credits.Plan, 0, len(table))
+	for _, p := range table {
 		if p.Key == "owner" {
 			continue
 		}
@@ -752,8 +759,9 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 	for _, p := range plans {
 		planRows = append(planRows, uiFact(p.Name, fmt.Sprintf("Rp%s · %s kredit harian", uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.CreditLimit)))))
 	}
-	pkgs := make([]credits.TopupPackage, 0, len(credits.TopupPackages))
-	for _, p := range credits.TopupPackages {
+	topups := credits.CurrentTopups()
+	pkgs := make([]credits.TopupPackage, 0, len(topups))
+	for _, p := range topups {
 		pkgs = append(pkgs, p)
 	}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Price < pkgs[j].Price })
@@ -761,14 +769,11 @@ func (dp *Deps) pricing() dispatch.HandlerFunc {
 	for _, p := range pkgs {
 		topupRows = append(topupRows, uiFact(p.Name, fmt.Sprintf("Rp%s · %s kredit permanen", uiMetric(fmt.Sprint(p.Price)), uiMetric(fmt.Sprint(p.Credit)))))
 	}
-	text := uiJoin(
+	return uiJoin(
 		uiCard("Paket", planRows...),
 		uiCard("Isi Ulang", topupRows...),
 		uiNote("Kredit isi ulang tidak kedaluwarsa saat kuota diperbarui."),
 	)
-	return func(ctx context.Context, cc *dispatch.CommandContext) error {
-		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
-	}
 }
 
 func (dp *Deps) affinity() dispatch.HandlerFunc {

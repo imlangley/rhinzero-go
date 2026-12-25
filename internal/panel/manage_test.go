@@ -19,7 +19,10 @@ import (
 	"time"
 
 	"github.com/HugoSmits86/nativewebp"
+	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/credits"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
@@ -106,10 +109,7 @@ func TestStickerBulkPreviewAndTwins(t *testing.T) {
 	}
 	var done struct{ Done []string }
 	body := `{"hashes":["` + hash + `","` + strings.Repeat("0", 64) + `"]}`
-	if code, e := c.call("POST", "/api/v1/sticker-bulk/delete", body, nil, nil); code != 400 || e != "confirm_word" {
-		t.Fatalf("delete without the word = %d %s", code, e)
-	}
-	if code, e := c.call("POST", "/api/v1/sticker-bulk/delete", body, &done, confirmed("HAPUS")); code != 200 || !slices.Equal(done.Done, []string{hash}) {
+	if code, e := c.call("POST", "/api/v1/sticker-bulk/delete", body, &done, nil); code != 200 || !slices.Equal(done.Done, []string{hash}) {
 		t.Fatalf("bulk delete = %d %s %+v", code, e, done)
 	}
 	if res := c.request("GET", "/api/v1/stickers/"+hash, "", nil); res.StatusCode != 404 {
@@ -366,5 +366,77 @@ func TestAlertsWaitAndDoNotRepeat(t *testing.T) {
 	}
 	if c.s.alertsOn() {
 		t.Fatal("switched off but still on")
+	}
+}
+
+func TestStickerChoicesFollowTheFilter(t *testing.T) {
+	c := newPanel(t, nil).signIn()
+	attachDeps(t, c, withStickers(t))
+	var all, off map[string]bool
+	if code, e := c.call("GET", "/api/v1/sticker-choices", "", &all, nil); code != 200 || len(all) == 0 {
+		t.Fatalf("all = %d %s, %d", code, e, len(all))
+	}
+	for hash := range all {
+		c.call("POST", "/api/v1/sticker-bulk/off", `{"hashes":["`+hash+`"]}`, nil, nil)
+		if c.call("GET", "/api/v1/sticker-choices?kind=off", "", &off, nil); len(off) != 1 || !off[hash] {
+			t.Fatalf("off = %v", off)
+		}
+		break
+	}
+	if code, _ := c.call("GET", "/api/v1/sticker-choices?kind=lain", "", nil, nil); code != 400 {
+		t.Fatalf("unknown filter = %d", code)
+	}
+}
+
+func TestPriceAndServerSettingChanges(t *testing.T) {
+	t.Cleanup(func() { credits.SetPrices(nil) })
+	c := newPanel(t, withConfig(t)).signIn()
+	reg := dispatch.NewRegistry()
+	for _, name := range []string{"txt2img", "menu"} {
+		if err := reg.Register(dispatch.RouteSpec{Name: name, Handler: func(context.Context, *dispatch.CommandContext) error { return nil }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &commands.Deps{DB: c.s.opts.DB, Config: c.s.opts.Config, Router: reg.Freeze()}
+	c.s.Attach(Runtime{Deps: d})
+	d.Config.SetOnChange(func(_ string, _, after *config.FileConfig) { credits.SetPrices(after.Cfg.Prices) })
+	for body, want := range map[string]int{
+		`{"kind":"command","key":"menu","cost":3}`:               400,
+		`{"kind":"command","key":"txt2img","cost":-1}`:           400,
+		`{"kind":"command","key":"tidakada","cost":1}`:           404,
+		`{"kind":"plan","key":"owner","limit":5}`:                404,
+		`{"kind":"plan","key":"lite","limit":0,"price":1}`:       400,
+		`{"kind":"lain","key":"lite"}`:                           404,
+		`{"kind":"command","key":"txt2img","cost":50}`:           200,
+		`{"kind":"plan","key":"lite","limit":300,"price":12000}`: 200,
+	} {
+		if code, e := c.call("PUT", "/api/v1/prices", body, nil, nil); code != want {
+			t.Fatalf("%s = %d %s, want %d", body, code, e, want)
+		}
+	}
+	if credits.CommandCost("txt2img").Cost != 50 || credits.CurrentPlans()["lite"].CreditLimit != 300 {
+		t.Fatal("the new prices are not in use")
+	}
+	if c.call("PUT", "/api/v1/prices", `{"kind":"command","key":"txt2img","reset":true}`, nil, nil); credits.CommandCost("txt2img").Cost != 35 {
+		t.Fatal("the built-in price did not come back")
+	}
+	list, _ := c.s.opts.DB.ListAudit(t.Context(), store.AuditQuery{Action: "price.change"})
+	if len(list) == 0 || list[0].Target != ".txt2img" || list[0].Before != "50 kredit" || list[0].After != "35 kredit" {
+		t.Fatalf("log = %+v", list)
+	}
+
+	if code, e := c.call("PUT", "/api/v1/env/AI_MAX_TOKENS", `{"value":"8000"}`, nil, nil); code != 200 {
+		t.Fatalf("setting = %d %s", code, e)
+	}
+	for name, value := range map[string]string{"PANEL_PASSWORD": "abc", "AI_MAX_TOKENS": "banyak"} {
+		if code, _ := c.call("PUT", "/api/v1/env/"+name, `{"value":"`+value+`"}`, nil, nil); code != 400 {
+			t.Fatalf("%s = %d", name, code)
+		}
+	}
+	var env []config.EnvSetting
+	c.call("GET", "/api/v1/env", "", &env, nil)
+	i := slices.IndexFunc(env, func(e config.EnvSetting) bool { return e.Name == "AI_MAX_TOKENS" })
+	if !env[i].Waiting || env[i].Own != "8000" {
+		t.Fatalf("setting = %+v", env[i])
 	}
 }

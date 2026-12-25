@@ -47,7 +47,7 @@
         <h2 id="harian" class="sr-only">Per hari</h2>
         <div class="mb-4 grid grid-cols-2 gap-2 lg:grid-cols-4" role="group" aria-label="Angka yang digambar">
           {#each Object.entries(measures) as [key, label] (key)}
-            <button class="rounded-md px-4 py-3 text-left {measure === key ? 'bg-tint' : 'bg-sunken hover:bg-tint'}" aria-pressed={measure === key} onclick={() => (measure = key as Measure)}><span class="block {measure === key ? 'font-medium text-accent' : 'text-soft'}">{label}</span><span class="num block text-xl font-semibold">{number(total(r, key as Measure))}</span></button>
+            <button class="rounded-lg px-4 py-3 text-left {measure === key ? 'bg-tint' : 'bg-raised hover:bg-tint'}" aria-pressed={measure === key} onclick={() => (measure = key as Measure)}><span class="block {measure === key ? 'font-medium text-accent' : 'text-soft'}">{label}</span><span class="num block text-xl font-semibold">{number(total(r, key as Measure))}</span></button>
           {/each}
         </div>
         <Chart label="{measures[measure]} per hari" points={r.days.map((d) => ({ name: name(d.day), value: d[measure] }))} show={(n) => `${number(n)} ${units[measure]}`} />
@@ -60,10 +60,10 @@
         {@render ranking('Unduhan per situs', r.sites, 'unduhan', '', 'Belum ada unduhan di rentang ini.')}
         <section class="min-w-0" aria-labelledby="paket">
           <h2 id="paket" class="mb-2">Paket yang sedang dipakai</h2>
-          <table class="num w-full text-right">
+          <div class="card"><table class="num w-full text-right">
             <thead class="text-soft"><tr class="border-b border-line"><th class="py-2 text-left font-normal" scope="col">Paket</th><th class="py-2 font-normal" scope="col">User</th><th class="py-2 font-normal" scope="col">Harga</th></tr></thead>
             <tbody>{#each r.plans as p (p.name)}<tr class="border-b border-line"><th scope="row" class="py-2.5 text-left font-medium">{p.name}</th><td>{number(p.users)}</td><td>{p.price ? `Rp${number(p.price)}` : 'gratis'}</td></tr>{/each}</tbody>
-          </table>
+          </table></div>
           <p class="num mt-2 text-soft">Perkiraan nilai Rp{number(value(r))}: jumlah user dikali harga paket. Bukan uang yang masuk, karena bot tidak mencatat pembayaran.</p>
         </section>
       </div>

@@ -37,7 +37,7 @@
 <Page title="Perintah" back="/sistem" lead="Angka pemakaian dari 7 hari terakhir. Perintah yang dimatikan tidak memotong kredit." wide>
   <div class="mb-4 flex flex-col gap-2 lg:flex-row">
     <Search label="Cari perintah" />
-    <div class="flex gap-2">
+    <div class="flex flex-wrap gap-2 lg:flex-nowrap">
       <Pick label="Tampilkan" name="tampil" options={[['', 'Semua'], ['mati', 'Dimatikan'], ['gagal', 'Pernah gagal'], ['admin', 'Khusus admin'], ['owner', 'Khusus owner']]} />
       <Pick label="Urutkan" name="urut" options={[['', 'Nama'], ['pakai', 'Paling dipakai'], ['gagal', 'Paling gagal'], ['lama', 'Paling lama']]} />
     </div>

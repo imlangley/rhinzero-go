@@ -25,7 +25,7 @@
   });
 
   async function resetAll(kind: 'private' | 'group', name: string) {
-    await act({ title: `Reset ingatan AI di semua ${name}?`, detail: 'Riwayat obrolan dan ringkasannya dihapus dan tidak bisa dikembalikan. Fakta yang diingat tentang user tetap ada.', label: 'Reset semua', word: 'RESET', done: `Ingatan AI di semua ${name} direset.`, run: (o) => send('POST', '/ai/reset', { kind }, o) });
+    await act({ title: `Reset ingatan AI di semua ${name}?`, detail: 'Riwayat obrolan dan ringkasannya dihapus dan tidak bisa dikembalikan. Fakta yang diingat tentang user tetap ada.', label: 'Reset semua', danger: true, done: `Ingatan AI di semua ${name} direset.`, run: (o) => send('POST', '/ai/reset', { kind }, o) });
   }
 </script>
 
@@ -49,8 +49,8 @@
     <Load from={info}>
       {#snippet children(i)}
         {#if usage.length}
-          <table class="num w-full text-right"><thead class="text-soft"><tr class="border-b border-line"><th class="py-2 text-left font-normal" scope="col">Model</th><th class="py-2 font-normal" scope="col">Panggilan</th><th class="py-2 font-normal" scope="col">Token</th></tr></thead>
-            <tbody>{#each usage as [model, u] (model)}<tr class="border-b border-line"><th scope="row" class="py-2.5 pr-3 text-left font-medium wrap-anywhere">{model}</th><td>{number(u.turns)}</td><td>{number(u.tokens)}</td></tr>{/each}</tbody></table>
+          <div class="card"><table class="num w-full text-right"><thead class="text-soft"><tr class="border-b border-line"><th class="py-2 text-left font-normal" scope="col">Model</th><th class="py-2 font-normal" scope="col">Panggilan</th><th class="py-2 font-normal" scope="col">Token</th></tr></thead>
+            <tbody>{#each usage as [model, u] (model)}<tr class="border-b border-line"><th scope="row" class="py-2.5 pr-3 text-left font-medium wrap-anywhere">{model}</th><td>{number(u.turns)}</td><td>{number(u.tokens)}</td></tr>{/each}</tbody></table></div>
         {:else}<p class="note">Belum ada panggilan AI yang tercatat di rentang ini.</p>{/if}
 
         <h2 class="mt-8 mb-2">Model yang dipakai</h2>

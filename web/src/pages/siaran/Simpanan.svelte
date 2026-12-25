@@ -17,7 +17,8 @@
     await plans.reload();
   }
   async function dropList(l: TargetList) {
-    await act({ title: `Hapus daftar ${l.name}?`, detail: 'Grupnya sendiri tidak berubah.', label: 'Hapus daftar', danger: true, done: 'Daftar dihapus.', run: (o) => send('DELETE', `/target-lists/${l.id}`, undefined, o) });
+    await act({ label: 'Hapus daftar', done: 'Daftar dihapus.', run: (o) => send('DELETE', `/target-lists/${l.id}`, undefined, o),
+      undo: async (o) => { await send('POST', '/target-lists', { name: l.name, targets: l.targets.map((t) => t.id) }, o); await lists.reload(); } });
     await lists.reload();
   }
 </script>

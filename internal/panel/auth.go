@@ -33,8 +33,6 @@ const (
 
 	maxLoginFailures = 5
 	loginWindow      = 15 * time.Minute
-	// confirmWindow is how long a password entry covers irreversible actions.
-	confirmWindow = 10 * time.Minute
 	// touchEvery spares the database a write on every request.
 	touchEvery = time.Minute
 
@@ -190,7 +188,7 @@ func (a *auth) session(r *http.Request, login string, now time.Time) (store.Pane
 		return store.PanelSession{}, store.ErrNotFound
 	}
 	if now.UnixMilli()-sess.LastSeenAt > touchEvery.Milliseconds() {
-		if err := a.db.TouchPanelSession(r.Context(), sess.TokenHash, now, false); err != nil {
+		if err := a.db.TouchPanelSession(r.Context(), sess.TokenHash, now); err != nil {
 			return sess, err
 		}
 	}

@@ -24,7 +24,7 @@
 
   async function update(name: string) {
     let text = '';
-    await act({ title: `Perbarui ${name}?`, detail: 'Unduhan yang sedang jalan tidak terganggu. Versi lama tetap dipakai kalau pembaruan gagal.', label: 'Perbarui', done: 'Pemeriksaan selesai.', run: async (o) => {
+    await act({ label: 'Perbarui', done: 'Pemeriksaan selesai.', run: async (o) => {
       updating = name;
       try {
         const r = await send<{ updated: boolean; version: string; skipped: boolean }>('POST', `/tools/${name}/update`, undefined, o);
@@ -35,11 +35,11 @@
     await versions.reload();
   }
   async function replace(name: string, form: FormData, file: string) {
-    await act({ title: `Ganti cookie ${site(name)}?`, detail: `Isi ${file} menggantikan yang lama. Setelah tersimpan, isinya tidak bisa dilihat lagi dari panel.`, label: 'Ganti', done: 'Cookie diganti.', run: (o) => send('PUT', `/cookies/${name}`, form, o) });
+    await act({ label: 'Ganti', done: 'Cookie diganti.', run: (o) => send('PUT', `/cookies/${name}`, form, o) });
     await page.reload();
   }
   async function drop(name: string) {
-    await act({ title: `Hapus cookie ${site(name)}?`, detail: 'Unduhan yang butuh login di situs ini akan gagal sampai ada cookie baru.', label: 'Hapus', word: 'HAPUS', done: 'Cookie dihapus.', run: (o) => send('DELETE', `/cookies/${name}`, undefined, o) });
+    await act({ title: `Hapus cookie ${site(name)}?`, detail: 'Unduhan yang butuh login di situs ini akan gagal sampai ada cookie baru.', label: 'Hapus', danger: true, done: 'Cookie dihapus.', run: (o) => send('DELETE', `/cookies/${name}`, undefined, o) });
     await page.reload();
   }
 </script>

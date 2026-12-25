@@ -89,7 +89,7 @@ func (s *Server) aiRoutes(mux *http.ServeMux) {
 		}
 		return map[string]any{"list": out, "total": total}, nil
 	})
-	s.change(mux, "DELETE /ai/chats/{id}", "ai.reset", "", func(r *http.Request) (any, error) {
+	s.change(mux, "DELETE /ai/chats/{id}", "ai.reset", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err
@@ -104,7 +104,7 @@ func (s *Server) aiRoutes(mux *http.ServeMux) {
 		}
 		return true, d.RunAIReset(r.Context(), jid)
 	})
-	s.change(mux, "POST /ai/reset", "ai.reset_all", "RESET", func(r *http.Request) (any, error) {
+	s.change(mux, "POST /ai/reset", "ai.reset_all", func(r *http.Request) (any, error) {
 		d, err := s.deps()
 		if err != nil {
 			return nil, err

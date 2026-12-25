@@ -44,8 +44,8 @@
   }
   async function setOpen(g: GroupInfo) {
     await act(g.closed
-      ? { title: `Buka ${g.name}?`, detail: 'Semua anggota bisa mengirim pesan lagi.', label: 'Buka grup', done: 'Grup dibuka.', run: (o) => send('PATCH', `${path}/info`, { what: 'open' }, o) }
-      : { title: `Tutup ${g.name}?`, detail: 'Hanya admin yang bisa mengirim pesan.', label: 'Tutup grup', done: 'Grup ditutup.', run: (o) => send('PATCH', `${path}/info`, { what: 'close' }, o) });
+      ? { label: 'Buka grup', done: 'Grup dibuka.', run: (o) => send('PATCH', `${path}/info`, { what: 'open' }, o) }
+      : { label: 'Tutup grup', done: 'Grup ditutup.', run: (o) => send('PATCH', `${path}/info`, { what: 'close' }, o) });
     await group.reload();
   }
   const showInvite = () => act({ label: 'Lihat', done: 'Tautan ditampilkan.', run: async (o) => { invite = await send<string>('POST', `${path}/invite`, { reset: false }, o); } });
@@ -56,13 +56,13 @@
     if (!file) return;
     const form = new FormData();
     form.set('file', file);
-    await act({ title: `Ganti foto ${g.name}?`, detail: `Semua anggota melihat foto baru: ${file.name}.`, label: 'Ganti foto', done: 'Foto grup diganti.', run: (o) => send('POST', `${path}/photo`, form, o) });
+    await act({ label: 'Ganti foto', done: 'Foto grup diganti.', run: (o) => send('POST', `${path}/photo`, form, o) });
   }
   async function leave(g: GroupInfo) {
-    if (await act({ title: `Bot keluar dari ${g.name}?`, detail: 'Setelan, statistik, dan ingatan AI grup ini ikut terhapus. Bot hanya bisa masuk lagi lewat undangan.', label: 'Keluar dari grup', word: 'KELUAR', done: 'Bot keluar dari grup.', run: (o) => send('POST', `${path}/leave`, undefined, o) })) go('/grup');
+    if (await act({ title: `Bot keluar dari ${g.name}?`, detail: 'Setelan, statistik, dan ingatan AI grup ini ikut terhapus. Bot hanya bisa masuk lagi lewat undangan.', label: 'Keluar dari grup', danger: true, done: 'Bot keluar dari grup.', run: (o) => send('POST', `${path}/leave`, undefined, o) })) go('/grup');
   }
   async function forget(g: GroupInfo) {
-    await act({ title: `Hapus data ${g.name}?`, detail: 'Fitur, statistik anggota, ingatan AI, dan label bot kembali kosong. Jadwal dan peringatan anggota tetap ada, dan bot tetap di grup.', label: 'Hapus data', word: 'HAPUS', done: 'Data grup dihapus.', run: (o) => send('DELETE', path, undefined, o) });
+    await act({ title: `Hapus data ${g.name}?`, detail: 'Fitur, statistik anggota, ingatan AI, dan label bot kembali kosong. Jadwal dan peringatan anggota tetap ada, dan bot tetap di grup.', label: 'Hapus data', danger: true, done: 'Data grup dihapus.', run: (o) => send('DELETE', path, undefined, o) });
     await group.reload();
   }
   function editNotice(g: GroupInfo, leaving: boolean) {
@@ -75,7 +75,7 @@
 </script>
 
 {#snippet switches(g: GroupInfo, moderation: boolean)}
-  <ul class="rows gap-x-12 xl:grid xl:grid-cols-2 xl:divide-y-0 xl:border-b-0 xl:*:border-b xl:*:border-line">
+  <ul class="rows gap-x-12 xl:grid xl:grid-cols-2 xl:divide-y-0 xl:*:-mb-px xl:*:border-b xl:*:border-line">
     {#each g.features.filter((f) => f.moderation === moderation) as f (f.key)}
       <li class="row"><label class="min-w-0 grow" for="f-{f.key}"><span class="block">{f.label}</span><span class="block text-soft">{f.hint}</span></label>
         <input id="f-{f.key}" class="switch" type="checkbox" role="switch" checked={f.on} onchange={(e) => toggle(f.key, f.label, e.currentTarget)} /></li>
@@ -86,6 +86,7 @@
 <Load from={group} rows={8}>
   {#snippet children(g)}
     <Page title={g.name || 'Tanpa nama'} back="/grup" wide>
+      {#snippet tools()}<a class="btn" href="/chat/{id}">Kirim pesan</a>{/snippet}
       <p class="num -mt-3 mb-5 text-soft">{number(g.members)} anggota, {number(g.admins)} admin{#if g.closed}, sedang ditutup{/if}. Bot {g.botAdmin ? 'jadi admin' : 'bukan admin'}.</p>
       {#if !g.live}<p class="note mb-4">WhatsApp tidak menjawab, jadi data anggota dan admin tidak tampil. Setelan di bawah tetap bisa diubah.</p>{/if}
       <Tabs label="Bagian grup" tabs={[['', 'Ringkasan'], ['fitur', 'Fitur'], ['moderasi', 'Moderasi'], ['anggota', 'Anggota'], ['jadwal', `Jadwal${g.schedules.length ? ` ${g.schedules.length}` : ''}`]]} />
@@ -98,7 +99,7 @@
         <WordList title="Perintah yang dimatikan di sini" hint="Di grup lain perintahnya tetap jalan." items={g.commands} placeholder="nama perintah" change={list('commands')} onsaved={group.reload} />
       {:else if param('bagian') === 'moderasi'}
         {#if g.live && !g.botAdmin}<p class="note mb-4">Bot bukan admin, jadi pilihan di bawah tersimpan tapi baru jalan setelah bot dijadikan admin.</p>{/if}
-        <div class="rows mb-0 border-b-0"><div class="row flex-wrap"><label class="min-w-0 grow basis-48" for="antilink">Antitautan<span class="block text-soft">Untuk pesan berisi tautan terlarang</span></label>
+        <div class="rows mb-3"><div class="row flex-wrap"><label class="min-w-0 grow basis-48" for="antilink">Antitautan<span class="block text-soft">Untuk pesan berisi tautan terlarang</span></label>
           <select id="antilink" class="field w-auto max-sm:w-full" value={g.antilink} onchange={(e) => antilink(g, e.currentTarget)}><option value="off">Biarkan</option><option value="on">Hapus pesannya</option><option value="kick">Hapus dan keluarkan</option></select></div></div>
         {@render switches(g, true)}
         <WordList title="Tautan terlarang" hint="Kosong berarti semua tautan dianggap terlarang." items={g.links} placeholder="contoh.com" change={list('links')} onsaved={group.reload} />

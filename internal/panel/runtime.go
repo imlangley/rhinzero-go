@@ -17,6 +17,8 @@ type Runtime struct {
 	Dispatcher *dispatch.Dispatcher
 	// Lanes reports the inbound lanes; nil without WhatsApp.
 	Lanes func() []health.QueueStatus
+	// Send sends one message as the bot; nil without WhatsApp.
+	Send func(ctx context.Context, m ChatSend) error
 	// Tools reads and updates the downloader programs.
 	Tools Tools
 }
@@ -54,5 +56,6 @@ func (s *Server) routes() http.Handler {
 	s.controlRoutes(private)
 	s.healthRoutes(private)
 	s.reportRoutes(private)
+	s.chatRoutes(private)
 	return s.guard(open)
 }
