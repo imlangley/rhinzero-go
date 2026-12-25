@@ -359,6 +359,38 @@ func TestGroupAFKReturnAndTagBan(t *testing.T) {
 	}
 }
 
+// TestGroupAFKOwnerReturnClears proves an owner's AFK ends when they speak, like
+// anyone else's: it once stayed on for days and kept warning people who replied.
+func TestGroupAFKOwnerReturnClears(t *testing.T) {
+	a, fake := moderationTestApp(t)
+	a.pending.dispatcher.Groups = fake
+	ctx := context.Background()
+	chat := "120363021212121219@g.us"
+	owner := "6283333333333@s.whatsapp.net"
+	away := "6284444444444@s.whatsapp.net"
+	a.ownerCheck = func(jid, _ string) bool { return jid == owner }
+	for _, jid := range []string{owner, away} {
+		if err := a.Store.SetAFK(ctx, jid, "tidur", time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Replying to an AFK member still never counts against the owner, and it
+	// ends the owner's own AFK.
+	a.HandleInboundMessage(ctx, groupMentionEvent("AFO1", chat, owner, "@away", []string{away}))
+	if _, still, err := a.Store.GetAFK(ctx, owner); err != nil || still {
+		t.Fatalf("owner still AFK after speaking: %v, err %v", still, err)
+	}
+	if len(fake.replies) != 1 || !strings.Contains(fake.replies[0], "balik lagi") {
+		t.Fatalf("want one return notice, got %v", fake.replies)
+	}
+	// Tagging the owner afterwards is silent.
+	a.HandleInboundMessage(ctx, groupMentionEvent("AFO2", chat, "6281111111111@s.whatsapp.net", "@owner", []string{owner}))
+	if len(fake.replies) != 1 {
+		t.Fatalf("tagging a returned owner must be silent, got %v", fake.replies)
+	}
+}
+
 // TestGroupDuplicateAFKTagCountsOnce proves canonical dedupe stops a redelivered
 // AFK tag from double-counting (the frame is journaled as handled).
 func TestGroupDuplicateAFKTagCountsOnce(t *testing.T) {

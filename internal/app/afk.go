@@ -65,18 +65,15 @@ func (a *App) handleAFK(ctx context.Context, env ingest.Envelope) (dispatch.Resu
 	if env.IsFromMe || env.SenderJID == "" {
 		return dispatch.ResultOK, false
 	}
-	// The bot's owner/coowner never trips the AFK rules (v1 !is.owner &&
-	// !is.coowner, interactive.js:915-916). is.me is already excluded above.
-	if owner != nil && owner(env.SenderJID, env.SenderLID) {
-		return dispatch.ResultOK, false
-	}
 	db := wiring.cmdDeps.DB
 
 	// isTagAfk (v1:911-917): mention of an AFK member other than the sender,
-	// with the message carrying "@" (or a quote).
-	target, ok := a.afkTagTarget(ctx, db, wiring.cmdDeps.GroupLister, env)
-	if ok {
-		return a.handleAFKTag(ctx, db, env, target)
+	// with the message carrying "@" (or a quote). The bot's owner/coowner is
+	// never counted or banned for it (v1:915-916), but still returns below.
+	if owner == nil || !owner(env.SenderJID, env.SenderLID) {
+		if target, ok := a.afkTagTarget(ctx, db, wiring.cmdDeps.GroupLister, env); ok {
+			return a.handleAFKTag(ctx, db, env, target)
+		}
 	}
 
 	// isAfkBack (v1:930, 983-991): the sender was away and speaks again. A
