@@ -62,6 +62,7 @@ type Options struct {
 type DB struct {
 	writer *sql.DB // single connection, BEGIN IMMEDIATE transactions
 	reader *sql.DB // query_only pool; equals writer for :memory: databases
+	path   string  // the app-data file, for Backup
 
 	// affinityTiers is the boot-static XP ladder copied by SetAffinityThresholds;
 	// nil means the v1 defaults. Immutable after each Store call.
@@ -109,7 +110,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 	writer.SetMaxOpenConns(1) // single-writer invariant
 
-	db := &DB{writer: writer}
+	db := &DB{writer: writer, path: opts.AppDataPath}
 	if mem {
 		// Each :memory: connection is its own database, so the reader must be
 		// the same single connection as the writer. Fine for tests.

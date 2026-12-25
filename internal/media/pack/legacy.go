@@ -23,6 +23,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -211,7 +212,14 @@ func (s *Store) loadLegacy(ctx context.Context) (*legacyCollection, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return readLegacy(s.root)
+	l, err := readLegacy(s.root)
+	if l == nil || err != nil {
+		return l, err
+	}
+	// Pages are cut after the owner's choices, so no page has a hole.
+	l.served = slices.DeleteFunc(l.served, func(i legacyItem) bool { return s.isOff(i.Hash) })
+	l.pages = (len(l.served) + StickersPerPack - 1) / StickersPerPack
+	return l, nil
 }
 
 // readLegacy returns nil (no error) when the opt-in directory does not exist. If

@@ -32,6 +32,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/search"
 	"github.com/imlangley/rhinzero-go/internal/observability"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -161,6 +162,11 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 	}
 	aiProvider := provider.New(a.Env)
 	aiProvider.Logger = a.Logger
+	if a.panel != nil {
+		aiProvider.OnUsage = func(model string, tokens int) {
+			a.panel.Stats().Add(store.MetricAIModel, model, false, int64(tokens))
+		}
+	}
 	// RhinAPI gateway client: built once from its own env pair (never RhinAI),
 	// no startup request; empty base leaves it nil, invalid base fails safely.
 	rhinClient, err := rhinapi.New(a.Env.RhinAPIBaseURL, a.Env.RhinAPIAPIKey, nil)
@@ -261,6 +267,13 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		OwnerCheck:   ownerCheck,
 	}
 	cmdDeps.LatestMediaAnalysis = latestMedia.recordAnalysis
+	cmdDeps.PrepareMedia = a.prepareMedia
+	if a.panel != nil {
+		cmdDeps.OnBroadcast = a.panel.BroadcastMoved
+		cmdDeps.OnDownload = func(site string, ok bool, took time.Duration) {
+			a.panel.Stats().Add(store.MetricDownload, site, !ok, took.Milliseconds())
+		}
+	}
 	lyricsDeps = cmdDeps
 	toolDeps = cmdDeps
 	if err := commands.RegisterAll(registry, cmdDeps); err != nil {
@@ -356,6 +369,10 @@ func (a *App) wireRuntime(ctx context.Context, deduper *ingest.Deduper, ytQueue,
 		// frame safe in the headless (SkipWhatsApp) window before that.
 		DefaultRateLimitPerMin: defaultRateLimitPerMin,
 		Logger:                 a.Logger,
+		Observe:                a.observeCommand,
+	}
+	if a.panel != nil {
+		dispatcher.Blocked = a.panel.Blocked
 	}
 	actionDispatcher = dispatcher
 	a.wireAIOutputResume(aiOutputs, cmdDeps, dispatcher)

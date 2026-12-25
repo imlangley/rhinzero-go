@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,6 +82,13 @@ func (db *DB) SetPlan(ctx context.Context, jid, plan string) error {
 	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		before, err := profileField(tx, key, "plan")
+		if err != nil {
+			return err
+		}
+		if err := auditTx(ctx, tx, "user.plan", key, before, plan); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, plan, created_at, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(jid) DO UPDATE SET plan = excluded.plan, updated_at = excluded.updated_at`,
@@ -106,6 +114,13 @@ func (db *DB) SetAffinityOverride(ctx context.Context, jid, tier string) error {
 	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		before, err := profileField(tx, key, "affinity_override")
+		if err != nil {
+			return err
+		}
+		if err := auditTx(ctx, tx, "user.affinity", key, before, normalized); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO user_profiles (jid, affinity_override, created_at, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(jid) DO UPDATE SET affinity_override = excluded.affinity_override,
@@ -186,13 +201,70 @@ func (db *DB) AddTopupCredit(ctx context.Context, jid string, amount int64, reas
 			return fmt.Errorf("store: journal topup: %w", err)
 		}
 		balance = current + amount
-		return nil
+		return auditTx(ctx, tx, "user.credit_add", key, strconv.FormatInt(current, 10),
+			strconv.FormatInt(balance, 10)+" ("+reason+")")
 	})
 	if err != nil {
 		return 0, err
 	}
 	return balance, nil
 }
+
+// DeductTopupCredit takes permanent credit away and journals it like a top-up.
+// It refuses to go below zero, so the log always states what really left.
+func (db *DB) DeductTopupCredit(ctx context.Context, jid string, amount int64, reason string) (int64, error) {
+	if amount <= 0 {
+		return 0, ErrInvalidAmount
+	}
+	key, err := validateUserJID(jid)
+	if err != nil {
+		return 0, err
+	}
+	now := nowMillis()
+	txID, err := newTxID(now)
+	if err != nil {
+		return 0, err
+	}
+	var balance int64
+	err = db.WriteTx(ctx, func(tx *sql.Tx) error {
+		var current int64
+		err := tx.QueryRow(`SELECT credits FROM user_profiles WHERE jid = ?`, key).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("store: load credits: %w", err)
+		}
+		if current < amount {
+			return ErrInsufficientCredits
+		}
+		balance = current - amount
+		if _, err := tx.Exec(`UPDATE user_profiles SET credits = ?, updated_at = ? WHERE jid = ?`, balance, now, key); err != nil {
+			return fmt.Errorf("store: deduct credit: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT INTO credit_transactions
+			(tx_id, jid, command, cost, daily_used, balance_used, status, reason, created_at, updated_at, expires_at)
+			VALUES (?, ?, 'deductcredit', ?, 0, ?, 'committed', ?, ?, ?, 0)`,
+			txID, key, amount, amount, "manual_deduct: "+reason, now, now); err != nil {
+			return fmt.Errorf("store: journal deduction: %w", err)
+		}
+		return auditTx(ctx, tx, "user.credit_deduct", key, strconv.FormatInt(current, 10),
+			strconv.FormatInt(balance, 10)+" ("+reason+")")
+	})
+	return balance, err
+}
+
+// profileField reads one text column for the change log; a new profile is "".
+func profileField(tx *sql.Tx, jid, column string) (string, error) {
+	var v sql.NullString
+	err := tx.QueryRow(`SELECT `+column+` FROM user_profiles WHERE jid = ?`, jid).Scan(&v)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: read %s: %w", column, err)
+	}
+	return v.String, nil
+}
+
+func auditTime(ms int64) string { return time.UnixMilli(ms).In(WIB).Format("2006-01-02 15:04 WIB") }
 
 // ResetDailyWindow resets the caller's 12h allowance to the effective plan
 // limit (plan + resolved stored/XP tier bonus), pins the current WIB window key
@@ -222,7 +294,7 @@ func (db *DB) ResetDailyWindow(ctx context.Context, jid string) error {
 			daily_window_key = ?, updated_at = ? WHERE jid = ?`, allowance, w.Key, now, key); err != nil {
 			return fmt.Errorf("store: reset daily window: %w", err)
 		}
-		return nil
+		return auditTx(ctx, tx, "user.window_reset", key, "", strconv.FormatInt(allowance, 10))
 	})
 }
 
@@ -262,6 +334,9 @@ func (db *DB) SetBanned(ctx context.Context, jid string, untilMS int64) error {
 	}
 	now := nowMillis()
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if err := auditTx(ctx, tx, "user.ban", key, "", auditTime(untilMS)); err != nil {
+			return err
+		}
 		return writeBanTx(tx, key, untilMS, now)
 	})
 }
@@ -304,6 +379,13 @@ func (db *DB) ExtendBan(ctx context.Context, jid string, duration time.Duration,
 			return ErrBanOverflow
 		}
 		until = base + durMS
+		before := ""
+		if ok {
+			before = auditTime(active)
+		}
+		if err := auditTx(ctx, tx, "user.ban", key, before, auditTime(until)); err != nil {
+			return err
+		}
 		return writeBanExtra(tx, key, extra, until, nowMS)
 	})
 	if err != nil {
@@ -374,6 +456,9 @@ func (db *DB) ClearBanned(ctx context.Context, jid string) error {
 		}
 		extra, err := readExtraJSON(tx, key)
 		if err != nil {
+			return err
+		}
+		if err := auditTx(ctx, tx, "user.unban", key, "", ""); err != nil {
 			return err
 		}
 		return clearBanFieldsTx(tx, key, extra, now)

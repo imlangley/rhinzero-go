@@ -718,78 +718,9 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 			}
 		}
 		var applied []string
-		err := oe.deps.Config.Update(func(fc *config.FileConfig) error {
-			existing := make(map[string]struct{}, len(fc.Owner))
-			next := make([]string, 0, len(fc.Owner)+len(targets))
-			for _, raw := range fc.Owner {
-				key := ownerListKey(raw)
-				if key == "" {
-					// Preserve an entry the canonicalizer does not model
-					// (a custom server) rather than dropping operator data.
-					next = append(next, raw)
-					continue
-				}
-				if _, dup := existing[key]; dup {
-					continue
-				}
-				existing[key] = struct{}{}
-				next = append(next, raw)
-			}
-			if add {
-				for _, t := range targets {
-					if _, dup := existing[t.Key]; dup {
-						continue
-					}
-					if len(next) >= maxOwnerListEntries {
-						return errOwnerListFull
-					}
-					existing[t.Key] = struct{}{}
-					next = append(next, t.Key)
-					applied = append(applied, t.Display)
-				}
-			} else {
-				drop := make(map[string]struct{}, len(targets))
-				for _, t := range targets {
-					drop[t.Key] = struct{}{}
-				}
-				kept := make([]string, 0, len(next))
-				for _, raw := range next {
-					key := ownerListKey(raw)
-					if _, gone := drop[key]; gone && key != "" {
-						continue
-					}
-					kept = append(kept, raw)
-				}
-				next = kept
-				for _, t := range targets {
-					if _, had := existing[t.Key]; had {
-						applied = append(applied, t.Display)
-					}
-				}
-				// Never persist an owner list that leaves ZERO *effective*
-				// owners once BOT_OWNER_NUMBERS is also empty. Counting valid
-				// canonical identities (not the raw slice length) is what makes
-				// this correct when the file carries unmodeled junk entries.
-				valid := 0
-				for _, raw := range next {
-					if ownerListKey(raw) != "" {
-						valid++
-					}
-				}
-				envValid := 0
-				if oe.deps.Env != nil {
-					for _, raw := range oe.deps.Env.BotOwnerNumbers {
-						if ownerListKey(raw) != "" {
-							envValid++
-						}
-					}
-				}
-				if valid == 0 && envValid == 0 {
-					return errLastOwner
-				}
-			}
-			fc.Owner = next
-			return nil
+		err := oe.deps.Config.Update(func(fc *config.FileConfig) (err error) {
+			applied, err = oe.deps.changeOwners(fc, targets, add)
+			return err
 		})
 		if err != nil {
 			switch {
@@ -813,6 +744,82 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 		}
 		return replyText(ctx, cc, fmt.Sprintf("owner %s udah gua %s ya.", strings.Join(applied, ", "), verb))
 	}
+}
+
+// changeOwners adds or removes owners in fc and returns who changed. It never
+// leaves the bot without an owner.
+func (d *Deps) changeOwners(fc *config.FileConfig, targets []ownerListEntry, add bool) (applied []string, err error) {
+	existing := make(map[string]struct{}, len(fc.Owner))
+	next := make([]string, 0, len(fc.Owner)+len(targets))
+	for _, raw := range fc.Owner {
+		key := ownerListKey(raw)
+		if key == "" {
+			// Preserve an entry the canonicalizer does not model
+			// (a custom server) rather than dropping operator data.
+			next = append(next, raw)
+			continue
+		}
+		if _, dup := existing[key]; dup {
+			continue
+		}
+		existing[key] = struct{}{}
+		next = append(next, raw)
+	}
+	if add {
+		for _, t := range targets {
+			if _, dup := existing[t.Key]; dup {
+				continue
+			}
+			if len(next) >= maxOwnerListEntries {
+				return nil, errOwnerListFull
+			}
+			existing[t.Key] = struct{}{}
+			next = append(next, t.Key)
+			applied = append(applied, t.Display)
+		}
+	} else {
+		drop := make(map[string]struct{}, len(targets))
+		for _, t := range targets {
+			drop[t.Key] = struct{}{}
+		}
+		kept := make([]string, 0, len(next))
+		for _, raw := range next {
+			key := ownerListKey(raw)
+			if _, gone := drop[key]; gone && key != "" {
+				continue
+			}
+			kept = append(kept, raw)
+		}
+		next = kept
+		for _, t := range targets {
+			if _, had := existing[t.Key]; had {
+				applied = append(applied, t.Display)
+			}
+		}
+		// Never persist an owner list that leaves ZERO *effective*
+		// owners once BOT_OWNER_NUMBERS is also empty. Counting valid
+		// canonical identities (not the raw slice length) is what makes
+		// this correct when the file carries unmodeled junk entries.
+		valid := 0
+		for _, raw := range next {
+			if ownerListKey(raw) != "" {
+				valid++
+			}
+		}
+		envValid := 0
+		if d.Env != nil {
+			for _, raw := range d.Env.BotOwnerNumbers {
+				if ownerListKey(raw) != "" {
+					envValid++
+				}
+			}
+		}
+		if valid == 0 && envValid == 0 {
+			return nil, errLastOwner
+		}
+	}
+	fc.Owner = next
+	return applied, nil
 }
 
 // errLastOwner aborts an Update that would leave the bot with no owner.
@@ -864,7 +871,11 @@ func formatStatBytes(v uint64) string {
 // command only writes the typed field, it does not fake the gate.
 
 // offline reason length bound (bytes) so one frame cannot inflate config.
-const maxOfflineReasonBytes = 2000
+const (
+	maxOfflineReasonBytes = 2000
+	// offlineReplies is how often one person is told that the owner is away.
+	offlineReplies = 10
+)
 
 func (oe *operatorExtra) offlineCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
@@ -886,7 +897,7 @@ func (oe *operatorExtra) offlineCmd() dispatch.HandlerFunc {
 		}
 		now := time.Now().UnixMilli()
 		err := oe.deps.Config.Update(func(fc *config.FileConfig) error {
-			fc.Cfg.Offline = &config.OfflineCfg{Reason: reason, Time: now, Max: 10}
+			fc.Cfg.Offline = &config.OfflineCfg{Reason: reason, Time: now, Max: offlineReplies}
 			return nil
 		})
 		if err != nil {
@@ -994,8 +1005,32 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 	if len(links) == 0 && number == 0 {
 		return &dispatch.UsageError{Message: usage}
 	}
+	applied, err := oe.deps.changeGroupLinks("", adding, links, number)
+	if err != nil {
+		if errors.Is(err, errGCURLFull) {
+			return &dispatch.UsageError{Message: fmt.Sprintf("daftar tautan grup udah mentok %d. hapus dulu.", maxGCURLs)}
+		}
+		return fmt.Errorf("linkgc: %w", err)
+	}
+	if len(applied) == 0 {
+		if adding {
+			return &dispatch.UsageError{Message: "tautannya udah ada semua di daftar, ga ada yang ditambah."}
+		}
+		return &dispatch.UsageError{Message: "undangannya ga ada di daftar. cek nomornya di " + uiCommand(prefix+"listlinkgc") + " ya."}
+	}
+	verb := "tambahin"
+	if !adding {
+		verb = "hapus"
+	}
+	cc.MarkEffect()
+	return replyText(ctx, cc, fmt.Sprintf("%d tautan grup udah gua %s ya.", len(applied), verb))
+}
+
+// changeGroupLinks adds links, or removes links or the entry at number
+// (1-based), and returns what changed.
+func (dp *Deps) changeGroupLinks(origin string, adding bool, links []string, number int) ([]string, error) {
 	var applied []string
-	err := oe.deps.Config.Update(func(fc *config.FileConfig) error {
+	err := dp.Config.UpdateFrom(origin, 0, func(fc *config.FileConfig) error {
 		cur := fc.Cfg.GCURLs
 		if adding {
 			existing := make(map[string]struct{}, len(cur))
@@ -1055,24 +1090,7 @@ func (oe *operatorExtra) linkGCApply(ctx context.Context, cc *dispatch.CommandCo
 		fc.Cfg.GCURLs = kept
 		return nil
 	})
-	if err != nil {
-		if errors.Is(err, errGCURLFull) {
-			return &dispatch.UsageError{Message: fmt.Sprintf("daftar tautan grup udah mentok %d. hapus dulu.", maxGCURLs)}
-		}
-		return fmt.Errorf("linkgc: %w", err)
-	}
-	if len(applied) == 0 {
-		if adding {
-			return &dispatch.UsageError{Message: "tautannya udah ada semua di daftar, ga ada yang ditambah."}
-		}
-		return &dispatch.UsageError{Message: "undangannya ga ada di daftar. cek nomornya di " + uiCommand(prefix+"listlinkgc") + " ya."}
-	}
-	verb := "tambahin"
-	if !adding {
-		verb = "hapus"
-	}
-	cc.MarkEffect()
-	return replyText(ctx, cc, fmt.Sprintf("%d tautan grup udah gua %s ya.", len(applied), verb))
+	return applied, err
 }
 
 func (oe *operatorExtra) listLinkGCCmd() dispatch.HandlerFunc {

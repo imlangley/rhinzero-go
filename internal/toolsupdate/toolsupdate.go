@@ -572,6 +572,19 @@ func syncDir(dir string) error {
 
 // resolve mirrors the downloaders' exec.LookPath resolution and returns the
 // real path, so the managed-directory check sees symlinks resolved.
+// Version asks the installed tool for its version.
+func (u *Updater) Version(ctx context.Context, name string) (string, error) {
+	tool, ok := u.tools[name]
+	if !ok {
+		return "", fmt.Errorf("toolsupdate: unknown tool %q", name)
+	}
+	path, err := u.resolve(tool)
+	if err != nil {
+		return "", err
+	}
+	return u.version(ctx, path)
+}
+
 func (u *Updater) resolve(tool Tool) (string, error) {
 	p, err := exec.LookPath(tool.Binary)
 	if err != nil {

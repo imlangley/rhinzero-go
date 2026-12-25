@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/media"
@@ -84,6 +85,8 @@ type Store struct {
 	// pool has no size limit and re-reading it for every reply would not scale.
 	checked  sync.Map // sticker hash -> animated bool, once it passed the send checks
 	soundFor sync.Map // sound key -> hash of the sticker it belongs to
+
+	off atomic.Pointer[map[string]bool] // hashes the owner switched off
 }
 
 // Open opens (creating if needed) the pack cache at dir.
@@ -98,7 +101,12 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pack: open root %s: %w", dir, err)
 	}
-	return &Store{dir: dir, root: root}, nil
+	s := &Store{dir: dir, root: root}
+	if err := s.loadOff(); err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // Close releases the underlying root handle. It is NOT safe to call while a
@@ -177,6 +185,9 @@ func (s *Store) capture(ctx context.Context, chatID string, webp []byte, sound *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if s.isOff(hash) {
+		return nil // the owner does not want this one back
+	}
 	if err := s.root.MkdirAll(scope, 0o700); err != nil {
 		return fmt.Errorf("pack: create scope: %w", err)
 	}
@@ -229,7 +240,7 @@ func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, S
 	}
 	webp, sound, err := readSoundBlob(s.root, scopeKey(chatID), key)
 	if err == nil {
-		if legacy != nil && (legacy.isDisabled(sha256Hex(webp)) || legacy.isDisabledSound(key)) {
+		if s.isOff(sha256Hex(webp)) || legacy != nil && (legacy.isDisabled(sha256Hex(webp)) || legacy.isDisabledSound(key)) {
 			return nil, SoundSticker{}, fs.ErrNotExist
 		}
 		return webp, sound, nil
@@ -248,7 +259,7 @@ func (s *Store) SoundSticker(ctx context.Context, chatID, key string) ([]byte, S
 		if lerr != nil {
 			return nil, SoundSticker{}, lerr
 		}
-		if legacy.isDisabled(sha256Hex(webp)) {
+		if s.isOff(sha256Hex(webp)) || legacy.isDisabled(sha256Hex(webp)) {
 			return nil, SoundSticker{}, fs.ErrNotExist
 		}
 		return webp, sound, nil
@@ -616,13 +627,20 @@ type scopeEntry struct {
 	hash     string
 	modTime  time.Time
 	animated bool
+	size     int64
 }
 
-// listScope lists one scope's stickers ordered by (mtime, hash). A missing scope
+// listScope lists one scope without the stickers the owner switched off.
+func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
+	entries, err := s.readScope(scope, probeAnim)
+	return slices.DeleteFunc(entries, func(e scopeEntry) bool { return s.isOff(e.hash) }), err
+}
+
+// readScope lists one scope's stickers ordered by (mtime, hash). A missing scope
 // is an empty scope, not an error. Names and mtimes need no blob I/O;
 // probeAnim additionally reads a bounded prefix per file to count animated
 // entries.
-func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
+func (s *Store) readScope(scope string, probeAnim bool) ([]scopeEntry, error) {
 	f, err := s.root.Open(scope)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -648,7 +666,7 @@ func (s *Store) listScope(scope string, probeAnim bool) ([]scopeEntry, error) {
 		if err != nil {
 			continue // vanished mid-listing; the next call reconciles
 		}
-		e := scopeEntry{hash: hash, modTime: info.ModTime()}
+		e := scopeEntry{hash: hash, modTime: info.ModTime(), size: info.Size()}
 		if probeAnim {
 			if prefix, err := s.readPrefix(scope, hash, animProbeBytes); err == nil {
 				e.animated = animatedFromPrefix(prefix)

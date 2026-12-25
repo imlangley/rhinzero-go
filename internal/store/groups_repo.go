@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -61,7 +62,11 @@ func (db *DB) UpsertGroupSettings(ctx context.Context, g GroupSettings) error {
 		return 0
 	}
 	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO group_settings (group_jid, welcome_enabled, antilink_mode,
+		old, err := scanGroupSettings(tx.QueryRow(`SELECT `+groupSettingsColumns+` FROM group_settings WHERE group_jid = ?`, g.GroupJID))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: read group settings: %w", err)
+		}
+		_, err = tx.Exec(`INSERT INTO group_settings (group_jid, welcome_enabled, antilink_mode,
 			antibot_enabled, antitoxic_enabled, welcome_text, leave_text, banned_cmds_json,
 			ephemeral_known, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -80,6 +85,18 @@ func (db *DB) UpsertGroupSettings(ctx context.Context, g GroupSettings) error {
 			toInt(g.EphemeralKnown), nowMillis())
 		if err != nil {
 			return fmt.Errorf("store: upsert group settings: %w", err)
+		}
+		old.GroupJID, old.UpdatedAt = g.GroupJID, g.UpdatedAt
+		was, err := json.Marshal(old)
+		if err != nil {
+			return fmt.Errorf("store: encode group settings: %w", err)
+		}
+		now, err := json.Marshal(g)
+		if err != nil {
+			return fmt.Errorf("store: encode group settings: %w", err)
+		}
+		if before, after := DiffJSON(was, now); before != after {
+			return auditTx(ctx, tx, "group.settings", g.GroupJID, before, after)
 		}
 		return nil
 	})

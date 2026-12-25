@@ -30,6 +30,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/jobs"
 	"github.com/imlangley/rhinzero-go/internal/media/pack"
 	"github.com/imlangley/rhinzero-go/internal/observability"
+	"github.com/imlangley/rhinzero-go/internal/panel"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/toolsupdate"
 	"github.com/imlangley/rhinzero-go/internal/wa"
@@ -72,6 +73,9 @@ type App struct {
 	// diagBase is the un-wrapped logger used only to report recorder failures, so
 	// reporting can never recurse through the diagHandler.
 	diagBase *slog.Logger
+	// panel is the optional web panel; panelLogs is its log tail.
+	panel     *panel.Server
+	panelLogs *panel.LogRing
 	// Addr is the actual listen address after Boot (useful with :0).
 	Addr string
 
@@ -132,7 +136,12 @@ func New(opts Options) *App {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = "config.json"
 	}
-	return &App{Env: opts.Env, Logger: opts.Logger, opts: opts, terminal: make(chan string, 1), lifecycleGate: make(chan struct{}, 1)}
+	var logs *panel.LogRing
+	if opts.Env.PanelEnabled {
+		logs = panel.NewLogRing()
+		opts.Logger = logs.Tee(opts.Logger, opts.Env.LogLevel)
+	}
+	return &App{Env: opts.Env, Logger: opts.Logger, panelLogs: logs, opts: opts, terminal: make(chan string, 1), lifecycleGate: make(chan struct{}, 1)}
 }
 
 // TerminalNotify returns the channel the main run loop selects on alongside OS
@@ -245,21 +254,16 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 		defer a.mu.Unlock()
 		return a.preflight
 	}
+	queueStatuses := func() []health.QueueStatus {
+		return []health.QueueStatus{ytQueue.Status(), galQueue.Status()}
+	}
 	a.Health = health.NewHandler(start, health.Dependencies{
 		IsShuttingDown:    shuttingDown,
 		WhatsAppState:     waState,
 		StorePing:         storePing,
 		PreflightSnapshot: preflightSnap,
-		QueueStatuses: func() []health.QueueStatus {
-			a.mu.Lock()
-			yt, gal := a.YTQueue, a.GalleryQueue
-			a.mu.Unlock()
-			if yt == nil || gal == nil {
-				return nil
-			}
-			return []health.QueueStatus{yt.Status(), gal.Status()}
-		},
-		ReadinessTTL: a.Env.HealthReadinessCacheTTL,
+		QueueStatuses:     queueStatuses,
+		ReadinessTTL:      a.Env.HealthReadinessCacheTTL,
 	})
 	bind := a.opts.BindAddr
 	if bind == "" {
@@ -347,6 +351,7 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 	}
 	if cfg != nil {
 		a.ConfigMgr = config.NewManager(cfgPath, cfg)
+		a.ConfigMgr.SetOnChange(a.auditConfig)
 	}
 
 	// 5) Preflight. Strict mode fails fast. The env map is built from the
@@ -390,6 +395,9 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			return fmt.Errorf("app: %w", strictErr)
 		}
 	}
+
+	// 5.5) Web panel: up before WhatsApp so a slow connect can be watched.
+	a.startPanel(ctx, panel.Options{WhatsAppState: waState, Queues: queueStatuses, Preflight: preflightSnap})
 
 	// 6) WhatsApp (skipped for headless smoke & CI tests).
 	var waSvc *wa.Service
@@ -577,6 +585,17 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 			}
 		})
 	}
+	var pruned string
+	jan.Register("panel_data_prune", func(jctx context.Context) {
+		now := time.Now()
+		if day := store.WIBDay(now); day != pruned {
+			if err := db.PrunePanelData(jctx, now); err != nil {
+				a.Logger.Warn("panel_data_prune_failed", "err", err)
+				return
+			}
+			pruned = day
+		}
+	})
 	jan.Start(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("app: boot canceled: %w", err)
@@ -594,6 +613,7 @@ func (a *App) Boot(ctx context.Context) (bootErr error) {
 		a.mu.Unlock()
 		upd.Start(ctx)
 	}
+	a.attachPanel(sched)
 
 	a.Logger.Info("boot_complete", "elapsed_ms", time.Since(start).Milliseconds(), "addr", a.Addr)
 	return nil
@@ -624,6 +644,9 @@ func (a *App) shutdown(ctx context.Context) error {
 		a.record("flag")
 	}
 	a.mu.Unlock()
+
+	// 1.5) The panel first, so nothing changes while the bot winds down.
+	a.stopPanel(ctx)
 
 	// 2) Stop janitor & background timers (wait for goroutine exit).
 	a.mu.Lock()

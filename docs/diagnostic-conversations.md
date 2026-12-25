@@ -24,6 +24,9 @@ WhatsApp archive.
   unlabelled secret, so the files remain private.
 - No unrelated group conversation, historical backfill, hidden vision/OCR or
   provider call, automatic insertion into the AI bot's context, or public API.
+- Since 2026-12-25 the operator may also read recordings in the owner web panel
+  (Tailscale and password). Each opening is written to the audit log, the text is
+  never cached or rendered as HTML, and credentials stay redacted.
 - Release backups exclude `.auth/diagnostics` so transcripts do not survive
   indefinitely in backup archives; DB/session backups remain unchanged.
 

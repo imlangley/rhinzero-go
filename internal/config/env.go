@@ -116,6 +116,14 @@ type Env struct {
 	// (DIAGNOSTIC_RECORDING, default false). It records only interactions with
 	// the bot, never unrelated group chatter, and never changes runtime outcomes.
 	DiagnosticRecording bool
+
+	// Web panel. It only starts when enabled with a host, a password and at
+	// least one allowed Tailscale login.
+	PanelEnabled      bool     // PANEL_ENABLED (default false)
+	PanelPort         int      // PANEL_PORT (default 8081)
+	PanelHost         string   // PANEL_HOST: Tailscale IP, or host name behind Tailscale Serve
+	PanelPassword     string   // PANEL_PASSWORD
+	PanelAllowedUsers []string // PANEL_ALLOWED_USERS (comma-separated Tailscale logins)
 }
 
 // LoadEnv reads the typed env contract using lookup for variable access so
@@ -283,6 +291,12 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		HealthReadinessCacheTTL: gd("HEALTH_READINESS_CACHE_MS", 30*time.Second),
 
 		DiagnosticRecording: gb("DIAGNOSTIC_RECORDING", false),
+
+		PanelEnabled:      gb("PANEL_ENABLED", false),
+		PanelPort:         gi("PANEL_PORT", 8081),
+		PanelHost:         strings.ToLower(strings.TrimSpace(g("PANEL_HOST"))),
+		PanelPassword:     g("PANEL_PASSWORD"),
+		PanelAllowedUsers: splitList(strings.ToLower(g("PANEL_ALLOWED_USERS"))),
 	}
 }
 

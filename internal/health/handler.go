@@ -64,12 +64,12 @@ type Dependencies struct {
 
 // QueueStatus is one queue's load snapshot.
 type QueueStatus struct {
-	Name         string
-	Active       int
-	Queued       int
-	Max          int
-	Saturated    bool // 100% -> fail/503
-	NearCapacity bool // >=80% -> warn/degraded
+	Name         string `json:"name"`
+	Active       int    `json:"active"`
+	Queued       int    `json:"queued"`
+	Max          int    `json:"max"`
+	Saturated    bool   `json:"saturated"`    // 100% -> fail/503
+	NearCapacity bool   `json:"nearCapacity"` // >=80% -> warn/degraded
 }
 
 // Handler serves /health, /livez and /readyz.

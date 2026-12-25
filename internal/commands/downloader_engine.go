@@ -509,6 +509,15 @@ func apiEligible(err error) bool {
 
 // resolve runs the bounded chain and returns an unsent result.
 func (e *downloadEngine) resolve(ctx context.Context) (downloadResolution, error) {
+	start := time.Now()
+	res, err := e.resolveFirst(ctx)
+	if e.deps != nil && e.deps.OnDownload != nil && !errors.Is(err, context.Canceled) {
+		e.deps.OnDownload(string(e.platform), err == nil, time.Since(start))
+	}
+	return res, err
+}
+
+func (e *downloadEngine) resolveFirst(ctx context.Context) (downloadResolution, error) {
 	// API-only platforms (Threads) have no permitted local CLI. The single
 	// RhinAPI resolve is the sole backend and runs before any send; a failed
 	// resolve never replays as a local attempt or a second API call.

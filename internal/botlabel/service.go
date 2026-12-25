@@ -24,7 +24,7 @@ const (
 	recapHour      = 7
 	quietDayChats  = 20
 	recordAfter    = 7 // recaps before a new high counts as a record
-	keepDays       = 3
+	keepDays       = 8 // the panel charts a week
 	maxTagsPerTick = 3 // one tick a minute, so groups never change all at once
 	retryDelay     = time.Hour
 	joinedRefresh  = 10 * time.Minute

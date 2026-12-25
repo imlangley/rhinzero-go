@@ -1,0 +1,186 @@
+package panel
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/HugoSmits86/nativewebp"
+	"github.com/imlangley/rhinzero-go/internal/commands"
+	"github.com/imlangley/rhinzero-go/internal/config"
+	"github.com/imlangley/rhinzero-go/internal/dispatch"
+	"github.com/imlangley/rhinzero-go/internal/health"
+	"github.com/imlangley/rhinzero-go/internal/store"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+)
+
+// TestDemoServer serves the built panel with invented data for a look in a
+// browser: PANEL_DEMO=10m go test -run TestDemoServer -timeout 0 ./internal/panel
+// The password is the test password in panel_test.go.
+func TestDemoServer(t *testing.T) {
+	length, err := time.ParseDuration(os.Getenv("PANEL_DEMO"))
+	if err != nil {
+		t.Skip("set PANEL_DEMO to a duration to serve the demo")
+	}
+	logs := NewLogRing()
+	c := newPanel(t, func(o *Options) {
+		withConfig(t)(o)
+		o.Env.ToolBinDir = filepath.Join(o.Root, ".bin")
+		o.Session = func() Session { return &fakeSession{code: "DEMO-1234", qr: "contoh QR, bukan kode asli"} }
+		o.Restart = func() {}
+		o.Logs = logs
+		o.WhatsAppState = func() string { return "connected" }
+		o.Queues = func() []health.QueueStatus {
+			return []health.QueueStatus{{Name: "yt-dlp", Active: 2, Queued: 41, Max: 50, NearCapacity: true}, {Name: "gallery-dl", Max: 50}}
+		}
+	})
+	c.s.opts.Logger = logs.Tee(c.s.opts.Logger, "info")
+	demoData(t, c.s)
+	go func() {
+		names := []string{"hd", "brat", "play", "sticker", "tiktok", "menu"}
+		for i := 0; ; i++ {
+			res := dispatch.ResultOK
+			if i%5 == 0 {
+				res = dispatch.ResultFailed
+				c.s.opts.Logger.Warn("provider_failed", "cmd", names[i%len(names)], "err", "timeout")
+			}
+			c.s.stats.Command(dispatch.Observation{Command: names[i%len(names)], Result: res, Group: i%2 == 0, Elapsed: time.Duration(i%40+1) * 350 * time.Millisecond})
+			c.s.opts.Logger.Info("command_latency", "cmd", names[i%len(names)], "elapsed_ms", i*7)
+			time.Sleep(time.Duration(min(i*50, 4000)) * time.Millisecond)
+		}
+	}()
+	// Stands in for Tailscale Serve.
+	srv := &http.Server{Addr: "127.0.0.1:4180", ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = testHost
+		r.Header.Set(userHeader, testUser)
+		c.s.Handler().ServeHTTP(w, r)
+	})}
+	time.AfterFunc(length, func() { _ = srv.Close() })
+	t.Log(srv.ListenAndServe())
+}
+
+func demoData(t *testing.T, s *Server) {
+	t.Helper()
+	lanes := func() []health.QueueStatus {
+		return []health.QueueStatus{{Name: "control", Max: 64}, {Name: "ordinary", Queued: 2, Max: 16}, {Name: "heavy", Queued: 16, Max: 16, Saturated: true, NearCapacity: true}, {Name: "ai", Active: 1, Queued: 3, Max: 32}}
+	}
+	c := &client{t: t, s: s}
+	deps := &commands.Deps{DB: s.opts.DB, Config: s.opts.Config, Env: &config.Env{AuthDir: s.path(".auth")}, OwnerCheck: func(jid, _ string) bool { return jid == ownerJID }, BotJID: botJID}
+	withStickers(t)(deps)
+	sender := &fakeSender{sent: map[string]*waE2E.Message{}}
+	deps.GroupLister, deps.GroupsTransport = demoGroups{&fakeWhatsApp{botAdmin: true}}, &fakeWhatsApp{botAdmin: true}
+	deps.Media, deps.PrepareMedia, deps.OnBroadcast = sender, sender.prepare, s.BroadcastMoved
+	reg := dispatch.NewRegistry()
+	if err := commands.RegisterAll(reg, deps); err != nil {
+		t.Fatal(err)
+	}
+	deps.Router = reg.Freeze()
+	s.Attach(Runtime{Deps: deps, Lanes: lanes, Tools: fakeTools{}})
+	seedUsers(t, c)
+	demoContent(t, s, deps)
+	for i := range 60 {
+		jid := fmt.Sprintf("62812%08d@s.whatsapp.net", 34000000+i*7919)
+		if _, err := s.opts.DB.GetOrCreateProfile(t.Context(), jid, []string{"Sari", "Dewi Lestari", "Agus", "Rina", "Nama yang sangat panjang sekali sampai tidak muat"}[i%5]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.opts.DB.ReserveCredits(t.Context(), store.ReserveRequest{JID: jid, Command: []string{"hd", "play", "brat"}[i%3], Cost: int64(i%4 + 1)}); err != nil {
+			t.Log(err)
+		}
+	}
+	if err := s.opts.DB.SetPlan(t.Context(), testJID, "pro"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// demoGroups lists enough groups to scroll.
+type demoGroups struct{ *fakeWhatsApp }
+
+func (demoGroups) ListGroups(context.Context) ([]commands.GroupSummary, error) {
+	var out []commands.GroupSummary
+	for i := range 64 {
+		name := []string{"Kelas Pemrograman", "Arisan RT 05", "Jual Beli Gadget", "Futsal Kamis", "Grup dengan nama yang panjang sekali supaya kelihatan kalau terpotong", "Komik & Anime"}[i%6]
+		out = append(out, commands.GroupSummary{JID: fmt.Sprintf("1203630000000%05d@g.us", i+1), Subject: fmt.Sprintf("%s %d", name, i/6+1), Members: 8 + i*13%900, IsBotAdmin: i%3 != 0})
+	}
+	return out, nil
+}
+
+func demoContent(t *testing.T, s *Server, d *commands.Deps) {
+	t.Helper()
+	check := func(err error) {
+		if err != nil {
+			t.Helper()
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	for i := range 150 {
+		var buf bytes.Buffer
+		check(nativewebp.Encode(&buf, variantPicture(i), nil))
+		check(d.PackStore.Capture(ctx, testGroup, buf.Bytes()))
+	}
+	for i := range 6 {
+		group := fmt.Sprintf("1203630000000%05d@g.us", i+1)
+		_, err := d.AddTextResponse(ctx, group, []string{"assalamualaikum", "jadwal", "harga berapa", "link grup", "admin mana", "halo"}[i], "Balasan contoh yang cukup panjang supaya kelihatan bagaimana teksnya dipotong kalau lebih dari dua baris di layar kecil. Isi ini hanya contoh.")
+		check(err)
+		for j := range 8 {
+			check(s.opts.DB.AppendAIMessage(ctx, group, testJID, []string{"user", "assistant"}[j%2], "Pesan contoh <b>bukan HTML</b> nomor "+itoa(uint64(j)), 40))
+		}
+	}
+	_, err := s.opts.DB.AddBadwords(ctx, []string{"contoh", "kata", "terlarang", "panjangsekalikatanya"})
+	check(err)
+	check(s.opts.DB.AppendAudioURL(ctx, store.WelcomeAudioList, "https://example.com/audio/selamat-datang.mp3"))
+	check(d.AddOwnerContact(store.OriginPanel, "Admin Bot", "6280000001234"))
+	check(d.ChangeGroupLinks(store.OriginPanel, "https://chat.whatsapp.com/ContohTautanGrupSaja12", true))
+	for i, status := range []string{store.BroadcastDone, store.BroadcastStopped, store.BroadcastDone} {
+		run := store.BroadcastRun{ID: fmt.Sprint("contoh", i), Origin: []string{store.OriginPanel, store.OriginWhatsApp, store.OriginPanel}[i], Mode: "chat", Kind: []string{"text", "image", "video"}[i]}
+		var targets []store.BroadcastTarget
+		for j := range 5 {
+			targets = append(targets, store.BroadcastTarget{JID: fmt.Sprint(j, "@g.us"), Subject: fmt.Sprint("Grup ", j+1)})
+		}
+		check(s.opts.DB.CreateBroadcastRun(ctx, run, targets))
+		for j, st := range []string{store.TargetSent, store.TargetSent, store.TargetFailed, store.TargetUnknown, store.TargetSent}[:5-2*(i%2)] {
+			check(s.opts.DB.SetBroadcastTarget(ctx, run.ID, targets[j].JID, st))
+		}
+		check(s.opts.DB.FinishBroadcastRun(ctx, run.ID, status))
+	}
+	for site, n := range map[string]int{"tiktok": 40, "instagram": 22, "youtube": 13, "x": 4} {
+		for i := range n {
+			s.stats.Add(store.MetricDownload, site, i%7 == 0 || (site == "x" && i%2 == 0), int64(900+i*130))
+		}
+	}
+	for i := range 6 {
+		write(t, s.path(fmt.Sprintf(".backups/update-2026120%dT120000Z/files.tar.gz", i+1)), 3<<20, time.Duration(20-i)*24*time.Hour)
+	}
+	write(t, s.path(".tmp/rhin-dl-contoh/video.mp4"), 2<<20, 3*24*time.Hour)
+	write(t, s.path(".auth/app-data.sqlite"), 5<<20, 0)
+	write(t, s.path(".bin/yt-dlp"), 1<<20, 48*time.Hour)
+	write(t, s.path("misteri/apa.bin"), 1<<10, 0)
+	write(t, s.path("config.json"), 900, 0)
+	check(os.MkdirAll(s.path(".cookies"), 0o700))
+	row := ".instagram.com\tTRUE\t/\tTRUE\t0\tcontoh\tcontoh\n"
+	check(os.WriteFile(s.path(".cookies/instagram-cookies.txt"), []byte(row+row), 0o600))
+	old := time.Now().Add(-41 * 24 * time.Hour)
+	check(os.Chtimes(s.path(".cookies/instagram-cookies.txt"), old, old))
+}
+
+// variantPicture draws a dot whose colour and size differ per i.
+func variantPicture(i int) image.Image {
+	img := image.NewNRGBA(image.Rect(0, 0, 96, 96))
+	c := color.NRGBA{R: uint8(60 + i*37), G: uint8(90 + i*53), B: uint8(120 + i*71), A: 255}
+	img.SetNRGBA(0, 0, color.NRGBA{R: uint8(i), G: uint8(i >> 8), A: 255})
+	for y := range 96 {
+		for x := range 96 {
+			if dx, dy := x-48, y-48; dx*dx+dy*dy < (26+i%20)*(26+i%20) {
+				img.SetNRGBA(x, y, c)
+			}
+		}
+	}
+	return img
+}

@@ -70,6 +70,7 @@ func run(args []string) error {
 	env.TempRoot = tempRoot
 
 	a := app.New(app.Options{Env: env, ConfigPath: *configPath, Logger: logger})
+	slog.SetDefault(a.Logger)
 	if err := a.Boot(context.Background()); err != nil {
 		return err
 	}

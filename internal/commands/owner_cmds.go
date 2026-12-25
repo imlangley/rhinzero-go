@@ -39,9 +39,9 @@ import (
 // source of truth.
 type OwnerVerifier = dispatch.OwnerCheck
 
-// maxTopupAmount bounds one manual credit adjustment. Anything larger is a
+// MaxTopupAmount bounds one manual credit adjustment. Anything larger is a
 // typo (or an attempt to overflow), never a real top-up.
-const maxTopupAmount int64 = 1_000_000_000
+const MaxTopupAmount int64 = 1_000_000_000
 
 // listPageSize is the fixed page size for .listuser.
 const listPageSize = 20
@@ -487,8 +487,8 @@ func (d *Deps) addCreditCmd() dispatch.HandlerFunc {
 		if !ok || amount <= 0 {
 			return replyText(ctx, cc, ownerTargetUsage(cmd, menuPrefix(cc.Envelope.Prefix)))
 		}
-		if amount > maxTopupAmount {
-			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean, maksimal %d credit per sekali tambah.", maxTopupAmount))
+		if amount > MaxTopupAmount {
+			return replyText(ctx, cc, fmt.Sprintf("jumlah kegedean, maksimal %d credit per sekali tambah.", MaxTopupAmount))
 		}
 		balance, err := d.DB.AddTopupCredit(ctx, target.JID, amount, "manual_topup")
 		if err != nil {

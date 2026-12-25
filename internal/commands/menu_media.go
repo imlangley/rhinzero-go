@@ -150,25 +150,8 @@ func (dp *Deps) setMenuMedia() dispatch.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		stored, err := encodeMenuMedia(kind, data)
-		if err != nil {
+		if err := dp.saveMenuMedia(kind, data); err != nil {
 			return err
-		}
-		dir := dp.menuMediaDir()
-		if dir == "" {
-			return fmt.Errorf("setthumb: app data dir (WA_AUTH_DIR) tidak tersedia")
-		}
-		// Validate + encode BEFORE touching disk, then write atomically; the
-		// previous media survives any failure in between.
-		if err := writeMenuMediaFile(menuMediaPath(dir), stored); err != nil {
-			return fmt.Errorf("setthumb: simpan media: %w", err)
-		}
-		// Legacy per-kind files are no longer read; removal is housekeeping
-		// only, so a failure cannot contradict the active record.
-		for _, legacy := range menuLegacyPaths(dir) {
-			if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				slog.Warn("menu_media_legacy_remove_failed", "path", legacy, "err", err.Error())
-			}
 		}
 		label := "gambar"
 		if kind == menuMediaVideo {
@@ -180,26 +163,51 @@ func (dp *Deps) setMenuMedia() dispatch.HandlerFunc {
 }
 
 func (dp *Deps) resetMenuMedia(ctx context.Context, cc *dispatch.CommandContext) error {
-	dir := dp.menuMediaDir()
-	if dir != "" {
-		var failed []string
-		for _, path := range append([]string{menuMediaPath(dir)}, menuLegacyPaths(dir)...) {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				failed = append(failed, filepath.Base(path))
-			}
-		}
-		if len(failed) > 0 {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"gua gagal reset media menu ("+strings.Join(failed, ", ")+"), media lama masih kepake ya.")
-		}
-		// Verify the active record is really gone before claiming success.
-		if _, err := os.Lstat(menuMediaPath(dir)); err == nil {
-			return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
-				"gua gagal reset media menu, file aktifnya masih ada ya.")
-		}
+	if err := dp.removeMenuMedia(); err != nil {
+		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
+			"gua gagal reset media menu, media lama masih kepake ya.")
 	}
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 		"media menu udah gua reset.")
+}
+
+// saveMenuMedia validates and encodes before it touches the disk, then writes
+// atomically; the previous media survives any failure in between.
+func (dp *Deps) saveMenuMedia(kind string, data []byte) error {
+	stored, err := encodeMenuMedia(kind, data)
+	if err != nil {
+		return err
+	}
+	dir := dp.menuMediaDir()
+	if dir == "" {
+		return fmt.Errorf("setthumb: app data dir (WA_AUTH_DIR) tidak tersedia")
+	}
+	if err := writeMenuMediaFile(menuMediaPath(dir), stored); err != nil {
+		return fmt.Errorf("setthumb: simpan media: %w", err)
+	}
+	// Legacy per-kind files are no longer read; removal is housekeeping
+	// only, so a failure cannot contradict the active record.
+	for _, legacy := range menuLegacyPaths(dir) {
+		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("menu_media_legacy_remove_failed", "path", legacy, "err", err.Error())
+		}
+	}
+	return nil
+}
+
+// removeMenuMedia returns the menu to its bundled picture.
+func (dp *Deps) removeMenuMedia() error {
+	dir := dp.menuMediaDir()
+	if dir == "" {
+		return nil
+	}
+	var failed []error
+	for _, path := range append([]string{menuMediaPath(dir)}, menuLegacyPaths(dir)...) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // menuMediaSeconds returns the trusted duration for an attached or quoted

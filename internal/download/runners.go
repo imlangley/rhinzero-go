@@ -408,22 +408,25 @@ func cookieCandidatesFor(input string, respectIPBound bool) []string {
 	return append(names, "cookies-active.txt", "cookies.txt")
 }
 
+// providerCookies names the cookie file of each site.
+var providerCookies = []struct {
+	file   string
+	suffix []string
+}{
+	{"tiktok-cookies.txt", []string{"tiktok.com", "douyin.com"}},
+	{"instagram-cookies.txt", []string{"instagram.com"}},
+	{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
+	{"x-cookies.txt", []string{"x.com", "twitter.com"}},
+	{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
+	{"youtube-cookies.txt", []string{"youtube.com", "youtu.be", "music.youtube.com"}},
+	{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
+}
+
 // providerCookieFileFor maps a host to its provider cookie file name, or ""
 // when the host has none (v1 providerCookieFileFor).
 func providerCookieFileFor(input string) string {
 	host := hostnameOf(input)
-	for _, entry := range []struct {
-		file   string
-		suffix []string
-	}{
-		{"tiktok-cookies.txt", []string{"tiktok.com", "douyin.com"}},
-		{"instagram-cookies.txt", []string{"instagram.com"}},
-		{"reddit-cookies.txt", []string{"reddit.com", "redd.it"}},
-		{"x-cookies.txt", []string{"x.com", "twitter.com"}},
-		{"pinterest-cookies.txt", []string{"pinterest.com", "pin.it"}},
-		{"youtube-cookies.txt", []string{"youtube.com", "youtu.be", "music.youtube.com"}},
-		{"facebook-cookies.txt", []string{"facebook.com", "fb.watch", "fb.com"}},
-	} {
+	for _, entry := range providerCookies {
 		if hostMatches(host, entry.suffix) {
 			return entry.file
 		}

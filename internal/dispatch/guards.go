@@ -81,6 +81,23 @@ type Dispatcher struct {
 	// 0 = unlimited.
 	DefaultRateLimitPerMin int
 	Logger                 *slog.Logger
+	// Observe receives every finished known command. It must be quick: it runs
+	// on the command's own goroutine.
+	Observe func(Observation)
+	// Blocked reports a command the owner switched off for every chat, with
+	// the line to show. Owners pass.
+	Blocked func(command string) (message string, blocked bool)
+}
+
+// Observation is one finished command without any of its content.
+type Observation struct {
+	Command   string
+	Result    Result
+	Usage     bool // help was shown; nothing ran
+	OwnerOnly bool
+	Group     bool
+	Nested    bool
+	Elapsed   time.Duration
 }
 
 // Dispatch runs the full guard + credit pipeline for env, acquiring the
@@ -159,7 +176,8 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 	timer.Mark(observability.StageIngest)
 
 	var cc *CommandContext
-	var attempted bool
+	var spec *RouteSpec
+	var attempted, usage bool
 	// Nested callers get the truthful outcome even on early guard returns.
 	defer func() {
 		if opts.nested == nil {
@@ -205,11 +223,14 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			}
 			timer.Mark(observability.StageSend)
 			logCommandLatency(ctx, logger, env, chatKind, timer, result, dispatchStarted)
+			if d.Observe != nil && spec != nil {
+				d.Observe(Observation{Command: spec.Name, Result: result, Usage: usage, OwnerOnly: spec.OwnerOnly,
+					Group: env.IsGroup, Nested: opts.nested != nil, Elapsed: time.Since(dispatchStarted)})
+			}
 			return result
 		}
 	}
 
-	var spec *RouteSpec
 	{
 		route, ok := d.Router.Lookup(env.Command)
 		if !ok {
@@ -260,6 +281,13 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 			}
 			if banned {
 				return finish(false)(ResultGuardRejected)
+			}
+		}
+
+		// Switched off for every chat by the owner: no lease, so no credit.
+		if d.Blocked != nil && !cc.IsOwner {
+			if msg, blocked := d.Blocked(spec.Name); blocked {
+				return reject("command_disabled", msg)
 			}
 		}
 
@@ -453,6 +481,7 @@ func (d *Dispatcher) dispatchAdmittedWith(ctx context.Context, env ingest.Envelo
 				return d.fail(logger, finish(true), env, err, "usage_reply_failed")
 			}
 		}
+		usage = true
 		if opts.nested != nil {
 			opts.nested.Usage = true
 		}

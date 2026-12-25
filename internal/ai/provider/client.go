@@ -49,6 +49,8 @@ type Client struct {
 	// attempt. It never carries message bodies, keys, URLs, error text, names or
 	// JIDs; nil disables diagnostic logging.
 	Logger *slog.Logger
+	// OnUsage receives the model and tokens of every answered request.
+	OnUsage func(model string, tokens int)
 }
 
 // New builds a Client from env; an unset RHIN_API_BASE_URL fails closed.
@@ -219,6 +221,14 @@ func toWireMessages(msgs []ai.Message) []wireMessage {
 // Complete tries the v1 ordered chat model chain without replaying tools or
 // effects. Permanent request/auth failures and caller cancellation stop it.
 func (c *Client) Complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
+	resp, err := c.complete(ctx, req)
+	if c.OnUsage != nil && err == nil {
+		c.OnUsage(resp.Model, resp.Usage.TotalTokens)
+	}
+	return resp, err
+}
+
+func (c *Client) complete(ctx context.Context, req ai.ChatRequest) (ai.ChatResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return ai.ChatResponse{}, err
 	}

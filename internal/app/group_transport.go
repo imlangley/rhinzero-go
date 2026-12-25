@@ -122,7 +122,10 @@ func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, er
 			if isCommunity(gi) {
 				continue
 			}
-			out = append(out, commands.GroupSummary{JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated})
+			out = append(out, commands.GroupSummary{
+				JID: gi.JID.String(), Subject: gi.Name, Created: gi.GroupCreated,
+				Members: len(gi.Participants), IsBotAdmin: w.isBotAdmin(gi),
+			})
 		}
 		w.groupListMu.Lock()
 		w.groupListAt = time.Now()
@@ -142,6 +145,18 @@ func (w *waAdapter) ListGroups(ctx context.Context) ([]commands.GroupSummary, er
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// isBotAdmin compares every identity of the bot with every admin identity.
+func (w *waAdapter) isBotAdmin(gi *types.GroupInfo) bool {
+	admins := adminIdentities(gi)
+	own, ownLID := w.ownJIDs()
+	for _, id := range []types.JID{parseJID(w.botJID), own, ownLID} {
+		if _, ok := admins[id.ToNonAD()]; ok && !id.IsEmpty() {
+			return true
+		}
+	}
+	return false
 }
 
 // finishGroupCallLocked publishes one fetch outcome to waiters and releases the

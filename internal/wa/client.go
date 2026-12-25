@@ -544,6 +544,46 @@ func (s *Service) DisconnectContext(ctx context.Context) error {
 	}
 }
 
+// Reconnect drops the live connection and opens a new one with the same
+// session. When it is already down it connects now instead of waiting.
+func (s *Service) Reconnect() error {
+	s.mu.Lock()
+	client, over := s.client, s.terminated
+	s.mu.Unlock()
+	if client == nil || over {
+		return ErrNotReconnectable
+	}
+	if client.IsConnected() {
+		client.ResetConnection()
+		return nil
+	}
+	if err := client.ConnectContext(s.rootCtx); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return fmt.Errorf("wa: reconnect: %w", err)
+	}
+	return nil
+}
+
+// ErrNotReconnectable means only a restart can bring this session back.
+var ErrNotReconnectable = errors.New("wa: session cannot reconnect")
+
+// Pairing returns what the owner's phone needs to link this bot: a code or the
+// current QR text. Both are empty once paired.
+func (s *Service) Pairing() (code, qr string) {
+	pm := s.pairingManager()
+	if pm == nil {
+		return "", ""
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.paired {
+		return "", ""
+	}
+	if pm.code != "" {
+		code = groupCode(pm.code)
+	}
+	return code, pm.lastQR
+}
+
 // callBlockNotice is the neutral pre-block message. It deliberately does not
 // say the caller is blocked: the block may still fail.
 const callBlockNotice = "Panggilan tidak diizinkan. Akses chat akan diblokir; hubungi owner kalau perlu bantuan."

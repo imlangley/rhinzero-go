@@ -313,6 +313,7 @@ type broadcastSession struct {
 	soundWebp []byte
 	sound     *pack.SoundSticker
 	exp       time.Time
+	runID     string // "" gets one when the batch starts
 }
 
 // broadcastState owns every mutable piece of broadcast state: pending drafts,
@@ -323,6 +324,8 @@ type broadcastState struct {
 	sessions map[string]*broadcastSession
 	rate     map[uint64]time.Time
 	nextID   uint64
+	// runs holds the stop function of every batch being sent, by run id.
+	runs map[string]context.CancelFunc
 
 	now    func() time.Time
 	sleep  func(context.Context, time.Duration) error
@@ -333,6 +336,7 @@ func newBroadcastState() *broadcastState {
 	return &broadcastState{
 		sessions: make(map[string]*broadcastSession),
 		rate:     make(map[uint64]time.Time),
+		runs:     make(map[string]context.CancelFunc),
 		now:      time.Now,
 		sleep:    broadcastSleep,
 		jitter: func(max int64) int64 {
@@ -361,6 +365,7 @@ func RegisterBroadcastCommands(reg *dispatch.Registry, deps *Deps) error {
 		return errors.New("broadcast: nil deps")
 	}
 	st := newBroadcastState()
+	deps.broadcasts = st
 	if err := reg.Register(dispatch.RouteSpec{
 		Name:        "broadcast",
 		Aliases:     []string{"bc"},
@@ -1482,26 +1487,13 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 		return err
 	}
 
-	var okCount, failCount, skipCount, attempted, lastProgress int
+	var okCount, failCount, attempted, lastProgress int
 	failures := make([]string, 0, broadcastMaxFailures)
 	causes := make([]error, 0, 4)
 
-	for i, target := range sess.targets {
-		if err := ctx.Err(); err != nil {
-			skipCount += total - i
-			causes = append(causes, err)
-			break
-		}
-		slot, taken := st.take(st.clock())
-		if !taken {
-			skipCount += total - i
-			causes = append(causes, errors.New("broadcast: hourly send cap reached mid-batch"))
-			break
-		}
-		err := st.sendOne(ctx, cc, deps, sess, target)
+	skipCount, stopped := st.deliver(ctx, cc.Reply, deps, store.OriginWhatsApp, sess, func(target broadcastTarget, err error) {
 		attempted++
 		if err != nil {
-			st.release(slot)
 			failCount++
 			causes = append(causes, err)
 			if len(failures) < broadcastMaxFailures {
@@ -1515,13 +1507,9 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 			lastProgress = attempted
 			_ = broadcastReply(ctx, cc, fmt.Sprintf("udah jalan %d dari %d grup ya.", attempted, total))
 		}
-		if i < total-1 {
-			if werr := st.wait(ctx, st.delay()); werr != nil {
-				skipCount += total - i - 1
-				causes = append(causes, werr)
-				break
-			}
-		}
+	})
+	if stopped != nil {
+		causes = append(causes, stopped)
 	}
 
 	report := renderBroadcastReport(okCount, failCount, skipCount, failures)
@@ -1539,13 +1527,44 @@ func (st *broadcastState) sendBatch(ctx context.Context, cc *dispatch.CommandCon
 	return fmt.Errorf("%w %w", usageErr, errors.Join(causes...))
 }
 
+// deliver sends sess to each target in order, for .bc and the panel alike, and
+// keeps the run's history. each hears every attempt's outcome. It returns how
+// many targets were never tried and why.
+func (st *broadcastState) deliver(ctx context.Context, reply dispatch.ReplyMessenger, deps *Deps, origin string, sess broadcastSession, each func(broadcastTarget, error)) (skipped int, cause error) {
+	run := st.startRun(ctx, deps, origin, sess)
+	defer func() { run.finish(ctx, skipped > 0) }()
+	total := len(sess.targets)
+	for i, target := range sess.targets {
+		if err := run.stop.Err(); err != nil {
+			return total - i, err
+		}
+		slot, taken := st.take(st.clock())
+		if !taken {
+			return total - i, errors.New("broadcast: hourly send cap reached mid-batch")
+		}
+		run.mark(ctx, target, store.TargetSending)
+		err := st.sendOne(ctx, reply, deps, sess, target)
+		if err != nil {
+			st.release(slot)
+		}
+		run.mark(ctx, target, broadcastOutcome(err))
+		each(target, err)
+		if i < total-1 {
+			if err := st.wait(run.stop, st.delay()); err != nil {
+				return total - i - 1, err
+			}
+		}
+	}
+	return 0, nil
+}
+
 // sendOne retries ONLY when the transport wrapped ErrBroadcastRetryable, which
 // asserts nothing was sent. A timeout, a canceled context or an opaque error is
 // never retried: it may already have been delivered.
-func (st *broadcastState) sendOne(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, target broadcastTarget) error {
+func (st *broadcastState) sendOne(ctx context.Context, reply dispatch.ReplyMessenger, deps *Deps, sess broadcastSession, target broadcastTarget) error {
 	var lastErr error
 	for attempt := 0; attempt <= broadcastRetryMax; attempt++ {
-		lastErr = st.sendAttempt(ctx, cc, deps, sess, target)
+		lastErr = st.sendAttempt(ctx, reply, deps, sess, target)
 		if lastErr == nil {
 			return nil
 		}
@@ -1559,7 +1578,7 @@ func (st *broadcastState) sendOne(ctx context.Context, cc *dispatch.CommandConte
 	return lastErr
 }
 
-func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandContext, deps *Deps, sess broadcastSession, target broadcastTarget) error {
+func (st *broadcastState) sendAttempt(ctx context.Context, reply dispatch.ReplyMessenger, deps *Deps, sess broadcastSession, target broadcastTarget) error {
 	if sess.mode == broadcastModeSWGC {
 		sender, ok := groupStatusSender(deps)
 		if !ok {
@@ -1603,7 +1622,7 @@ func (st *broadcastState) sendAttempt(ctx context.Context, cc *dispatch.CommandC
 			return nil
 		}
 	}
-	if err := cc.Reply.Send(ctx, target.JID, msg); err != nil {
+	if err := reply.Send(ctx, target.JID, msg); err != nil {
 		return fmt.Errorf("broadcast send %s: %w", target.JID, err)
 	}
 	return nil

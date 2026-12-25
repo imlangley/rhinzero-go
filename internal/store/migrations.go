@@ -390,6 +390,11 @@ ALTER TABLE user_profiles ADD COLUMN pc_last_seen_at INTEGER NOT NULL DEFAULT 0;
 		name:    "bot About and per-group bot tag",
 		sql:     BotLabelSchemaSQL,
 	},
+	{
+		version: 18,
+		name:    "web panel",
+		sql:     PanelSchemaSQL,
+	},
 }
 
 // ensurePeriodCreditUsed applies the additive v12 column and backfill in the

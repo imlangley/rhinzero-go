@@ -53,6 +53,33 @@ jobs:
             exit 1
           fi
 
+  panel:
+    name: Panel (type check, test, build, embed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check, test and build
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-fund
+          npm run check
+          npm test
+          npm run build
+      - name: The binary carries the built panel
+        env:
+          PANEL_REQUIRE_UI: "1"
+        run: go test -count=1 -run '^TestBuildCarriesThePanel$' ./internal/panel
+
   lint:
     name: Lint (golangci-lint v2.15.0)
     runs-on: ubuntu-latest

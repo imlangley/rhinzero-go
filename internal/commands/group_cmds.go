@@ -467,29 +467,8 @@ func (d *Deps) onOffCmd() dispatch.HandlerFunc {
 		if !turnOn && !already {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiBold(labelFor(groupFeatureLabels, token).title)+" udah nonaktif di sini!")
 		}
-		if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
-			groups.ApplyGroupFeature(f, token, turnOn)
-			// v1: `.on welcome` also enables leave (group.js:575-581).
-			if turnOn {
-				if act, ok := groups.KnownFeature(token); ok && act.Pair != "" {
-					groups.ApplyGroupFeature(f, act.Pair, true)
-				}
-			}
-		}); err != nil {
+		if err := d.setGroupFeature(ctx, env.ChatJID, token, turnOn); err != nil {
 			return fmt.Errorf("on/off save: %w", err)
-		}
-		// The welcomer reads the legacy welcome_enabled scalar; keep it in
-		// lockstep so `.on welcome` actually enables the notice.
-		if token == "welcome" {
-			g, err := d.loadSettings(ctx, env.ChatJID)
-			if err != nil {
-				return err
-			}
-			g.WelcomeEnabled = turnOn
-			g.UpdatedAt = 0
-			if err := d.saveSettings(ctx, g); err != nil {
-				return err
-			}
 		}
 		cc.MarkEffect()
 		label := "nonaktif"
@@ -540,19 +519,8 @@ func (d *Deps) setAntilinkFeature(ctx context.Context, cc *dispatch.CommandConte
 		}
 		return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, "*antilink* "+state+" di sini!")
 	}
-	g.AntilinkMode = mode
-	g.UpdatedAt = 0 // store stamps it
-	if err := d.saveSettings(ctx, g); err != nil {
+	if err := d.setAntilinkMode(ctx, env.ChatJID, mode); err != nil {
 		return err
-	}
-	if turnOn {
-		if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
-			if len(f.Links) == 0 {
-				f.Links = []string{defaultAntilinkLink}
-			}
-		}); err != nil {
-			return fmt.Errorf("antilink links: %w", err)
-		}
 	}
 	cc.MarkEffect()
 	return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
@@ -596,19 +564,8 @@ func (d *Deps) antilinkCmd() dispatch.HandlerFunc {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 					"*antilink* "+state+" di sini!")
 			}
-			g.AntilinkMode = mode
-			g.UpdatedAt = 0 // store stamps it
-			if err := d.saveSettings(ctx, g); err != nil {
+			if err := d.setAntilinkMode(ctx, env.ChatJID, mode); err != nil {
 				return err
-			}
-			if action == "on" {
-				if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
-					if len(f.Links) == 0 {
-						f.Links = []string{defaultAntilinkLink}
-					}
-				}); err != nil {
-					return fmt.Errorf("antilink links: %w", err)
-				}
 			}
 			cc.MarkEffect()
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
@@ -669,9 +626,10 @@ func commandWords(raw string) []string {
 func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
-		g, err := d.loadSettings(ctx, env.ChatJID)
+		// The feature document is what moderation enforces.
+		f, err := d.DB.GetGroupFeatures(ctx, env.ChatJID)
 		if err != nil {
-			return err
+			return fmt.Errorf("antibot read: %w", err)
 		}
 		action := ""
 		if words := commandWords(env.RawArgs); len(words) > 0 {
@@ -679,7 +637,7 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 		}
 		if action != "on" && action != "off" {
 			state := "nonaktif"
-			if g.AntibotEnabled {
+			if f.Antibot {
 				state = "aktif"
 			}
 			prefix := menuPrefix(env.Prefix)
@@ -691,7 +649,7 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 			))
 		}
 		on := action == "on"
-		if g.AntibotEnabled == on {
+		if f.Antibot == on {
 			state := "udah non-aktif"
 			if on {
 				state = "udah aktif"
@@ -699,8 +657,7 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 				fmt.Sprintf("*antibot* %s di sini!", state))
 		}
-		g.AntibotEnabled = on
-		if err := d.saveSettings(ctx, g); err != nil {
+		if err := d.setGroupFeature(ctx, env.ChatJID, "antibot", on); err != nil {
 			return err
 		}
 		cc.MarkEffect()
@@ -852,19 +809,8 @@ func (d *Deps) antitoxicCmd() dispatch.HandlerFunc {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
 					"*antitoxic* "+state+" di sini!")
 			}
-			if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
-				f.Antitoxic = on
-			}); err != nil {
+			if err := d.setGroupFeature(ctx, env.ChatJID, "antitoxic", on); err != nil {
 				return fmt.Errorf("antitoxic save: %w", err)
-			}
-			g, err := d.loadSettings(ctx, env.ChatJID)
-			if err != nil {
-				return err
-			}
-			g.AntitoxicEnabled = on
-			g.UpdatedAt = 0
-			if err := d.saveSettings(ctx, g); err != nil {
-				return err
 			}
 			cc.MarkEffect()
 			label := "Nonaktif"
@@ -1086,53 +1032,20 @@ func (d *Deps) setWelcomeCmd() dispatch.HandlerFunc {
 		}
 		// v1 group.js:1360-1370 validates the first token case-sensitively.
 		typeToken := fields[0]
-		switch typeToken {
-		case welcomeTypeText, welcomeTypeImage, welcomeTypeLinkPreview, welcomeTypeOrder, welcomeTypeProduct:
-		default:
+		if !validWelcomeType(typeToken) {
 			return &dispatch.UsageError{Message: "jenis ga tersedia\n\n" + usage}
 		}
 		text := strings.TrimSpace(raw[len(fields[0]):])
-		var badTags []string
-		for _, m := range welcomeTemplateTagRe.FindAllStringSubmatch(text, -1) {
-			switch m[1] {
-			case "subject", "members", "desc":
-			default:
-				badTags = append(badTags, m[1])
-			}
-		}
-		if len(badTags) > 0 {
+		if badTags := badWelcomeTags(text); len(badTags) > 0 {
 			return &dispatch.UsageError{Message: "tag *" + strings.Join(badTags, ", ") + "* ga valid!\n\ntag yang tersedia:\n- subject\n- members\n- desc"}
-		}
-		g, err := d.loadSettings(ctx, env.ChatJID)
-		if err != nil {
-			return err
-		}
-		// The typed word carries the template (Args are the message text).
-		isLeave := strings.EqualFold(env.Command, "setleave")
-		if text != "" {
-			if isLeave {
-				g.LeaveText = text
-			} else {
-				g.WelcomeText = text
-			}
-		}
-		if !isLeave {
-			g.WelcomeEnabled = true
-		}
-		if err := d.saveSettings(ctx, g); err != nil {
-			return err
 		}
 		if d.DB == nil {
 			return fmt.Errorf("setwelcome: group features store unavailable")
 		}
-		if err := d.DB.SetGroupFeature(ctx, env.ChatJID, func(f *store.GroupFeatures) {
-			if isLeave {
-				f.LeaveType = typeToken
-			} else {
-				f.WelcomeType = typeToken
-			}
-		}); err != nil {
-			return fmt.Errorf("setwelcome: save type: %w", err)
+		// The typed word carries the template (Args are the message text).
+		isLeave := strings.EqualFold(env.Command, "setleave")
+		if err := d.setWelcome(ctx, env.ChatJID, isLeave, typeToken, text); err != nil {
+			return err
 		}
 		cc.MarkEffect()
 		if typeToken == welcomeTypeText {

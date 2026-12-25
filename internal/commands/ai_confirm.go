@@ -410,35 +410,16 @@ func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext
 	default:
 		return &dispatch.UsageError{Message: "pilihan reset massalnya ga dikenal."}
 	}
-	ids, err := d.DB.AIChatIDs(ctx, groupOnly)
-	if err != nil {
-		return fmt.Errorf("ai confirm bulk reset: %w", err)
+	total, done, failed, firstErr := d.resetAIChats(ctx, groupOnly)
+	if total < 0 {
+		return fmt.Errorf("ai confirm bulk reset: %w", firstErr)
 	}
-	done, failed, canceled := 0, 0, false
-	var firstErr error
-	for _, chat := range ids {
-		if ctx.Err() != nil {
-			canceled = true
-			break
-		}
-		if err := d.RunAIReset(ctx, chat); err != nil {
-			failed++
-			if firstErr == nil {
-				firstErr = err
-			}
-			if ctx.Err() != nil {
-				canceled = true
-				break
-			}
-			continue
-		}
-		done++
-	}
+	canceled := ctx.Err() != nil
 	text := ""
 	switch {
-	case len(ids) == 0:
+	case total == 0:
 		text = "ga ada chat AI di bagian itu."
-	case done == len(ids):
+	case done == total:
 		text = fmt.Sprintf("memori AI di %d chat udah direset.", done)
 	case done == 0:
 		// No history changed: retain the real cause instead of hiding it behind
@@ -453,16 +434,39 @@ func (c *Confirms) runBulkReset(ctx context.Context, cc *dispatch.CommandContext
 	case canceled:
 		if failed > 0 {
 			text = fmt.Sprintf("udah beres reset %d dari %d chat; %d belum berhasil, sisanya dibatalin.",
-				done, len(ids), failed)
+				done, total, failed)
 		} else {
-			text = fmt.Sprintf("udah beres reset %d dari %d chat; sisanya dibatalin.", done, len(ids))
+			text = fmt.Sprintf("udah beres reset %d dari %d chat; sisanya dibatalin.", done, total)
 		}
 	default:
 		text = fmt.Sprintf("udah beres reset %d dari %d chat; %d belum berhasil (%s).",
-			done, len(ids), failed, aiResetReason(firstErr))
+			done, total, failed, aiResetReason(firstErr))
 	}
 	cc.MarkEffect()
 	return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID, text)
+}
+
+// resetAIChats resets every private or every group chat behind the scheduler
+// barrier, one at a time. A negative total means the chats could not be listed.
+func (d *Deps) resetAIChats(ctx context.Context, groupOnly bool) (total, done, failed int, firstErr error) {
+	ids, err := d.DB.AIChatIDs(ctx, groupOnly)
+	if err != nil {
+		return -1, 0, 0, err
+	}
+	for _, chat := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := d.RunAIReset(ctx, chat); err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		done++
+	}
+	return len(ids), done, failed, firstErr
 }
 
 // aiResetReason keeps the status short and free of internal paths/JIDs.

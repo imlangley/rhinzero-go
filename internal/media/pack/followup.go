@@ -120,7 +120,7 @@ func (s *Store) Sticker(ctx context.Context, chatID, hash string) ([]byte, error
 	if lerr != nil {
 		return nil, lerr
 	}
-	if legacy != nil && legacy.isDisabled(hash) {
+	if s.isOff(hash) || legacy != nil && legacy.isDisabled(hash) {
 		return nil, fs.ErrNotExist
 	}
 	raw, err := s.readBlob(scopeKey(chatID), hash)

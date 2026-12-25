@@ -182,3 +182,12 @@ func TestSetWelcomeValidatesExactWhitelistAndKeepsTextPath(t *testing.T) {
 		t.Fatalf("leave text = %q", g.LeaveText)
 	}
 }
+
+// .antibot once wrote a column that moderation never reads.
+func TestAntibotSwitchesTheEnforcedFeature(t *testing.T) {
+	h := newGIHarness(t)
+	h.reply("antibot", "on")
+	if f, err := h.db.GetGroupFeatures(t.Context(), groupJID); err != nil || !f.Antibot {
+		t.Fatalf("features = %+v, %v", f, err)
+	}
+}

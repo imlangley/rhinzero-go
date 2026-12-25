@@ -210,6 +210,9 @@ func (db *DB) SetGroupFeature(ctx context.Context, groupJID string, apply func(*
 		if err != nil {
 			return fmt.Errorf("store: set group feature: %w", err)
 		}
+		if before, after := DiffJSON([]byte(raw), blob); before != after {
+			return auditTx(ctx, tx, "group.features", groupJID, before, after)
+		}
 		return nil
 	})
 }

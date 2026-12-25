@@ -291,7 +291,7 @@ func TestDailyCountersArePrunedAndForgotten(t *testing.T) {
 	f.mode(t, store.BotLabelAbout, "off")
 	f.chat(t, group, wib(1, 9, 0), 1, 30)
 	f.chat(t, group, wib(5, 9, 0), 1, 30)
-	f.tick(t, wib(5, 10, 0))
+	f.tick(t, wib(10, 10, 0))
 	if old, _, err := f.DB.GroupDayActivity(ctx, group, "2026-01-01"); err != nil || old != 0 {
 		t.Fatalf("old day kept: %d, %v", old, err)
 	}

@@ -5,10 +5,13 @@ VERSION   ?= dev
 COMMIT    ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 LDFLAGS   := -s -w -X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).Commit=$(COMMIT)
 
-.PHONY: run build build-linux test vet fmt lint hooks release-dry clean
+.PHONY: run panel build build-linux test vet fmt lint hooks release-dry clean
 
 run:
 	go run $(PKG)
+
+panel:
+	cd web && npm ci --ignore-scripts && npm run build
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY) $(PKG)

@@ -23,6 +23,8 @@ type settingOption struct {
 	key, label string
 	get        func(*config.RuntimeCfg) string
 	set        func(*config.RuntimeCfg, string) error
+	// raw is the value set accepts, for editors that show the current choice.
+	raw func(*config.RuntimeCfg) string
 	// Numeric options carry a bounded native list. Zero restores the
 	// consumer's fallback (env for rounds, compaction defaults otherwise).
 	min, max int
@@ -36,6 +38,7 @@ func numericOption(key, label, fallback string, min, max int, choices []int,
 	get func(*config.RuntimeCfg) int, set func(*config.RuntimeCfg, int)) settingOption {
 	return settingOption{
 		key: key, label: label, min: min, max: max, choices: choices, fallback: fallback,
+		raw: func(c *config.RuntimeCfg) string { return strconv.Itoa(get(c)) },
 		get: func(c *config.RuntimeCfg) string {
 			if v := get(c); v > 0 {
 				return uiMetric(strconv.Itoa(v))
@@ -64,6 +67,7 @@ func defaultSettingLabel(fallback string) string {
 
 func boolOption(key, label string, get func(*config.RuntimeCfg) *bool) settingOption {
 	return settingOption{key: key, label: label,
+		raw: func(c *config.RuntimeCfg) string { return rawOnOff(*get(c)) },
 		get: func(c *config.RuntimeCfg) string { return onOff(*get(c)) },
 		set: func(c *config.RuntimeCfg, value string) error {
 			v, ok := parseOnOff(value)
@@ -104,6 +108,7 @@ var liveSettingOptions = []settingOption{
 	boolOption("linkpreview", "Pratinjau tautan", func(c *config.RuntimeCfg) *bool { return &c.LinkPreview }),
 	{
 		key: "batch", label: "Tampilan banyak media",
+		raw: batchStyleMode,
 		get: batchStyleDisplay,
 		set: func(c *config.RuntimeCfg, value string) error {
 			switch value {
@@ -118,11 +123,23 @@ var liveSettingOptions = []settingOption{
 	boolOption("partresponse", "Balasan terpisah", func(c *config.RuntimeCfg) *bool { return &c.AIInteractive.PartResponse }),
 	{
 		key: "public", label: "Mode akses publik",
+		raw: (*config.RuntimeCfg).PublicAccessMode,
 		get: publicModeLabel,
 		set: func(c *config.RuntimeCfg, value string) error { return c.SetPublicAccessMode(value) },
 	},
 	{
 		key: "call", label: "Panggilan masuk",
+		raw: func(c *config.RuntimeCfg) string {
+			switch {
+			case c.Call.Block && c.Call.Reject:
+				return "block-reject"
+			case c.Call.Block:
+				return "block"
+			case c.Call.Reject:
+				return "reject"
+			}
+			return "off"
+		},
 		get: func(c *config.RuntimeCfg) string { return callSettingLabel(c.Call) },
 		set: func(c *config.RuntimeCfg, value string) error {
 			switch value {
@@ -142,6 +159,12 @@ var liveSettingOptions = []settingOption{
 	},
 	{
 		key: "reactsw", label: "Reaksi status WhatsApp",
+		raw: func(c *config.RuntimeCfg) string {
+			if !c.ReactSW.On {
+				return "off"
+			}
+			return strings.Join(append([]string{"on"}, c.ReactSW.Emojis...), " ")
+		},
 		get: func(c *config.RuntimeCfg) string {
 			if !c.ReactSW.On {
 				return "Nonaktif"
@@ -706,21 +729,7 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 		return &dispatch.UsageError{Message: usageText("atur pesan sementara", []string{prefix + "set ephemeral on", prefix + "set ephemeral group-off", prefix + "set ephemeral priv-on"}, nil)}
 	}
 	if err := dp.Config.Update(func(fc *config.FileConfig) error {
-		c := &fc.Cfg
-		switch value {
-		case "on":
-			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = EphemeralOnSeconds, EphemeralOnSeconds, EphemeralOnSeconds
-		case "off":
-			c.Ephemeral, c.EphemeralGroup, c.EphemeralPrivate = 0, 0, 0
-		case "group-on":
-			c.EphemeralGroup = EphemeralOnSeconds
-		case "group-off":
-			c.EphemeralGroup = 0
-		case "priv-on":
-			c.EphemeralPrivate = EphemeralOnSeconds
-		case "priv-off":
-			c.EphemeralPrivate = 0
-		}
+		applyEphemeral(&fc.Cfg, value)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("set ephemeral: %w", err)
@@ -732,8 +741,7 @@ func (dp *Deps) setEphemeral(ctx context.Context, cc *dispatch.CommandContext, v
 				uiItem(uiFact("Tersimpan", ephemeralLabel(cfg))),
 				uiItem("udah disimpan, tapi koneksi WA belum siap buat nerapin. pengaturan belum kepake di WhatsApp.")))
 	}
-	states := ephemeral.ScopeStates{All: triState(cfg.Ephemeral), Group: triState(cfg.EphemeralGroup), Private: triState(cfg.EphemeralPrivate)}
-	if err := dp.EphemeralToggle(ctx, states, scope, enabled); err != nil {
+	if err := dp.EphemeralToggle(ctx, ephemeralStates(cfg), scope, enabled); err != nil {
 		return cc.Reply.ReplyText(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, cc.Envelope.SenderJID,
 			"pengaturan pesan sementara udah disimpan, tapi WhatsApp belum berhasil diperbarui. coba lagi bentar atau tanya owner ya.")
 	}
@@ -939,22 +947,36 @@ func (dp *Deps) setChIDFromLink(ctx context.Context, cc *dispatch.CommandContext
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	apply, err := channelFromLink(ctx, transport, parts, raw)
+	if err != nil {
+		return err
+	}
+	if err := dp.Config.Update(apply); err != nil {
+		return fmt.Errorf("set chid: %w", err)
+	}
+	ch := &dp.Config.Snapshot().Cfg.Menu.ChID
+	return dp.replyChannelCard(ctx, cc, ch.NewsletterName, ch.NewsletterJID, ch.ChannelURL, "")
+}
+
+// channelFromLink looks a channel up and returns the change that makes it the
+// menu channel. Nothing is changed when the lookup fails.
+func channelFromLink(ctx context.Context, transport NewsletterTransport, parts []string, raw string) (func(*config.FileConfig) error, error) {
 	info, err := transport.NewsletterInfoByInvite(ctx, parts[1])
 	if err != nil {
-		return &dispatch.UsageError{Message: "info channel belum bisa diambil. pengaturan lu belum berubah ya."}
+		return nil, &dispatch.UsageError{Message: "info channel belum bisa diambil. pengaturan lu belum berubah ya."}
 	}
 	jid, err := types.ParseJID(strings.TrimSpace(info.JID))
 	if err != nil || jid.Server != types.NewsletterServer || jid.User == "" {
-		return &dispatch.UsageError{Message: "info channel yang diterima belum valid. pengaturan lu belum berubah ya."}
+		return nil, &dispatch.UsageError{Message: "info channel yang diterima belum valid. pengaturan lu belum berubah ya."}
 	}
 	if strings.TrimSpace(info.Name) == "" {
-		return &dispatch.UsageError{Message: "nama channel belum ada. pengaturan lu belum berubah ya."}
+		return nil, &dispatch.UsageError{Message: "nama channel belum ada. pengaturan lu belum berubah ya."}
 	}
 	serverID := 0
 	if len(parts) == 3 {
 		serverID, _ = strconv.Atoi(parts[2])
 	}
-	if err := dp.Config.Update(func(fc *config.FileConfig) error {
+	return func(fc *config.FileConfig) error {
 		ch := &fc.Cfg.Menu.ChID
 		if serverID > 0 {
 			ch.ServerMessageID = serverID
@@ -964,11 +986,7 @@ func (dp *Deps) setChIDFromLink(ctx context.Context, cc *dispatch.CommandContext
 		}
 		ch.NewsletterJID, ch.NewsletterName, ch.ChannelURL = jid.String(), strings.TrimSpace(info.Name), raw
 		return nil
-	}); err != nil {
-		return fmt.Errorf("set chid: %w", err)
-	}
-	ch := &dp.Config.Snapshot().Cfg.Menu.ChID
-	return dp.replyChannelCard(ctx, cc, ch.NewsletterName, ch.NewsletterJID, ch.ChannelURL, "")
+	}, nil
 }
 
 // replyChannelCard shows the menu channel; its link is a button, never a raw

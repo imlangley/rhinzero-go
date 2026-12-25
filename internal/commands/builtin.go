@@ -89,6 +89,13 @@ type Deps struct {
 	// DownloadMedia resolves one Envelope's attached/quoted media bytes.
 	// nil ⇒ same usage-hint degradation.
 	DownloadMedia DownloadMediaFunc
+	// PrepareMedia uploads one picture, video or document once, so a broadcast
+	// can send it to many chats.
+	PrepareMedia func(ctx context.Context, kind, mime, name string, data []byte) (*waE2E.Message, error)
+	// OnBroadcast hears that a batch moved on; nil skips it.
+	OnBroadcast func(id string)
+	// broadcasts is the send quota and running batches .bc shares with the panel.
+	broadcasts *broadcastState
 	// ViewOnceLookup resolves a quoted stanza id to the inbound view-once leaf
 	// retained by the runtime. WhatsApp omits quoted view-once media, so a reply
 	// needs this store. nil ⇒ only a quote that still carries its payload works.
@@ -113,6 +120,8 @@ type Deps struct {
 	// (nil ⇒ downloader commands answer an offline hint and refund).
 	Queue        *download.Queue
 	GalleryQueue *download.Queue
+	// OnDownload hears whether one link of a site could be fetched; nil skips it.
+	OnDownload func(site string, ok bool, took time.Duration)
 	// TempDir overrides os.TempDir for download scratch dirs (tests).
 	TempDir string
 
@@ -298,6 +307,8 @@ var ErrGroupListRateLimited = errors.New("commands: whatsapp rate-limited the gr
 type GroupSummary struct {
 	JID, Subject string
 	Created      time.Time
+	Members      int
+	IsBotAdmin   bool
 }
 
 type GroupDetail struct {
@@ -453,42 +464,37 @@ type ownerContact struct {
 	Vcard string
 }
 
+type objContact struct {
+	Number      string `json:"number"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	URL         string `json:"url"`
+}
+
+// parseOwnerContact reads one configured element: a string, a number or an object.
+func parseOwnerContact(el json.RawMessage) (o objContact, ok bool) {
+	if err := json.Unmarshal(el, &o.Number); err == nil {
+		return o, true
+	}
+	// A JSON number (628123..., 628123.0, 6.28123e11): v1 String()s it.
+	var num json.Number
+	if err := json.Unmarshal(el, &num); err == nil {
+		return objContact{Number: num.String()}, true
+	}
+	err := json.Unmarshal(el, &o)
+	return o, err == nil
+}
+
 // buildOwnerContacts normalizes cfg menu.ownerContacts (a bare string, a JSON
 // number, or an object with number/displayName/email/url keys) into vCards,
 // falling back to FileConfig.Owner phone numbers (v1 global.owner) —
 // others.js:37-99. v1 coerces every element with String(contact?.number ||
 // contact), so a numeric element is a valid phone, not a skip.
 func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallback []string, ownerName string) []ownerContact {
-	type objContact struct {
-		Number      string `json:"number"`
-		DisplayName string `json:"displayName"`
-		Email       string `json:"email"`
-		URL         string `json:"url"`
-	}
-	normalize := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if r >= '0' && r <= '9' {
-				return r
-			}
-			return -1
-		}, s)
-	}
-	var raws []objContact
+	raws := make([]objContact, 0, len(raw))
 	for _, el := range raw {
-		var s string
-		if err := json.Unmarshal(el, &s); err == nil {
-			raws = append(raws, objContact{Number: s})
-			continue
-		}
-		// A JSON number (628123..., 628123.0, 6.28123e11) — v1 String()s it.
-		var num json.Number
-		if err := json.Unmarshal(el, &num); err == nil {
-			raws = append(raws, objContact{Number: num.String()})
-			continue
-		}
-		var o objContact
-		if err := json.Unmarshal(el, &o); err == nil {
-			raws = append(raws, o)
+		if c, ok := parseOwnerContact(el); ok {
+			raws = append(raws, c)
 		}
 	}
 	if len(raws) == 0 {
@@ -498,7 +504,7 @@ func buildOwnerContacts(raw []json.RawMessage, defaults map[string]string, fallb
 	}
 	out := make([]ownerContact, 0, len(raws))
 	for _, c := range raws {
-		digits := normalize(c.Number)
+		digits := digitsOnly(c.Number)
 		if digits == "" {
 			continue
 		}

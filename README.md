@@ -46,6 +46,10 @@ Every setting is described in [`.env.example`](.env.example). External services 
 | `RHIN_API_BASE_URL`, `RHIN_API_KEY`, `AI_MODEL` | AI chat, image generation, web search | AI features are unavailable |
 | `RHINAPI_BASE_URL`, `RHINAPI_API_KEY` | lookups, uploads, media tools, download fallback | those commands say the feature is not available |
 
+### Web panel
+
+An optional owner panel for monitoring and settings, off by default. Set the `PANEL_` settings to turn it on; it is reachable only inside your Tailscale network. Its page is embedded in the binary: run `make panel` (Node 26) before `make build`, otherwise the panel shows a placeholder.
+
 ### Health endpoints
 
 Served on `:8080` (change with `PORT`): `/health` (status and uptime), `/livez` (liveness), `/readyz` (readiness).

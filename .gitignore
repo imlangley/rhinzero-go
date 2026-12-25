@@ -75,3 +75,8 @@ graphify-out/
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/ci.yml
+
+# Web panel: built files are embedded, never committed
+/web/node_modules/
+/internal/panel/dist/*
+!/internal/panel/dist/.gitkeep
