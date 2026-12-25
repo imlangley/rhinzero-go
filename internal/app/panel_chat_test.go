@@ -75,3 +75,12 @@ func TestOlderMessagesHideWhatNewOnesHide(t *testing.T) {
 		t.Fatalf("shown: %+v %+v", once, key)
 	}
 }
+
+func TestOlderRequestSendsTheTimeInMilliseconds(t *testing.T) {
+	chat := types.NewJID("1203630000001", types.GroupServer)
+	msg := olderRequest(fakeClientWithOwnIDs("6281200000009@s.whatsapp.net", "99@lid"), chat, panel.ChatMessage{ID: "A1", Mine: true, At: time.UnixMilli(1_700_000_000_000)})
+	req := msg.GetProtocolMessage().GetPeerDataOperationRequestMessage().GetHistorySyncOnDemandRequest()
+	if req.GetOldestMsgTimestampMS() != 1_700_000_000_000 || req.GetOldestMsgID() != "A1" || !req.GetOldestMsgFromMe() || req.GetChatJID() != chat.String() || req.GetOnDemandMsgCount() != olderCount {
+		t.Fatalf("request = %+v", req)
+	}
+}

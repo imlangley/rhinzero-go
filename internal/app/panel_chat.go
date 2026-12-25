@@ -195,13 +195,20 @@ func (a *App) askOlder(ctx context.Context, chat string, before panel.ChatMessag
 		return fmt.Errorf("app: panel chat: %w", err)
 	}
 	client := svc.Client()
-	info := &types.MessageInfo{ID: before.ID, Timestamp: before.At, MessageSource: types.MessageSource{Chat: jid, IsFromMe: before.Mine}}
-	sent, err := client.SendPeerMessage(ctx, client.BuildHistorySyncRequest(info, olderCount))
+	sent, err := client.SendPeerMessage(ctx, olderRequest(client, jid, before))
 	if err != nil {
 		return fmt.Errorf("app: ask for older messages: %w", err)
 	}
 	a.Logger.Info("panel_older_asked", "request", sent.ID)
 	return nil
+}
+
+// olderRequest asks for the messages before one. whatsmeow fills the time in
+// seconds, and the phone answered those requests with no messages at all.
+func olderRequest(client *whatsmeow.Client, chat types.JID, before panel.ChatMessage) *waE2E.Message {
+	msg := client.BuildHistorySyncRequest(&types.MessageInfo{ID: before.ID, Timestamp: before.At, MessageSource: types.MessageSource{Chat: chat, IsFromMe: before.Mine}}, olderCount)
+	msg.GetProtocolMessage().GetPeerDataOperationRequestMessage().GetHistorySyncOnDemandRequest().OldestMsgTimestampMS = proto.Int64(before.At.UnixMilli())
+	return msg
 }
 
 // panelOlderReceipt logs that the main phone got a request, which tells a
@@ -242,7 +249,7 @@ func (a *App) panelOlder(ctx context.Context, evt *events.HistorySync) {
 		if err != nil {
 			a.Logger.Warn("panel_older_not_kept", "err", err)
 		}
-		a.Logger.Info("panel_older_received", "messages", len(conv.GetMessages()), "readable", len(list), "known_chat", known)
+		a.Logger.Info("panel_older_received", "messages", len(conv.GetMessages()), "readable", len(list), "known_chat", known, "end", conv.GetEndOfHistoryTransferType().String())
 	}
 }
 

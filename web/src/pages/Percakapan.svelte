@@ -64,7 +64,7 @@
         asking = false;
         return;
       }
-      error = 'Belum ada pesan lama yang masuk. Pastikan HP utama bot online, lalu coba lagi. Pesan yang melewati lama simpan tidak ikut diambil.';
+      error = 'Belum ada pesan lama yang masuk. HP utama bot mungkin offline atau tidak mengirim pesan lama. Pesan yang melewati lama simpan tidak ikut diambil.';
     } catch (err) {
       if (!gone.signal.aborted) error = say(err);
     }
