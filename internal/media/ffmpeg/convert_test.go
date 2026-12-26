@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	nativewebp "github.com/HugoSmits86/nativewebp"
 )
 
 // testdataDir holds the shared WebP fixtures used by the sticker package.
@@ -33,7 +36,7 @@ func readTestdata(t *testing.T, name string) []byte {
 
 // requireFFmpeg skips the test when the binary is genuinely unavailable and
 // says so loudly, so a green run never hides an unexercised path.
-func requireFFmpeg(t *testing.T) *Runner {
+func requireFFmpeg(t testing.TB) *Runner {
 	t.Helper()
 	r := NewRunner()
 	if !r.Available() {
@@ -587,22 +590,18 @@ func TestConvertVideoOverDurationRejected(t *testing.T) {
 	}
 }
 
-// TestConvertVideoRejectsOffsetAnimatedFrame proves a partial-canvas ANMF is
-// refused rather than rendered as a complete (gap-filled) frame. The fixture
-// is real libwebp output whose second frame only covers the right half.
-func TestConvertVideoRejectsOffsetAnimatedFrame(t *testing.T) {
+// TestWalkAnimatedWebPRejectsMismatchedFrame proves a frame whose pixels do not
+// match the size in its header is refused.
+func TestWalkAnimatedWebPRejectsMismatchedFrame(t *testing.T) {
 	requireFFmpeg(t)
 	src := readTestdata(t, "fixtures-animated.webp")
-	// Rewrite the second ANMF frame's width to a half-canvas sub-frame while
-	// keeping the container otherwise intact, to exercise the partial-frame
-	// guard with a real, decodable frame.
 	mutated := withPartialSecondFrame(t, src, 50, 100)
 	err := walkAnimatedWebPFrames(context.Background(), mutated, func(int, int, image.Image) error { return nil })
 	if err == nil {
-		t.Fatal("expected an error for a partial-canvas animated frame")
+		t.Fatal("expected an error for a mismatched animated frame")
 	}
-	if !strings.Contains(err.Error(), "sub-frame") {
-		t.Fatalf("error = %v, want a sub-frame rejection", err)
+	if !strings.Contains(err.Error(), "header says") {
+		t.Fatalf("error = %v, want a size mismatch", err)
 	}
 }
 
@@ -803,7 +802,7 @@ func TestNormalizeVideoForWhatsAppRejectsBadInput(t *testing.T) {
 // runFFmpegForTest generates one fixture with the real binary and returns its
 // bytes; a generation failure is a hard test failure (the binary was already
 // proven available).
-func runFFmpegForTest(t *testing.T, r *Runner, args ...string) []byte {
+func runFFmpegForTest(t testing.TB, r *Runner, args ...string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "fixture.bin")
 	argv := append([]string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error"}, args...)
@@ -1030,4 +1029,157 @@ func transcode(ctx context.Context, src []byte, inArgs, outArgs []string) ([]byt
 	}
 	defer os.RemoveAll(dir)
 	return runConvert(ctx, dir, inPath, inArgs, outArgs)
+}
+
+// animatedFrame is one ANMF chunk of a hand-built clip.
+type animatedFrame struct {
+	at    image.Point
+	img   image.Image
+	flags byte
+}
+
+// buildAnimatedWebP writes a lossless clip whose frames may cover only part of
+// the canvas, the way libwebp stores stickers.
+func buildAnimatedWebP(t testing.TB, w, h int, frames []animatedFrame) []byte {
+	t.Helper()
+	chunk := func(fourcc string, payload []byte) []byte {
+		out := binary.LittleEndian.AppendUint32([]byte(fourcc), uint32(len(payload)))
+		out = append(out, payload...)
+		if len(payload)&1 == 1 {
+			out = append(out, 0)
+		}
+		return out
+	}
+	vp8x := make([]byte, 10)
+	vp8x[0] = 0x12 // alpha + animation
+	writeUint24(vp8x[4:7], w-1)
+	writeUint24(vp8x[7:10], h-1)
+	body := append(chunk("VP8X", vp8x), chunk("ANIM", make([]byte, 6))...)
+	for _, f := range frames {
+		var still bytes.Buffer
+		if err := nativewebp.Encode(&still, f.img, nil); err != nil {
+			t.Fatal(err)
+		}
+		head := make([]byte, 16)
+		writeUint24(head[0:3], f.at.X/2)
+		writeUint24(head[3:6], f.at.Y/2)
+		writeUint24(head[6:9], f.img.Bounds().Dx()-1)
+		writeUint24(head[9:12], f.img.Bounds().Dy()-1)
+		writeUint24(head[12:15], 100)
+		head[15] = f.flags
+		body = append(body, chunk("ANMF", append(head, still.Bytes()[12:]...))...)
+	}
+	out := binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(4+len(body)))
+	return append(append(out, "WEBP"...), body...)
+}
+
+func solidFrame(w, h int, c color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+	return img
+}
+
+// TestWalkAnimatedWebPComposesPartialFrames covers stickers whose later frames
+// store only the changed area: blend, no-blend and dispose-to-background.
+func TestWalkAnimatedWebPComposesPartialFrames(t *testing.T) {
+	red, blue, clearPx := color.NRGBA{R: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{}
+	src := buildAnimatedWebP(t, 8, 8, []animatedFrame{
+		{img: solidFrame(8, 8, red)},
+		{at: image.Pt(4, 4), img: solidFrame(4, 4, blue)},              // drawn over red
+		{at: image.Pt(0, 0), img: solidFrame(4, 4, clearPx)},           // blended: changes nothing
+		{at: image.Pt(0, 0), img: solidFrame(4, 4, clearPx), flags: 2}, // no blend: punches a hole
+		{at: image.Pt(4, 4), img: solidFrame(4, 4, red), flags: 1},     // shown, then cleared
+		{at: image.Pt(0, 0), img: solidFrame(2, 2, blue)},
+	})
+	want := []struct{ topLeft, bottomRight color.NRGBA }{
+		{red, red}, {red, blue}, {red, blue}, {clearPx, blue}, {clearPx, red}, {blue, clearPx},
+	}
+	n := 0
+	if err := walkAnimatedWebPFrames(context.Background(), src, func(i, _ int, frame image.Image) error {
+		if frame.Bounds() != image.Rect(0, 0, 8, 8) {
+			t.Fatalf("frame %d bounds = %v, want the whole canvas", i, frame.Bounds())
+		}
+		tl := color.NRGBAModel.Convert(frame.At(0, 0))
+		br := color.NRGBAModel.Convert(frame.At(7, 7))
+		if tl != want[i].topLeft || br != want[i].bottomRight {
+			t.Errorf("frame %d = %v / %v, want %v / %v", i, tl, br, want[i].topLeft, want[i].bottomRight)
+		}
+		n++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n != len(want) {
+		t.Fatalf("frames = %d, want %d", n, len(want))
+	}
+
+	outside := buildAnimatedWebP(t, 8, 8, []animatedFrame{{at: image.Pt(6, 6), img: solidFrame(4, 4, red)}})
+	if err := walkAnimatedWebPFrames(context.Background(), outside, func(int, int, image.Image) error { return nil }); err == nil {
+		t.Fatal("a frame outside the canvas was accepted")
+	}
+	huge := buildAnimatedWebP(t, maxConvertDimension+2, 8, []animatedFrame{{img: solidFrame(8, 8, red)}})
+	if err := walkAnimatedWebPFrames(context.Background(), huge, func(int, int, image.Image) error { return nil }); err == nil {
+		t.Fatal("a canvas over the pixel cap was accepted")
+	}
+}
+
+// TestConvertStillPNGKeepsEightBits proves a lossy sticker becomes an 8-bit PNG
+// whose pixels match the decoder's to within rounding.
+func TestConvertStillPNGKeepsEightBits(t *testing.T) {
+	r := requireFFmpeg(t)
+	for _, pix := range []string{"yuv420p", "yuva420p"} {
+		src := runFFmpegForTest(t, r, "-f", "lavfi", "-i", "mandelbrot=size=64x64", "-frames:v", "1",
+			"-pix_fmt", pix, "-c:v", "libwebp", "-q:v", "75", "-f", "webp")
+		want, err := decodeStill(context.Background(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := convertStill(context.Background(), src, FormatPNG)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if depth := out[24]; depth != 8 {
+			t.Errorf("%s: PNG bit depth = %d, want 8", pix, depth)
+		}
+		got, err := png.Decode(bytes.NewReader(out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 64 * 64 {
+			r1, g1, b1, a1 := want.At(i%64, i/64).RGBA()
+			r2, g2, b2, a2 := got.At(i%64, i/64).RGBA()
+			for _, d := range []int{int(r1) - int(r2), int(g1) - int(g2), int(b1) - int(b2), int(a1) - int(a2)} {
+				if d > 257 || d < -257 {
+					t.Fatalf("%s: pixel %d differs by %d/65535", pix, i, d)
+				}
+			}
+		}
+	}
+}
+
+// BenchmarkConvertStillPNG is .toimg on an ordinary lossy sticker.
+func BenchmarkConvertStillPNG(b *testing.B) {
+	src := runFFmpegForTest(b, requireFFmpeg(b),
+		"-f", "lavfi", "-i", "mandelbrot=size=512x512", "-frames:v", "1", "-c:v", "libwebp", "-q:v", "75", "-f", "webp")
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := convertStill(context.Background(), src, FormatPNG); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkAnimatedWebPFrames(b *testing.B) {
+	r := requireFFmpeg(b)
+	src := runFFmpegForTest(b, r,
+		"-f", "lavfi", "-i", "mandelbrot=size=512x512:rate=10", "-frames:v", "10",
+		"-c:v", "libwebp", "-q:v", "75", "-loop", "0", "-f", "webp")
+	dir := b.TempDir()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if n, _, err := writeAnimatedWebPFrames(context.Background(), src, dir); err != nil || n != 10 {
+			b.Fatal(n, err)
+		}
+	}
 }

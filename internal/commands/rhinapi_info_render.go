@@ -3,8 +3,10 @@
 package commands
 
 import (
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -934,7 +936,7 @@ func infoPlaceSections(data rhinapiInfoData) []string {
 		if subtitle := infoClean(it.Subtitle); subtitle != "" && subtitle != label {
 			lines = append(lines, "  "+subtitle)
 		}
-		for _, k := range sortedInfoFieldKeys(it.Fields) {
+		for _, k := range slices.Sorted(maps.Keys(it.Fields)) {
 			v := infoClean(fieldText(string(it.Fields[k])))
 			if v == "" || strings.EqualFold(k, "source") || strings.EqualFold(k, "provider") {
 				continue
@@ -1085,7 +1087,7 @@ func infoPrimbonSections(data rhinapiInfoData) []string {
 	if text := infoClean(data.Text); text != "" {
 		out = append(out, text)
 	}
-	for _, k := range sortedInfoFieldKeys(data.Fields) {
+	for _, k := range slices.Sorted(maps.Keys(data.Fields)) {
 		lk := strings.ToLower(strings.TrimSpace(k))
 		if lk == "source" || lk == "provider" || lk == "keyword" || lk == "total" {
 			continue
@@ -1202,15 +1204,6 @@ func infoAksaraSections(data rhinapiInfoData) []string {
 		return nil
 	}
 	return []string{strings.Join(lines, "\n")}
-}
-
-func sortedInfoFieldKeys(f rhinapiInfoFields) []string {
-	keys := make([]string, 0, len(f))
-	for k := range f {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // infoRandomCaption renders one random.item result (cat/meal/anime-quote) with

@@ -493,7 +493,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	if err := download.CheckLink(url); err != nil {
 		return downloadLinkUsage(err)
 	}
-	extraReact(ctx, cc, download.ReactPending)
+	react := reactPending(ctx, cc)
 
 	priority := download.PriorityNormal
 	if q.Name() == "yt-dlp" {
@@ -510,7 +510,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		return d.downloadAndSend(jobCtx, env.ChatJID, env.MessageID, url, plan)
 	})
 	if err != nil {
-		extraReact(ctx, cc, download.ReactError)
+		react(download.ReactError)
 		if errors.Is(err, download.ErrQueueFull) {
 			return &dispatch.UsageError{Message: DownloadQueueFullMessage(q, err)}
 		}
@@ -519,7 +519,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 	// Cancellation reaches the job, but finalization must wait for its send
 	// and temp cleanup. The completed result wins even if ctx was canceled.
 	if err := <-done; err != nil {
-		extraReact(ctx, cc, download.ReactError)
+		react(download.ReactError)
 		if usage := downloadLinkUsage(err); usage != nil {
 			return usage
 		}
@@ -529,7 +529,7 @@ func (d *Deps) runDownload(ctx context.Context, cc *dispatch.CommandContext, q *
 		cc.MarkMediaFailed()
 		return fmt.Errorf("download: %w", err)
 	}
-	extraReact(ctx, cc, download.ReactSuccess)
+	react(download.ReactSuccess)
 	return nil
 }
 
@@ -1291,18 +1291,11 @@ func (d *Deps) sendCaptionText(ctx context.Context, chatJID, quotedID, caption s
 	return nil
 }
 
-// resolverFallbackAllowed only fans out on typed transient/no-media/challenge
-// causes. Permanent private/unsupported/oversized/rate-limit failures and any
-// acknowledged send keep their original cause (v1 types.js:105-144).
-func resolverFallbackAllowed(err error) bool {
-	return download.IsRetryableError(err)
-}
-
 // resolverAlternativeAllowed lets the configured local alternative run when the
 // selected resolver alone reports ErrUnsupportedURL (v1 resolverChain.js:297-315).
 // Permanent causes joined with it stay fatal; the API gate keeps the old predicate.
 func resolverAlternativeAllowed(err error) bool {
-	if resolverFallbackAllowed(err) {
+	if download.IsRetryableError(err) {
 		return true
 	}
 	if !errors.Is(err, download.ErrUnsupportedURL) {

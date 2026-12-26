@@ -198,9 +198,9 @@ func customLeafContextInfo(inner *waE2E.Message) *waE2E.ContextInfo {
 	}
 }
 
-// leafHasViewOnceFlag reports whether a media leaf carries its own viewOnce
+// LeafViewOnce reports whether a media leaf carries its own viewOnce
 // flag (ImageMessage/VideoMessage/AudioMessage expose one).
-func leafHasViewOnceFlag(inner *waE2E.Message) bool {
+func LeafViewOnce(inner *waE2E.Message) bool {
 	switch {
 	case inner.GetImageMessage() != nil:
 		return inner.GetImageMessage().GetViewOnce()
@@ -238,7 +238,7 @@ func ValidateCustomPayload(payload []byte) (string, error) {
 	if msg.GetMessageContextInfo() != nil {
 		return "", fmt.Errorf("%w: message context present", ErrCustomPayloadCorrupt)
 	}
-	if leafHasViewOnceFlag(msg) {
+	if LeafViewOnce(msg) {
 		return "", fmt.Errorf("%w: view-once leaf", ErrCustomPayloadCorrupt)
 	}
 	if ci := customLeafContextInfo(msg); ci != nil {

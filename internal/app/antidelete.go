@@ -305,7 +305,7 @@ func antideleteTypeLabel(leaf *waE2E.Message) string {
 func antideleteBody(senderJID, pushName string, leaf *waE2E.Message) string {
 	user := mention.Label(senderJID, "")
 	if c := mention.Canonical(senderJID); strings.HasSuffix(c, "@s.whatsapp.net") {
-		user = jidUserPart(c)
+		user = ingest.JIDUserPart(c)
 	}
 	name := mention.Label(senderJID, pushName)
 	if strings.TrimSpace(pushName) == "" {

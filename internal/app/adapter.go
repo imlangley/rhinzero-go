@@ -974,7 +974,7 @@ func (w *waAdapter) IsGroupAdmin(ctx context.Context, groupJID, userJID string) 
 	if err != nil {
 		return false, false, fmt.Errorf("wa adapter: parse group jid: %w", err)
 	}
-	admins, err := w.admins.lookup(ctx, jid, w.groupInfo)
+	entry, err := w.admins.lookup(ctx, jid, w.groupInfo)
 	if err != nil {
 		return false, false, err
 	}
@@ -983,7 +983,7 @@ func (w *waAdapter) IsGroupAdmin(ctx context.Context, groupJID, userJID string) 
 		if err != nil || mj.IsEmpty() {
 			return false
 		}
-		_, ok := admins[mj.ToNonAD()]
+		_, ok := entry.admins[mj.ToNonAD()]
 		return ok
 	}
 	return isAdmin(userJID), isAdmin(w.botJID), nil

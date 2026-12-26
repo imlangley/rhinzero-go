@@ -30,7 +30,7 @@ func trustedSourceURLs(env ingest.Envelope) []string {
 		if len(env.Quoted.URLs) > 0 {
 			candidates = append(candidates, env.Quoted.URLs...)
 		} else {
-			candidates = append(candidates, reactionURLs(env.Quoted.Text)...)
+			candidates = append(candidates, ingest.ExtractURLs(env.Quoted.Text)...)
 		}
 	}
 	out := make([]string, 0, maxSourceURLs)
@@ -94,7 +94,7 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 	// Authoritative typed text from the matched frame. Set even when empty:
 	// captionless audio/document turns must not fall back to req.Text, which
 	// also carries document/transcript context.
-	turn.UserText = aiTurnUserText(env)
+	turn.UserText = env.TypedText()
 	turn.UserTextSet = true
 	turn.SourceURLs = trustedSourceURLs(env)
 	// Mention authorization comes only from this matched stanza. It is not the
@@ -137,7 +137,11 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 		MentionedBot: mentionsBot(env, wiring.cmdDeps.BotJID, wiring.botLID)}
 	turn.VoiceLimitHit = a.aiVoice.blocked(env.ChatJID, env.SenderJID, time.Now())
 	if env.IsGroup && wiring.cmdDeps.GroupLister != nil {
-		info, err := wiring.cmdDeps.GroupLister.GroupInfo(ctx, env.ChatJID, env.SenderJID)
+		groupInfo := wiring.cmdDeps.GroupLister.GroupInfo
+		if w, ok := wiring.cmdDeps.GroupLister.(*waAdapter); ok {
+			groupInfo = w.cachedGroupInfo
+		}
+		info, err := groupInfo(ctx, env.ChatJID, env.SenderJID)
 		if err != nil && ctx.Err() != nil {
 			return pel.TurnContext{}, ctx.Err()
 		}
@@ -241,7 +245,7 @@ func (a *App) aiTurnContext(ctx context.Context, req pel.TurnRequest) (pel.TurnC
 		quoted.ContentUnavailable = quoted.Text == "" && env.Quoted.Media.Kind == ingest.MediaNone
 	}
 	if who := quotedParticipantJID(env); who != "" {
-		quoted.SenderTag = jidUserPart(who)
+		quoted.SenderTag = ingest.JIDUserPart(who)
 		name, err := a.aiDisplayName(ctx, env, who, turn.Recent)
 		if err != nil {
 			return pel.TurnContext{}, err
@@ -281,16 +285,6 @@ func statusMediaTypeLabel(kind string) string {
 	default:
 		return "none"
 	}
-}
-
-// aiTurnUserText is the sender's own typed text for this frame: command args
-// for a command, otherwise raw plain text. Quoted/document/transcript text is
-// deliberately excluded.
-func aiTurnUserText(env ingest.Envelope) string {
-	if strings.TrimSpace(env.Command) != "" {
-		return strings.TrimSpace(env.RawArgs)
-	}
-	return strings.TrimSpace(env.RawText)
 }
 
 func botActionPromptInput(action store.BotAction) *composer.BotActionInput {

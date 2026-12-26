@@ -26,7 +26,6 @@ const (
 	CodeGoVersionUnsupported      = "PREFLIGHT_GO_VERSION_UNSUPPORTED"
 	CodeEnvMissing                = "PREFLIGHT_ENV_MISSING"
 	CodeConfigMissing             = "PREFLIGHT_CONFIG_MISSING"
-	CodeConfigInvalid             = "PREFLIGHT_CONFIG_INVALID"
 	CodeTempUnwritable            = "PREFLIGHT_TEMP_UNWRITABLE"
 	CodeOptionalDependencyMissing = "PREFLIGHT_OPTIONAL_DEPENDENCY_MISSING"
 	CodeStartupModeWarn           = "PREFLIGHT_STARTUP_MODE_WARN"

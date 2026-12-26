@@ -2,15 +2,18 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -222,6 +225,39 @@ type menuHeaderPreparer interface {
 	PrepareMediaLeaf(ctx context.Context, kind string, data []byte) (*waE2E.Message, error)
 }
 
+// menuLeafTTL is far below how long WhatsApp keeps an uploaded file.
+const menuLeafTTL = 24 * time.Hour
+
+// menuLeafCache keeps the uploaded menu picture or video, so .menu does not
+// upload the same bytes on every call.
+type menuLeafCache struct {
+	mu   sync.Mutex
+	key  [sha256.Size]byte
+	at   time.Time
+	leaf *waE2E.Message
+}
+
+func (c *menuLeafCache) prepare(ctx context.Context, prep menuHeaderPreparer, kind string, data []byte) (*waE2E.Message, error) {
+	if ai.IsInternalStage(ctx) { // nothing is uploaded there
+		return prep.PrepareMediaLeaf(ctx, kind, data)
+	}
+	key := sha256.Sum256(data)
+	c.mu.Lock()
+	leaf := c.leaf
+	hit := leaf != nil && c.key == key && time.Since(c.at) < menuLeafTTL
+	c.mu.Unlock()
+	if !hit {
+		var err error
+		if leaf, err = prep.PrepareMediaLeaf(ctx, kind, data); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.key, c.at, c.leaf = key, time.Now(), leaf
+		c.mu.Unlock()
+	}
+	return proto.CloneOf(leaf), nil // callers edit their copy
+}
+
 // menuTextChunkRunes bounds one text bubble. This is an APPLICATION bound for
 // the text-only paths (no stored media): large enough that any realistic full
 // registered menu stays in ONE bubble, small enough to stay well under the
@@ -323,7 +359,7 @@ func (dp *Deps) replyMenuCatalogText(ctx context.Context, cc *dispatch.CommandCo
 		return dp.replyMenuText(ctx, cc, text)
 	}
 	if prep, can := dp.Media.(menuHeaderPreparer); can {
-		if leaf, prepErr := prep.PrepareMediaLeaf(ctx, "image", thumbnail); prepErr == nil && leaf.GetImageMessage() != nil {
+		if leaf, prepErr := dp.menuLeaves.prepare(ctx, prep, "image", thumbnail); prepErr == nil && leaf.GetImageMessage() != nil {
 			if pm := ci.GetQuotedMessage().GetProductMessage(); pm != nil && pm.GetProduct() != nil {
 				pm.Product.ProductImage = leaf.GetImageMessage()
 			}
@@ -463,7 +499,7 @@ func (dp *Deps) menuHeaderMedia(ctx context.Context, variant, botName string) in
 		return header
 	}
 	if kind, data, ok := dp.menuMedia(); ok {
-		leaf, err := prep.PrepareMediaLeaf(ctx, kind, data)
+		leaf, err := dp.menuLeaves.prepare(ctx, prep, kind, data)
 		if err != nil {
 			slog.Warn("menu_media_prepare_failed", "err", err.Error())
 			return header
@@ -482,7 +518,7 @@ func (dp *Deps) menuHeaderMedia(ctx context.Context, variant, botName string) in
 	if len(thumbnail) == 0 {
 		return header
 	}
-	leaf, err := prep.PrepareMediaLeaf(ctx, "image", thumbnail)
+	leaf, err := dp.menuLeaves.prepare(ctx, prep, "image", thumbnail)
 	if err != nil {
 		slog.Warn("menu_media_prepare_failed", "err", err.Error())
 		return header

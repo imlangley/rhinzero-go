@@ -132,10 +132,6 @@ func reactionRoute(emoji string) (command, args string) {
 	}
 }
 
-func reactionURLs(text string) []string {
-	return ingest.ExtractURLs(text)
-}
-
 func reactionDownloadRoute(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
@@ -244,7 +240,7 @@ func (a *App) prepareReaction(env ingest.Envelope, cache *reactionTargetCache, n
 		cmd = "rhin"
 		args = "Terjemahkan ke bahasa indonesia\n\n" + text
 	}
-	urls := reactionURLs(text)
+	urls := ingest.ExtractURLs(text)
 	if len(urls) == 0 && cmd == "download" {
 		return env, false
 	}
@@ -286,7 +282,7 @@ func (a *App) prepareReaction(env ingest.Envelope, cache *reactionTargetCache, n
 	}
 	env.QuotedParticipantAlt = ""
 	if text != "" {
-		env.URLs = reactionURLs(text)
+		env.URLs = ingest.ExtractURLs(text)
 	}
 	return env, true
 }

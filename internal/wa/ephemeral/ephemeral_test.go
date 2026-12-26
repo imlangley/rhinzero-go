@@ -12,6 +12,12 @@ import (
 
 // --- fake transport --------------------------------------------------------
 
+// errZeroDurationForbidden guards quirk (a): WhatsApp answers
+// setEphemeralDuration(jid, 0) with "400 bad-request", so a zero duration must
+// never reach the group-enable path (v1 routes disable through setSetting
+// instead).
+var errZeroDurationForbidden = errors.New("ephemeral: zero duration is forbidden on group enable (server 400 bad-request); use SetGroupEphemeralOff")
+
 // fakeTransport records every call and returns canned responses.
 type fakeTransport struct {
 	mu         sync.Mutex
@@ -41,7 +47,7 @@ func (f *fakeTransport) record(j string) {
 func (f *fakeTransport) SetGroupEphemeralOn(ctx context.Context, jid string, dur uint32) error {
 	f.record(fmt.Sprintf("SetGroupEphemeralOn(%s, %d)", jid, dur))
 	if dur == 0 {
-		return ErrZeroDurationForbidden
+		return errZeroDurationForbidden
 	}
 	return f.errOnOn
 }
@@ -102,8 +108,8 @@ func TestQuirkA_GroupEnableUses86400(t *testing.T) {
 func TestQuirkA_ZeroDurationRejected(t *testing.T) {
 	tr := &fakeTransport{}
 	err := tr.SetGroupEphemeralOn(context.Background(), "x@g.us", 0)
-	if !errors.Is(err, ErrZeroDurationForbidden) {
-		t.Fatalf("want ErrZeroDurationForbidden, got %v", err)
+	if !errors.Is(err, errZeroDurationForbidden) {
+		t.Fatalf("want errZeroDurationForbidden, got %v", err)
 	}
 }
 

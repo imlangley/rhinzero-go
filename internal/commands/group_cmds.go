@@ -314,7 +314,7 @@ func targetMemberJID(cc *dispatch.CommandContext) string {
 			return arg
 		}
 		// Bare phone digits → canonical user JID.
-		if isDigits(arg) {
+		if ingest.AllDigits(arg) {
 			return arg + "@s.whatsapp.net"
 		}
 	}
@@ -327,18 +327,6 @@ func targetMemberJID(cc *dispatch.CommandContext) string {
 		return env.Quoted.Participant
 	}
 	return ""
-}
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func (d *Deps) kickCmd() dispatch.HandlerFunc {
@@ -636,16 +624,16 @@ func (d *Deps) antibotCmd() dispatch.HandlerFunc {
 			action = strings.ToLower(words[0])
 		}
 		if action != "on" && action != "off" {
-			state := "nonaktif"
+			state := "Nonaktif"
 			if f.Antibot {
-				state = "aktif"
+				state = "Aktif"
 			}
 			prefix := menuPrefix(env.Prefix)
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, uiJoin(
 				uiCard("Antibot",
 					uiFact("Status", state),
 				),
-				uiNote(uiCommand(prefix+"antibot on")+" atau "+uiCommand(prefix+"antibot off")),
+				usageSteps(prefix+"antibot on", prefix+"antibot off"),
 			))
 		}
 		on := action == "on"

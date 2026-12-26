@@ -75,7 +75,7 @@ func TestStickerPNGCompressionCap(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := stickerPNGCompression(image.Rect(0, 0, tc.w, tc.h))
+			got := StagingPNGCompression(image.Rect(0, 0, tc.w, tc.h))
 			if got != tc.want {
 				t.Fatalf("compression = %d, want %d", got, tc.want)
 			}

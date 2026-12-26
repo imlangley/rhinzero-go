@@ -1463,7 +1463,7 @@ func (a *App) offlineQuote(ctx context.Context, env ingest.Envelope, botJID stri
 	if env.QuotedParticipantAlt != "" {
 		who = env.QuotedParticipantAlt
 	}
-	tag := jidUserPart(who)
+	tag := ingest.JIDUserPart(who)
 	name, _ := a.aiDisplayName(ctx, env, who, nil)
 	if name == "" {
 		name = tag
@@ -1479,28 +1479,7 @@ func (a *App) offlineQuote(ctx context.Context, env ingest.Envelope, botJID stri
 		IsBot:              tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(botJID),
 		ContentUnavailable: text == "" && q.Media.Kind == ingest.MediaNone,
 		Text:               ai.SanitizeQuotedText(text),
-		MediaType:          offlineMediaLabel(q.Media.Kind),
-	}
-}
-
-func offlineMediaLabel(k ingest.MediaKind) string {
-	switch k {
-	case ingest.MediaImage:
-		return "image"
-	case ingest.MediaVideo:
-		return "video"
-	case ingest.MediaGif:
-		return "gif"
-	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return "sticker"
-	case ingest.MediaAudio:
-		return "audio"
-	case ingest.MediaVoiceNote:
-		return "voice"
-	case ingest.MediaDocument:
-		return "document"
-	default:
-		return "none"
+		MediaType:          q.Media.Kind.PromptLabel(),
 	}
 }
 
@@ -1712,15 +1691,6 @@ func (a *App) routeAutoFeature(ctx context.Context, env ingest.Envelope) (ingest
 		return env, true
 	}
 	return env, false
-}
-
-// jidUserPart returns the user portion of a JID for display only (v1
-// sender.split("@")[0]); it is never used to derive identity.
-func jidUserPart(jid string) string {
-	if i := strings.IndexByte(jid, '@'); i >= 0 {
-		return jid[:i]
-	}
-	return jid
 }
 
 // ResolveAutoAI reports whether a prefix-less message should run the AI chat.

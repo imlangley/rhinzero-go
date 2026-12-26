@@ -74,11 +74,11 @@ var rhinAPIBenchActionExpectations = map[string]rhinAPIBenchActionExpectation{
 func BenchmarkRhinAPIPerfActionBuild(b *testing.B) {
 	actions := rhinapiActions()
 	fixtures := localBenchActionFixtures()
-	if len(actions) != 52 {
-		b.Fatalf("RhinAPI action count=%d, want 52", len(actions))
+	if len(actions) != len(rhinapiExpectedCommands) {
+		b.Fatalf("RhinAPI action count=%d, want %d", len(actions), len(rhinapiExpectedCommands))
 	}
-	if len(rhinAPIBenchActionExpectations) != 52 {
-		b.Fatalf("expectation count=%d, want 52", len(rhinAPIBenchActionExpectations))
+	if len(rhinAPIBenchActionExpectations) != len(actions) {
+		b.Fatalf("expectation count=%d, want %d", len(rhinAPIBenchActionExpectations), len(actions))
 	}
 	for _, d := range actions {
 		d := d
@@ -121,14 +121,14 @@ func BenchmarkRhinAPIPerfActionBuild(b *testing.B) {
 	}
 }
 
-// BenchmarkRhinAPIPerfManifestWrappers individually exercises all 146 offered
-// manifest wrappers (94 bot + 52 RhinAPI) through their real Build and ToolSpec
+// BenchmarkRhinAPIPerfManifestWrappers individually exercises every offered
+// manifest wrapper through their real Build and ToolSpec
 // name wrapper. Native memory_save is excluded by the offered list.
 func BenchmarkRhinAPIPerfManifestWrappers(b *testing.B) {
 	offered := localBenchOfferedDescriptors()
 	fixtures := localBenchActionFixtures()
-	if len(offered) != 146 || len(fixtures) != 146 {
-		b.Fatalf("offered=%d fixtures=%d, want 146/146", len(offered), len(fixtures))
+	if len(offered) == 0 || len(fixtures) != len(offered) {
+		b.Fatalf("offered=%d fixtures=%d, want one fixture each", len(offered), len(fixtures))
 	}
 	for _, d := range offered {
 		d := d

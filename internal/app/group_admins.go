@@ -13,8 +13,8 @@ import (
 // serial WA pump, where whatsmeow's own 75s would freeze every chat.
 const groupAdminProbeTimeout = 10 * time.Second
 
-// groupAdmins caches who is admin per group (v1 toolkit/func.js group cache).
-// Only the admin identities are kept, never the full member list.
+// groupAdmins caches who is admin per group, and its name and settings (v1
+// toolkit/func.js group cache). The full member list is never kept.
 type groupAdmins struct {
 	ttl time.Duration
 
@@ -26,38 +26,46 @@ type groupAdmins struct {
 type groupAdminEntry struct {
 	at     time.Time
 	admins map[types.JID]struct{}
+	info   *types.GroupInfo // Participants holds only the admins
 }
 
-// lookup returns the group's admin set, reading it with fetch once the entry is
+// lookup returns the group's entry, reading it with fetch once the entry is
 // older than ttl. When the read fails, an expired entry still answers: a rank
 // change would have dropped it (forget), so it is the last known truth.
-func (c *groupAdmins) lookup(ctx context.Context, group types.JID, fetch func(context.Context, types.JID) (*types.GroupInfo, error)) (map[types.JID]struct{}, error) {
+func (c *groupAdmins) lookup(ctx context.Context, group types.JID, fetch func(context.Context, types.JID) (*types.GroupInfo, error)) (groupAdminEntry, error) {
 	c.mu.Lock()
 	entry, known := c.entries[group]
 	gen := c.gen
 	c.mu.Unlock()
 	if known && time.Since(entry.at) < c.ttl {
-		return entry.admins, nil
+		return entry, nil
 	}
 	fctx, cancel := context.WithTimeout(ctx, groupAdminProbeTimeout)
 	defer cancel()
 	info, err := fetch(fctx, group)
 	if err != nil {
 		if known && ctx.Err() == nil {
-			return entry.admins, nil
+			return entry, nil
 		}
-		return nil, fmt.Errorf("wa adapter: group info: %w", err)
+		return groupAdminEntry{}, fmt.Errorf("wa adapter: group info: %w", err)
 	}
-	admins := adminIdentities(info)
+	slim := *info
+	slim.Participants = nil
+	for _, p := range info.Participants {
+		if p.IsAdmin || p.IsSuperAdmin {
+			slim.Participants = append(slim.Participants, p)
+		}
+	}
+	entry = groupAdminEntry{at: time.Now(), admins: adminIdentities(info), info: &slim}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen == gen {
 		if c.entries == nil {
 			c.entries = make(map[types.JID]groupAdminEntry)
 		}
-		c.entries[group] = groupAdminEntry{at: time.Now(), admins: admins}
+		c.entries[group] = entry
 	}
-	return admins, nil
+	return entry, nil
 }
 
 // forget drops one group after any change to it.

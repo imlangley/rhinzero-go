@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -363,11 +364,14 @@ func profileMediaDeps(t *testing.T, body string, media MediaMessenger, imageErr 
 }
 
 type profileCarouselMedia struct {
+	leafMu sync.Mutex // cards are prepared in parallel
 	*profileFakeMedia
 	leaves int
 }
 
 func (m *profileCarouselMedia) PrepareMediaLeaf(_ context.Context, kind string, data []byte) (*waE2E.Message, error) {
+	m.leafMu.Lock()
+	defer m.leafMu.Unlock()
 	if kind != "image" || len(data) == 0 {
 		return nil, errors.New("bad image leaf input")
 	}

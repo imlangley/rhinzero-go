@@ -9,12 +9,10 @@ package app
 // is transcribed but does not make the turn cost 5. Explicit `.rhin`, aliases,
 // reactions and the offline responder never inherit this passive override.
 //
-// The classification mirrors commands.collectImages/aiImageLeaf and
-// commands.mediaImageLike; it reads metadata only and never downloads.
+// The classification mirrors commands.collectImages/aiImageLeaf
+// (MediaInfo.ImageLike); it reads metadata only and never downloads.
 
 import (
-	"strings"
-
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -25,24 +23,12 @@ const (
 	passiveAITextCost  = 1
 )
 
-// passiveVisionLeaf reports whether mi is a vision input: image, sticker
-// (still/animated) or image-MIME document.
-func passiveVisionLeaf(mi ingest.MediaInfo) bool {
-	switch mi.Kind {
-	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return true
-	case ingest.MediaDocument:
-		return strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
-	}
-	return false
-}
-
 // passiveAICost returns the v1 passive price for the selected input.
 func passiveAICost(env ingest.Envelope) int {
-	if passiveVisionLeaf(env.Media) {
+	if env.Media.ImageLike() {
 		return passiveAIImageCost
 	}
-	if env.Quoted != nil && passiveVisionLeaf(env.Quoted.Media) {
+	if env.Quoted != nil && env.Quoted.Media.ImageLike() {
 		return passiveAIImageCost
 	}
 	if env.Media.Kind == ingest.MediaAudio || env.Media.Kind == ingest.MediaVoiceNote {

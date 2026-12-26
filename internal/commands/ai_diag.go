@@ -209,7 +209,7 @@ func renderAIDiag(snap RuntimeDiagnostics, wired bool, startedAt time.Time) stri
 		}
 	}
 	if len(checkRows) == 0 {
-		checkRows = append(checkRows, uiFact("yang bermasalah", "belum kelihatan"))
+		checkRows = append(checkRows, uiFact("Yang bermasalah", "belum kelihatan"))
 	}
 	readinessCard := uiCard("Kesiapan",
 		uiFact("status", readiness),

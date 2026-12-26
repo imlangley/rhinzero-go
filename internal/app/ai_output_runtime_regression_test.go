@@ -496,7 +496,7 @@ func TestAIOutputRuntimeLongAnswerDeliveryRoundTrip(t *testing.T) {
 func TestAIOutputRuntimeVoiceLimitOfferedOnlyTrustedState(t *testing.T) {
 	t.Run("trusted limit", func(t *testing.T) {
 		a, replies, media, _ := outputRuntimeApp(t)
-		a.aiVoice.record(passiveUser, passiveUser, tts.ErrProviderLimit, time.Now())
+		a.aiVoice.record(passiveUser, passiveUser, tts.ErrNotAudio, time.Now())
 		p := bridgeWireAction(t, a, bridgeActionCall(t, "action_voice_limit",
 			`{"msg":"lagi sariawan, pakai teks dulu ya"}`))
 		bridgeDispatch(t, a, dmEvent("voice-limit-1", passiveUser, passiveUser, "balas pake voice dong"))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -224,12 +225,15 @@ func TestImageConversionCanceledPropagates(t *testing.T) {
 // galleryRoutingMedia adds the carousel leaf and album seams so a document in a
 // gallery batch can prove neither batch parent is attempted.
 type galleryRoutingMedia struct {
+	leafMu sync.Mutex // cards are prepared in parallel
 	*routingMedia
 	leaves     int
 	albumCalls int
 }
 
 func (m *galleryRoutingMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	m.leafMu.Lock()
+	defer m.leafMu.Unlock()
 	m.leaves++
 	if kind == "video" {
 		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{URL: protoString2("https://cdn/card.mp4")}}, nil

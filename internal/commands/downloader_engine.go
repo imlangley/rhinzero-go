@@ -504,7 +504,7 @@ func apiEligible(err error) bool {
 		}
 		return true
 	}
-	return resolverFallbackAllowed(err)
+	return download.IsRetryableError(err)
 }
 
 // resolve runs the bounded chain and returns an unsent result.

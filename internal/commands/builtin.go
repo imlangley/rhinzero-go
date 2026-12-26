@@ -50,7 +50,9 @@ type Deps struct {
 	DB      *store.DB // shared app-data store (custom commands, audio data)
 	Config  *config.Manager
 	// BotLabels owns the bot's About and group tags; nil without WhatsApp.
-	BotLabels *botlabel.Service
+	BotLabels    *botlabel.Service
+	quoteAvatars quoteAvatars
+	menuLeaves   menuLeafCache
 	// Env carries the typed environment (provider key: TENOR_API_KEY) for the utility commands.
 	Env *config.Env
 	// RhinAPI is the one shared RhinAPI gateway client built once at boot from
@@ -441,7 +443,7 @@ func Register(reg *dispatch.Registry, deps *Deps) error {
 		{Name: "pricing", Aliases: []string{"plan", "plans", "topup", "buycredit"}, Category: "umum",
 			Description: "Harga paket dan isi ulang", Handler: deps.pricing()},
 		{Name: "affinity", Aliases: []string{"tier", "tiers", "level", "xp", "aff", "cekaffinity"}, Category: "umum",
-			Description: "Tingkatan affinity dan XP", Handler: deps.affinity()},
+			Description: "Tingkat kedekatan dan XP", Handler: deps.affinity()},
 		{Name: "set", Category: "owner", OwnerOnly: true,
 			Description: "Atur bot", Handler: deps.set()},
 		{Name: "d", Aliases: []string{"del", "delete"}, Category: "umum", AllowReaction: true,

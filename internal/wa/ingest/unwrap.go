@@ -479,3 +479,37 @@ func ctxInfoOf(msg *waE2E.Message) *waE2E.ContextInfo {
 func MentionedJIDsOf(msg *waE2E.Message) []string {
 	return ctxInfoOf(msg).GetMentionedJID()
 }
+
+// ImageLike reports a picture a vision model can read: an image, a sticker or
+// an image sent as a document (v1 aiInput.js isImageDocument).
+func (mi MediaInfo) ImageLike() bool {
+	switch mi.Kind {
+	case MediaImage, MediaSticker, MediaAnimatedSticker:
+		return true
+	case MediaDocument:
+		return strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
+	}
+	return false
+}
+
+// PromptLabel names the kind in the AI's reply block.
+func (k MediaKind) PromptLabel() string {
+	switch k {
+	case MediaImage:
+		return "image"
+	case MediaVideo:
+		return "video"
+	case MediaGif:
+		return "gif"
+	case MediaSticker, MediaAnimatedSticker:
+		return "sticker"
+	case MediaAudio:
+		return "audio"
+	case MediaVoiceNote:
+		return "voice"
+	case MediaDocument:
+		return "document"
+	default:
+		return "none"
+	}
+}

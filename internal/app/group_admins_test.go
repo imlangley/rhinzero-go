@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -91,6 +92,32 @@ func TestGroupAdminsRefreshAfterAChange(t *testing.T) {
 	check("next read", false)
 	if f.calls != calls+1 {
 		t.Fatal("a read that raced a change was cached")
+	}
+}
+
+func TestCachedGroupInfoMatchesALiveRead(t *testing.T) {
+	w, f := adminAdapter(time.Minute)
+	ctx := context.Background()
+	f.info.JID, f.info.Name, f.info.ParticipantCount = parseJID(adminTestGroup), "Tes", 3
+	live, err := w.GroupInfo(ctx, adminTestGroup, "6281@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.IsGroupAdmin(ctx, adminTestGroup, "111@lid"); err != nil { // fills the cache
+		t.Fatal(err)
+	}
+	calls := f.calls
+	cached, err := w.cachedGroupInfo(ctx, adminTestGroup, "6281@s.whatsapp.net")
+	if err != nil || !reflect.DeepEqual(cached, live) || !cached.IsUserAdmin || cached.Size != 3 {
+		t.Fatalf("cached = %+v (%v), want %+v", cached, err, live)
+	}
+	if f.calls != calls {
+		t.Fatal("a cached group was read again")
+	}
+	f.info.Name = "Baru"
+	w.admins.forget(parseJID(adminTestGroup))
+	if cached, _ = w.cachedGroupInfo(ctx, adminTestGroup, ""); cached.Subject != "Baru" {
+		t.Fatalf("after the group event: %q", cached.Subject)
 	}
 }
 

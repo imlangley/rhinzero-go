@@ -44,7 +44,7 @@ func TestUsageHintsHonorAlternateAndNoPrefix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := rhinHarness(t)
 			presetMsg := usageMessageWithPrefix(t, h, tc.prefix, "aipreset")
-			wantPreset := "`" + tc.prefix + "aipreset [nama]`"
+			wantPreset := "`" + tc.prefix + "aipreset <nama>`"
 			if !strings.Contains(presetMsg, wantPreset) || strings.Contains(presetMsg, ".aipreset") {
 				t.Fatalf("preset list with prefix %q = %q, want %q", tc.prefix, presetMsg, wantPreset)
 			}

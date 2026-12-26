@@ -172,62 +172,39 @@ func catalogPrefix(prefixes []string) string {
 }
 
 func PresetList(prefixes ...string) string {
-	prefix := catalogPrefix(prefixes)
-	groups := []struct {
-		name  string
-		items []string
-	}{
-		{"Anime/Cartoon", []string{"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"}},
-		{"Style/Effect", []string{"cyberpunk", "wangdong"}},
-		{"Patung/Statue", []string{"statue", "jadipatung"}},
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "*AI Presets* _(%d available)_\n\n", len(Presets))
-	for _, g := range groups {
-		b.WriteString("_" + g.name + "_\n")
-		for _, name := range g.items {
-			if _, ok := FindPreset(name); !ok {
-				continue // never advertise a name the catalog cannot serve
-			}
-			b.WriteString("- `" + name + "`\n")
-		}
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "_ketik_ `%saipreset [nama]` _atau langsung_ `%snaruto` _(contoh)_", prefix, prefix)
-	return b.String()
+	return styleList("Gaya Gambar", catalogPrefix(prefixes)+"aipreset", "naruto", []styleGroup{
+		{"Anime dan Kartun", []string{"naruto", "luffy", "disney", "disney3d", "disney3d_ip", "disneypixar", "cartoon"}},
+		{"Efek", []string{"cyberpunk", "wangdong"}},
+		{"Patung", []string{"statue", "jadipatung"}},
+	}, func(name string) bool { _, ok := FindPreset(name); return ok })
 }
 
-// EditList renders the .aiedit list reply from the ACTUAL Edits table (5 shown
-// per group, matching v1's layout). Names not in the catalog are never listed.
+// EditList renders the .aiedit list reply from the ACTUAL Edits table, whole.
 func EditList(prefixes ...string) string {
-	prefix := catalogPrefix(prefixes)
-	groups := []struct {
-		name  string
-		items []string
-	}{
-		{"Warna Kulit", []string{"hitamkan", "irengkan", "irengin", "putihkan", "putihin", "merahkan", "merahin", "orenkan", "orenin", "kuningkan", "kuningin", "hijaukan", "hijauin", "birukan", "boruin", "ungukan", "unguin", "gelapkan", "gelapin", "jadibiru"}},
-		{"Character/Style", []string{"ironman", "chibi", "ghibli", "tofigur", "jadifigur"}},
-	}
+	return styleList("Efek Gambar", catalogPrefix(prefixes)+"aiedit", "ironman", []styleGroup{
+		{"Warna", []string{"hitamkan", "irengkan", "irengin", "putihkan", "putihin", "merahkan", "merahin", "orenkan", "orenin", "kuningkan", "kuningin", "hijaukan", "hijauin", "birukan", "boruin", "ungukan", "unguin", "gelapkan", "gelapin", "jadibiru"}},
+		{"Karakter dan Gaya", []string{"ironman", "chibi", "ghibli", "tofigur", "jadifigur"}},
+	}, func(name string) bool { _, ok := FindEdit(name); return ok })
+}
+
+type styleGroup struct {
+	name  string
+	items []string
+}
+
+func styleList(title, command, example string, groups []styleGroup, known func(string) bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "*AI Edits* _(%d available)_\n\n", len(Edits))
+	b.WriteString("*" + title + "*\n\n")
 	for _, g := range groups {
-		b.WriteString("_" + g.name + "_\n")
-		shown := 0
+		b.WriteString("*" + g.name + "*\n")
 		for _, name := range g.items {
-			if _, ok := FindEdit(name); !ok {
-				continue
-			}
-			if shown < 5 {
+			if known(name) { // never advertise a name the catalog cannot serve
 				b.WriteString("- `" + name + "`\n")
 			}
-			shown++
-		}
-		if shown > 5 {
-			fmt.Fprintf(&b, "- _+%d lainnya_\n", shown-5)
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "_ketik_ `%saiedit [nama]` _atau langsung_ `%sironman` _(contoh)_", prefix, prefix)
+	fmt.Fprintf(&b, "*Cara Pakai*\n- `%s <nama>` (balas gambar)\n- `%s %s` (balas gambar)", command, command, example)
 	return b.String()
 }
 

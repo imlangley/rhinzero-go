@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -60,12 +61,15 @@ func gisInvalid(urls []string, n int) map[string]error {
 // gisBothStyleMedia supports album and carousel upload, so a lost style flag
 // cannot hide behind a missing capability.
 type gisBothStyleMedia struct {
+	leafMu sync.Mutex // cards are prepared in parallel
 	*recordingGalleryAlbum
 	leafCalls int
 	leafErr   error
 }
 
 func (m *gisBothStyleMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	m.leafMu.Lock()
+	defer m.leafMu.Unlock()
 	m.leafCalls++
 	if kind != "image" {
 		return nil, errors.New("unexpected media kind")

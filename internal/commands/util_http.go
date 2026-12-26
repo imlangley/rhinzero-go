@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"time"
 
@@ -42,7 +41,7 @@ func httpGetBoundedVia(ctx context.Context, client *http.Client, lookup tools.Lo
 	if err != nil {
 		// SafeFetch already strips *url.Error from transport failures (no
 		// query/key leak); unwrap defensively so this seam never forwards one.
-		return nil, sanitizeFetchError(err)
+		return nil, tools.SanitizeURLError(err)
 	}
 	// SafeFetch owns status/size/redirect policy; the content-type filter is
 	// this seam's own (v1 assertContentType).
@@ -87,7 +86,7 @@ func httpGetUAVia(ctx context.Context, client *http.Client, lookup tools.LookupF
 	req.Header.Set("User-Agent", ua)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, sanitizeFetchError(err)
+		return nil, tools.SanitizeURLError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -101,19 +100,4 @@ func httpGetUAVia(ctx context.Context, client *http.Client, lookup tools.LookupF
 		return nil, fmt.Errorf("read: %w", err)
 	}
 	return data, nil
-}
-
-// sanitizeFetchError unwraps net/http's *url.Error so its echoed URL — which
-// carries the provider query key — never reaches a log or an error string. It
-// loops because a transport failure can nest several *url.Error values; the
-// innermost cause is preserved so errors.Is still matches context and
-// ErrPrivateAddress (tools.SafeFetch does the same for GETs).
-func sanitizeFetchError(err error) error {
-	for {
-		var uerr *url.Error
-		if !errors.As(err, &uerr) || uerr.Err == nil {
-			return err
-		}
-		err = uerr.Err
-	}
 }

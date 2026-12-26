@@ -390,8 +390,8 @@ func TestResolverFallbackAllowedOnlyForTypedTransientCauses(t *testing.T) {
 		{errMediaPartial, false},
 		{nil, false},
 	} {
-		if got := resolverFallbackAllowed(tc.err); got != tc.want {
-			t.Errorf("resolverFallbackAllowed(%v) = %v, want %v", tc.err, got, tc.want)
+		if got := download.IsRetryableError(tc.err); got != tc.want {
+			t.Errorf("download.IsRetryableError(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }
@@ -697,7 +697,7 @@ func TestResolverAlternativeRefusesJoinedPermanent(t *testing.T) {
 			t.Errorf("%s: resolverAlternativeAllowed = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if resolverFallbackAllowed(fmt.Errorf("run: %w", download.ErrUnsupportedURL)) {
+	if download.IsRetryableError(fmt.Errorf("run: %w", download.ErrUnsupportedURL)) {
 		t.Error("API gate must stay closed for unsupported URL")
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/imlangley/rhinzero-go/internal/mention"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 // The two sentences for a feature that cannot run right now, appended to what is
@@ -136,7 +137,7 @@ func maskJIDUser(jid string) string {
 		return mention.Label(jid, "")
 	}
 	user := jidUser(jid)
-	if !isDigits(user) {
+	if !ingest.AllDigits(user) {
 		return mention.Label(jid, "")
 	}
 	r := []rune(user)

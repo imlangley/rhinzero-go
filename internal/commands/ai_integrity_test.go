@@ -207,7 +207,7 @@ func TestAIIntegrityCatalogListIsUsage(t *testing.T) {
 		t.Run(cmd, func(t *testing.T) {
 			ih := newAIIntegrityHarness(t)
 			usage := requireUsage(t, ih.invoke(t, cmd, "", ingest.Envelope{}))
-			if !strings.Contains(usage.Message, "AI ") {
+			if !strings.Contains(usage.Message, " Gambar*\n") {
 				t.Errorf("%s list message = %q", cmd, usage.Message)
 			}
 			if ih.provider.called != 0 || ih.edits.called != 0 {

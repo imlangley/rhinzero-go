@@ -106,7 +106,7 @@ func (w *welcomer) fetchNoticeAudio(ctx context.Context, rawURL string) ([]byte,
 		data, err = noticeAudioFetch(fetchCtx, rawURL, mediaAudioVideoCap)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("group notice audio fetch: %w", sanitizePhotoFetchError(err))
+		return nil, fmt.Errorf("group notice audio fetch: %w", aitools.SanitizeURLError(err))
 	}
 	if len(data) == 0 {
 		return nil, errors.New("group notice audio: empty payload")

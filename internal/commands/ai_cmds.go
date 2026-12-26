@@ -363,7 +363,7 @@ func (d *Deps) rhinCommand() dispatch.HandlerFunc {
 				ChatJID:   env.ChatJID,
 				SenderJID: env.SenderJID,
 				SenderLID: env.SenderLID,
-				UserText:  trustedAISourceText(env),
+				UserText:  env.TypedText(),
 				IsGroup:   env.IsGroup,
 				IsOwner:   cc.IsOwner,
 				IsAdmin:   cc.IsGroupAdmin,
@@ -516,16 +516,6 @@ func resultRefContext(ctx context.Context, kind, summary, source string) context
 	}})
 }
 
-// trustedAISourceText is the current user's own typed text: command args when
-// this frame is a command, otherwise the raw plain message. Quoted/document/
-// transcript/history text never grants consent or draft state.
-func trustedAISourceText(env ingest.Envelope) string {
-	if strings.TrimSpace(env.Command) != "" {
-		return strings.TrimSpace(env.RawArgs)
-	}
-	return strings.TrimSpace(env.RawText)
-}
-
 // sanitizeChatText strips JID mentions (v1 inputSanitizer) and caps the typed
 // text at the configured UTF-16 limit. A mention-only/whitespace-only input
 // stays EMPTY - the Go deviation from v1's raw fallback: raw mention digits
@@ -558,19 +548,6 @@ func classifyAIMediaErr(cc *dispatch.CommandContext, err error) error {
 	return err
 }
 
-// mediaImageLike reports whether a media leaf is a vision input: an image, a
-// sticker (still or animated, both image/webp), or an image-MIME document
-// (v1 aiInput.js isImageDocument). Other documents/audio never fabricate one.
-func mediaImageLike(mi ingest.MediaInfo) bool {
-	switch mi.Kind {
-	case ingest.MediaImage, ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return true
-	case ingest.MediaDocument:
-		return strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
-	}
-	return false
-}
-
 func mediaStickerLike(mi ingest.MediaInfo) bool {
 	return mi.Kind == ingest.MediaSticker || mi.Kind == ingest.MediaAnimatedSticker
 }
@@ -585,11 +562,11 @@ func clearQuoted(env ingest.Envelope) ingest.Envelope {
 // with an attached image the quote must not hijack the download; otherwise the
 // quoted image/sticker/image-document is the fallback.
 func aiImageLeaf(env ingest.Envelope) (ingest.Envelope, bool) {
-	if mediaImageLike(env.Media) {
+	if env.Media.ImageLike() {
 		env.Quoted = nil
 		return env, true
 	}
-	if env.Quoted != nil && mediaImageLike(env.Quoted.Media) {
+	if env.Quoted != nil && env.Quoted.Media.ImageLike() {
 		env.Raw = nil
 		env.Media = ingest.MediaInfo{}
 		return env, true
@@ -671,7 +648,7 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 		if env.QuotedParticipantAlt != "" {
 			who = env.QuotedParticipantAlt
 		}
-		tag := jidUserPart(who)
+		tag := ingest.JIDUserPart(who)
 		quotedText := env.Quoted.Text
 		if strings.TrimSpace(quotedText) == "" {
 			quotedText = quotedSpecial
@@ -705,7 +682,7 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 			IsBot:              tag != "" && credits.CanonicalUserJID(who) == credits.CanonicalUserJID(d.BotJID),
 			ContentUnavailable: !statusFound && quotedText == "" && env.Quoted.Media.Kind == ingest.MediaNone,
 			Text:               ai.SanitizeQuotedText(quotedText),
-			MediaType:          mediaTypeLabel(mediaKind),
+			MediaType:          mediaKind.PromptLabel(),
 			MediaOrigin:        mediaOrigin,
 			Forwarded:          Forwarded(env.Quoted.RawQuoted),
 			QuotedMediaMeta:    mediaMeta,
@@ -714,46 +691,15 @@ func (d *Deps) buildTurnContext(ctx context.Context, cc *dispatch.CommandContext
 	return tc
 }
 
-// jidUserPart returns the user half of a JID ("62812@s.whatsapp.net" →
-// "62812"); a non-JID string is returned unchanged.
-func jidUserPart(jid string) string {
-	if i := strings.IndexByte(jid, '@'); i >= 0 {
-		return jid[:i]
-	}
-	return jid
-}
-
-// mediaTypeLabel maps a MediaKind onto the short label the reply block shows.
-func mediaTypeLabel(k ingest.MediaKind) string {
-	switch k {
-	case ingest.MediaImage:
-		return "image"
-	case ingest.MediaVideo:
-		return "video"
-	case ingest.MediaGif:
-		return "gif"
-	case ingest.MediaSticker, ingest.MediaAnimatedSticker:
-		return "sticker"
-	case ingest.MediaAudio:
-		return "audio"
-	case ingest.MediaVoiceNote:
-		return "voice"
-	case ingest.MediaDocument:
-		return "document"
-	default:
-		return "none"
-	}
-}
-
 // quotedImageOrigin reports which leaf .rhin actually uses as its vision
 // image: the attached image wins, the quoted image is the fallback. "none"
 // means no image is in play. This must mirror collectImages' selection so the
 // prompt metadata names the active bytes.
 func quotedImageOrigin(env ingest.Envelope) string {
-	if mediaImageLike(env.Media) {
+	if env.Media.ImageLike() {
 		return "current"
 	}
-	if env.Quoted != nil && mediaImageLike(env.Quoted.Media) {
+	if env.Quoted != nil && env.Quoted.Media.ImageLike() {
 		return "quoted"
 	}
 	return "none"
@@ -1026,7 +972,7 @@ func (d *Deps) resetAIChat() dispatch.HandlerFunc {
 			// never a destructive fallback on a failed/ambiguous send.
 			if d.InteractiveSender == nil {
 				return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID,
-					"Reset memori AI chat ini: ketik "+uiCommand(prefix+"resetaichat current"))
+					commandUsage("Hapus riwayat AI di chat ini.", prefix+"resetaichat current"))
 			}
 			msg, err := interactive.BuildNativeFlowQuickReplies("Hapus Riwayat AI",
 				"Pilih riwayat percakapan yang ingin dihapus.", resetPickerFooter(cc.IsOwner),

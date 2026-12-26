@@ -74,7 +74,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// NekosAPI serves anime neko/catgirl art; a real-cat request must not be
 	// answered with it. Explicit `.neko` and a user-picked chooser never reach
 	// this bridge.
-	if aiNekoRealCatQuery(req, aiTurnUserText(env)) {
+	if aiNekoRealCatQuery(req, env.TypedText()) {
 		cmdPrefix := resolveDisplayPrefix(a.ConfigMgr, env.Prefix)
 		return a.aiActionNoWork(ctx, dispatcher, env,
 			"sumber itu cuma punya gambar neko/anime, bukan kucing asli. buat kucing asli, pakai "+cmdPrefix+"openimg atau "+cmdPrefix+"gis ya.")
@@ -143,7 +143,7 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	// v1 aiCommandSanitize: a draft-only/preview personal request becomes a
 	// truthful plain draft. It must never reach the child command, so no row is
 	// persisted, no child lease is taken, and there is no second synthesis.
-	if draft, ok := aiPersonalDraft(req, aiTurnUserText(env)); ok {
+	if draft, ok := aiPersonalDraft(req, env.TypedText()); ok {
 		if dispatcher.Reply == nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, errors.New("app: draft reply transport unavailable")
 		}

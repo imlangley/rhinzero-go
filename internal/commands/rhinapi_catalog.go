@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"slices"
@@ -378,19 +379,10 @@ var catalogDramaDomain = catalogDomain{
 	),
 }
 
-func catalogOpsNames(m map[string]catalogOp) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
 // catalogUsageLines exposes the handler-owned usageHint syntax as display-only
 // route metadata, with search first so the most common query keeps its shape.
 func catalogUsageLines(c *catalogDomain) []string {
-	names := catalogOpsNames(c.ops)
+	names := slices.Sorted(maps.Keys(c.ops))
 	lines := make([]string, 0, len(names))
 	add := func(name string) {
 		if op, ok := c.ops[name]; ok {
@@ -454,7 +446,7 @@ func (c *catalogDomain) picker(deps *Deps) *RhinAPIPicker {
 
 func (c *catalogDomain) usageHint(prefix string) string {
 	lines := []string{uiBold("Cara Pakai")}
-	for _, name := range catalogOpsNames(c.ops) {
+	for _, name := range slices.Sorted(maps.Keys(c.ops)) {
 		lines = append(lines, uiItem(uiCommand(prefix+c.command+" "+name)+" · "+c.ops[name].desc))
 	}
 	return strings.Join(lines, "\n")

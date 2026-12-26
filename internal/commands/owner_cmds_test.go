@@ -164,7 +164,7 @@ func TestSetPlanRejectsOwnerPlanAndInvalidPlan(t *testing.T) {
 	h := newOwnerHarness(t)
 	env := ownerEnv("setplan", "@6281234567890", "owner")
 	env.MentionedJIDs = []string{ownerTargetJID}
-	if out := h.reply(env); !strings.Contains(out, "ga bisa di-set") {
+	if out := h.reply(env); !strings.Contains(out, "ga bisa diatur") {
 		t.Fatalf("owner plan reply = %q", out)
 	}
 	if _, err := h.db.GetProfile(context.Background(), ownerTargetJID); !errors.Is(err, store.ErrNotFound) {
@@ -173,7 +173,7 @@ func TestSetPlanRejectsOwnerPlanAndInvalidPlan(t *testing.T) {
 
 	env = ownerEnv("setplan", "@6281234567890", "platinum")
 	env.MentionedJIDs = []string{ownerTargetJID}
-	if out := h.reply(env); !strings.Contains(out, "plan ga valid") {
+	if out := h.reply(env); !strings.Contains(out, "paket itu ga ada") {
 		t.Fatalf("invalid plan reply = %q", out)
 	}
 }

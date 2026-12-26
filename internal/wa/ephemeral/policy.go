@@ -21,7 +21,6 @@ package ephemeral
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strings"
 )
@@ -38,12 +37,6 @@ const (
 	SweepWorkerN    = 6
 	AbortAfterFails = 5
 )
-
-// ErrZeroDurationForbidden guards quirk (a): WhatsApp answers
-// setEphemeralDuration(jid, 0) with "400 bad-request", so a zero duration must
-// never reach the group-enable path (v1 routes disable through setSetting
-// instead).
-var ErrZeroDurationForbidden = errors.New("ephemeral: zero duration is forbidden on group enable (server 400 bad-request); use SetGroupEphemeralOff")
 
 // GroupMeta is the subset of group metadata the policy needs.
 type GroupMeta struct {

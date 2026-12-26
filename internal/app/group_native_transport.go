@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
@@ -75,7 +74,7 @@ func fetchBoundedProfilePhoto(ctx context.Context, photoURL string) ([]byte, str
 	defer cancel()
 	data, err := profilePhotoFetch(fetchCtx, photoURL, vision.MaxImageBytes)
 	if err != nil {
-		return nil, "", fmt.Errorf("wa adapter: profile photo fetch: %w", sanitizePhotoFetchError(err))
+		return nil, "", fmt.Errorf("wa adapter: profile photo fetch: %w", aitools.SanitizeURLError(err))
 	}
 	if int64(len(data)) > int64(vision.MaxImageBytes) {
 		return nil, "", fmt.Errorf("wa adapter: profile photo: %d bytes exceeds the %d byte cap", len(data), vision.MaxImageBytes)
@@ -87,22 +86,6 @@ func fetchBoundedProfilePhoto(ctx context.Context, photoURL string) ([]byte, str
 		return nil, "", fmt.Errorf("wa adapter: profile photo: %w", err)
 	}
 	return data, mime, nil
-}
-
-// sanitizePhotoFetchError strips net/http's *url.Error wrapper, whose Error()
-// echoes the full request URL - a WhatsApp CDN photo URL is signed and its
-// query carries credentials. The inner cause is preserved and re-wrapped with
-// %w so errors.Is/As (context.Canceled, ErrPrivateAddress, ...) still match
-// while no URL or token can reach a log or a user-facing error. This mirrors
-// the existing redaction pattern in internal/commands/util_http.go.
-func sanitizePhotoFetchError(err error) error {
-	for {
-		var uerr *url.Error
-		if !errors.As(err, &uerr) || uerr.Err == nil {
-			return err
-		}
-		err = uerr.Err
-	}
 }
 
 // InviteInfo resolves invite-link metadata without joining (v1

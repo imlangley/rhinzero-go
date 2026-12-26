@@ -62,7 +62,7 @@ func defaultLookup(ctx context.Context, host string) ([]net.IP, error) {
 func SanitizeURLError(err error) error {
 	for {
 		var ue *url.Error
-		if !errors.As(err, &ue) {
+		if !errors.As(err, &ue) || ue.Err == nil {
 			return err
 		}
 		err = ue.Err

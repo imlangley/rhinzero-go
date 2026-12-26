@@ -56,7 +56,7 @@ func registerMakerCommands(reg *dispatch.Registry, deps *Deps) error {
 			Usage:   []string{"{c}qc <teks> [--timestamp=HH:MM]"},
 			Handler: deps.qcCmd()},
 		{Name: "triggered", Aliases: []string{"triggered-image", "triggered-video"},
-			Category: "maker", Description: "Buat efek GIF triggered",
+			Category: "maker", Description: "Beri efek triggered pada gambar",
 			Usage:   []string{"{c}triggered"},
 			Handler: deps.triggeredCmd()},
 	}
@@ -599,7 +599,7 @@ func (d *Deps) qcCmd() dispatch.HandlerFunc {
 func (d *Deps) triggeredCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := uiJoin("Buat efek GIF triggered.", mediaUsage("gambar", prefix+"triggered"))
+		usage := uiJoin("Beri efek triggered pada gambar.", mediaUsage("gambar", prefix+"triggered"))
 		data, _, quotedID, ok, mediaErr := d.requireMedia(ctx, cc, usage)
 		if !ok {
 			return mediaErr

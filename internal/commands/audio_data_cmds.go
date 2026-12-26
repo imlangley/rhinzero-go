@@ -44,7 +44,7 @@ func newAudioDataRegistry(deps *Deps) *audioDataRegistry {
 			return ffmpeg.Convert(ctx, data, ffmpeg.FormatMP3)
 		},
 		upload: func(ctx context.Context, data []byte) (uploadResult, error) {
-			return audioDataRhinAPIUpload(ctx, deps, data)
+			return rhinAPIUpload(ctx, deps, data)
 		},
 	}
 }
@@ -326,12 +326,6 @@ func audioDataIsMP3(data []byte) bool {
 		return true
 	}
 	return len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0
-}
-
-// audioDataRhinAPIUpload is the shared setdata audio upload binding: one raw
-// POST to RhinAPI tools.tourl.
-func audioDataRhinAPIUpload(ctx context.Context, deps *Deps, data []byte) (uploadResult, error) {
-	return rhinAPIUpload(ctx, deps, data)
 }
 
 // durableUploadProvider whitelists only providers whose result is known to be

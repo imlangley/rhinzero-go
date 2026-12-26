@@ -13,7 +13,7 @@ import (
 func TestAIParityVoiceBreakerScopedExpiryAndLimit(t *testing.T) {
 	var state aiVoiceState
 	now := time.Unix(100, 0)
-	state.record("chat-a", "sender", tts.ErrProviderLimit, now)
+	state.record("chat-a", "sender", tts.ErrNotAudio, now)
 	if !state.blocked("chat-a", "sender", now) || state.blocked("chat-b", "sender", now) || state.blocked("chat-a", "other", now) {
 		t.Fatal("voice breaker crossed scope or did not open")
 	}
@@ -27,7 +27,7 @@ func TestAIParityVoiceBreakerScopedExpiryAndLimit(t *testing.T) {
 		}
 	}
 	for i := 0; i < 501; i++ {
-		state.record("chat", fmt.Sprint(i), tts.ErrProviderLimit, now)
+		state.record("chat", fmt.Sprint(i), tts.ErrNotAudio, now)
 	}
 	if len(state.until) > 500 {
 		t.Fatal("voice breaker map is unbounded")

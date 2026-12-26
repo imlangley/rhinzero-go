@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -431,7 +432,7 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 			}
 			return &dispatch.UsageError{}
 		}
-		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchCatalogSources, strings.ToLower(strings.TrimSpace(args[0]))) {
+		if len(args) == 1 && slices.Contains(rhinapiResearchCatalogSources, strings.ToLower(strings.TrimSpace(args[0]))) {
 			return rhinapiSearchHelp(prefix, "cari", strings.ToLower(strings.TrimSpace(args[0])))
 		}
 		if len(args) < 2 {
@@ -439,7 +440,7 @@ func rhinapiCariHandler(deps *Deps) dispatch.HandlerFunc {
 		}
 		source := strings.ToLower(strings.TrimSpace(args[0]))
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
-		if !rhinapiResearchContains(rhinapiResearchCatalogSources, source) || !rhinapiResearchASCII(source) ||
+		if !slices.Contains(rhinapiResearchCatalogSources, source) || !rhinapiResearchASCII(source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
 			return &dispatch.UsageError{Message: "katalog atau kata kuncinya ga valid nih."}
 		}
@@ -480,7 +481,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 			}
 			return &dispatch.UsageError{}
 		}
-		if len(args) == 1 && rhinapiResearchContains(rhinapiResearchVideoSources, rhinapiResearchVideoSource(args[0])) {
+		if len(args) == 1 && slices.Contains(rhinapiResearchVideoSources, rhinapiResearchVideoSource(args[0])) {
 			return rhinapiSearchHelp(prefix, "carivideo", rhinapiResearchVideoSource(args[0]))
 		}
 		if len(args) < 2 {
@@ -488,7 +489,7 @@ func rhinapiCariVideoHandler(deps *Deps) dispatch.HandlerFunc {
 		}
 		source := rhinapiResearchVideoSource(args[0])
 		query := strings.TrimSpace(strings.Join(args[1:], " "))
-		if !rhinapiResearchContains(rhinapiResearchVideoSources, source) ||
+		if !slices.Contains(rhinapiResearchVideoSources, source) ||
 			!rhinapiResearchValidField(query, rhinapiResearchMaxQueryRunes) {
 			return &dispatch.UsageError{Message: "platform atau kata kunci videonya ga valid nih."}
 		}
@@ -555,15 +556,6 @@ func rhinapiResearchVideoSource(raw string) string {
 		return "youtube"
 	}
 	return source
-}
-
-func rhinapiResearchContains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 func rhinapiResearchASCII(value string) bool {
@@ -652,16 +644,6 @@ func rhinapiResearchDisplay(value string, maxRunes int) string {
 	}
 	if maxRunes > 0 {
 		value = clampRunes(value, maxRunes)
-	}
-	return value
-}
-
-// rhinapiResearchRealText drops the service's empty-slot credit (and generic
-// "unknown" filler) so it is never presented as real metadata.
-func rhinapiResearchRealText(value string) string {
-	value = strings.TrimSpace(decodeProviderText(value))
-	if rhinapiPlaceholderValue(value) {
-		return ""
 	}
 	return value
 }

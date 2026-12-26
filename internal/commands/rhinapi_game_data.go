@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,7 +175,7 @@ func (g *rhinAPIGameData) mlbbCmd() dispatch.HandlerFunc {
 			return err
 		}
 		mode := strings.ToLower(args[0])
-		if !containsGameDataValue(gameDataMLBBModes, mode) {
+		if !slices.Contains(gameDataMLBBModes, mode) {
 			return &dispatch.UsageError{Message: "pilihan itu ga ada nih. ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"mlbb") + " buat lihat semua pilihannya ya."}
 		}
 		q, _, err := gameDataQuery(args[1:], nil)
@@ -206,7 +207,7 @@ func (g *rhinAPIGameData) gameCatalogCmd() dispatch.HandlerFunc {
 			return err
 		}
 		source := strings.ToLower(args[0])
-		if !containsGameDataValue(gameDataCatalogSources, source) {
+		if !slices.Contains(gameDataCatalogSources, source) {
 			return &dispatch.UsageError{Message: "pilihan itu ga ada nih. ketik " + uiCommand(menuPrefix(cc.Envelope.Prefix)+"kataloggame") + " buat lihat semua pilihannya ya."}
 		}
 		q, platform, err := gameDataQuery(args[1:], gameDataPlatforms)
@@ -254,7 +255,7 @@ func gameDataQuery(args []string, platformValues []string) (q, platform string, 
 		}
 		seenPlatform = true
 		platform = strings.ToLower(args[i+1])
-		if !containsGameDataValue(platformValues, platform) {
+		if !slices.Contains(platformValues, platform) {
 			return "", "", &dispatch.UsageError{Message: "pilihan --platform: " + strings.Join(gameDataPlatforms, "|")}
 		}
 		i++
@@ -264,15 +265,6 @@ func gameDataQuery(args []string, platformValues []string) (q, platform string, 
 		return "", "", &dispatch.UsageError{Message: fmt.Sprintf("query-nya kepanjangan, maks %d karakter ya.", gameDataMaxQ)}
 	}
 	return q, platform, nil
-}
-
-func containsGameDataValue(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 // showPicker offers only static choices and never calls the service. Show marks

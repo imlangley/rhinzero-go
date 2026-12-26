@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 // carouselMedia adds the upload seam the carousel needs; it deliberately does
 // NOT implement GalleryAlbumMessenger so tests cannot silently take the album.
 type carouselMedia struct {
+	leafMu sync.Mutex // cards are prepared in parallel
 	*fakeMedia
 	leaves     int
 	leafCalls  int
@@ -35,6 +37,8 @@ type carouselMedia struct {
 }
 
 func (m *carouselMedia) PrepareMediaLeaf(_ context.Context, kind string, _ []byte) (*waE2E.Message, error) {
+	m.leafMu.Lock()
+	defer m.leafMu.Unlock()
 	if kind == "video" && m.videoErr != nil {
 		return nil, m.videoErr
 	}

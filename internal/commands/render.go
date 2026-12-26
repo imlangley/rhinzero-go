@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/disintegration/imaging"
+	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/opentype"
@@ -236,6 +237,8 @@ func drawMemeCaption(dst *image.NRGBA, text string, top bool) {
 func renderTriggered(img image.Image) []byte {
 	shook := imaging.Blur(imaging.Rotate(img, -6, color.NRGBA{R: 178, G: 26, B: 44, A: 90}), 0.6)
 	var buf bytes.Buffer
-	_ = png.Encode(&buf, shook)
+	// Only ffmpeg reads this PNG, so skip compression whenever it stays small.
+	enc := png.Encoder{CompressionLevel: ffmpeg.StagingPNGCompression(shook.Bounds())}
+	_ = enc.Encode(&buf, shook)
 	return buf.Bytes()
 }

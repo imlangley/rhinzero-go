@@ -30,7 +30,7 @@ func gapSettings(t *testing.T, h *giHarness) store.GroupSettings {
 func TestAntibotNoArgReportsStatusNoMutation(t *testing.T) {
 	h := newGIHarness(t)
 	before := gapSettings(t, h)
-	if out := h.reply("antibot", ""); !strings.Contains(out, "- *Status*: nonaktif") {
+	if out := h.reply("antibot", ""); !strings.Contains(out, "- *Status*: Nonaktif") {
 		t.Fatalf("initial status = %q", out)
 	}
 	if after := gapSettings(t, h); after != before {
@@ -44,7 +44,7 @@ func TestAntibotNoArgReportsStatusNoMutation(t *testing.T) {
 	}
 	for _, args := range []string{"", "bogus"} {
 		out := h.reply("antibot", args)
-		if !strings.Contains(out, "- *Status*: aktif") {
+		if !strings.Contains(out, "- *Status*: Aktif") {
 			t.Fatalf("status %q = %q, want aktif", args, out)
 		}
 		if after := gapSettings(t, h); after != onRow {

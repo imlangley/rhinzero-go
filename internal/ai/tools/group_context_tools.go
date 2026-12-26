@@ -28,6 +28,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/store"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 const (
@@ -129,18 +130,6 @@ type groupCounts struct {
 	LastSeen int64
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func jidNamespace(raw string) (local, ns string) {
 	i := strings.IndexByte(raw, '@')
 	if i < 0 {
@@ -176,7 +165,7 @@ func resolveToolTarget(raw, viewer string, isGroup bool, members []string) (stri
 	}
 	target := canonicalJID(raw)
 	if !strings.Contains(raw, "@") {
-		if !isAllDigits(raw) || !strings.HasSuffix(viewerCanon, "@s.whatsapp.net") {
+		if !ingest.AllDigits(raw) || !strings.HasSuffix(viewerCanon, "@s.whatsapp.net") {
 			return "", false
 		}
 		target = canonicalJID(raw + "@s.whatsapp.net")
@@ -484,7 +473,7 @@ func isoDateOrNil(iso string) any {
 	return t.UTC().Format("2006-01-02")
 }
 
-func profileTimeISO(ms int64) string {
+func ProfileTimeISO(ms int64) string {
 	if ms <= 0 {
 		return ""
 	}
@@ -500,7 +489,7 @@ func selfStatsPrivateJSON(s ToolSelfStats) (string, error) {
 		// Private-chat activity counted from this user's own admitted DMs.
 		"privateMessages": s.PCMessages, "privateCommands": s.PCCommands,
 		"privateStickers": s.PCStickers, "privateMedia": s.PCMedia,
-		"privateLastMessageAt": nilIfEmpty(profileTimeISO(s.PCLastSeenAt)),
+		"privateLastMessageAt": nilIfEmpty(ProfileTimeISO(s.PCLastSeenAt)),
 		"memberSince":          nilIfEmpty(s.MemberSince), "profileUpdatedAt": nilIfEmpty(s.ProfileUpdatedAt),
 		"lastActive": isoDateOrNil(s.ProfileUpdatedAt), "lastActiveApproximate": true,
 		"lastActiveSource": "profile_updated_at",
@@ -534,9 +523,9 @@ func selfStatsFallbackJSON(p *store.Profile, isOwner bool) (string, error) {
 		"xp": p.XP, "aiUsageCount": p.AIUsageCount, "commandCount": p.CommandCount,
 		"privateMessages": p.PCMessages, "privateCommands": p.PCCommands,
 		"privateStickers": p.PCStickers, "privateMedia": p.PCMedia,
-		"privateLastMessageAt": nilIfEmpty(profileTimeISO(p.PCLastSeenAt)),
-		"memberSince":          nilIfEmpty(profileTimeISO(p.CreatedAt)), "profileUpdatedAt": nilIfEmpty(profileTimeISO(p.UpdatedAt)),
-		"lastActive": isoDateOrNil(profileTimeISO(p.UpdatedAt)), "lastActiveApproximate": true,
+		"privateLastMessageAt": nilIfEmpty(ProfileTimeISO(p.PCLastSeenAt)),
+		"memberSince":          nilIfEmpty(ProfileTimeISO(p.CreatedAt)), "profileUpdatedAt": nilIfEmpty(ProfileTimeISO(p.UpdatedAt)),
+		"lastActive": isoDateOrNil(ProfileTimeISO(p.UpdatedAt)), "lastActiveApproximate": true,
 		"lastActiveSource": "profile_updated_at",
 	}
 	return marshalChatResult(map[string]any{"ok": true, "scope": "private_self", "data": data}, "members", chatToolOutputMax)

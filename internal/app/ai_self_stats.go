@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
@@ -59,8 +58,8 @@ func (a *App) aiSelfStatsBackend(ctx context.Context, deps *commands.Deps, sende
 		PCStickers:         p.PCStickers,
 		PCMedia:            p.PCMedia,
 		PCLastSeenAt:       p.PCLastSeenAt,
-		MemberSince:        isoProfileTime(p.CreatedAt),
-		ProfileUpdatedAt:   isoProfileTime(p.UpdatedAt),
+		MemberSince:        tools.ProfileTimeISO(p.CreatedAt),
+		ProfileUpdatedAt:   tools.ProfileTimeISO(p.UpdatedAt),
 		TopupCreditBalance: status.TopupBalance,
 		Unlimited:          status.Unlimited,
 		WindowKey:          status.Window.Key,
@@ -80,13 +79,6 @@ func (a *App) aiSelfStatsBackend(ctx context.Context, deps *commands.Deps, sende
 		stats.TotalRemaining = &totalRemaining
 	}
 	return stats, nil
-}
-
-func isoProfileTime(ms int64) string {
-	if ms <= 0 {
-		return ""
-	}
-	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 }
 
 func validAffinityTier(tier string) bool {

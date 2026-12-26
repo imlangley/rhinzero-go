@@ -232,13 +232,13 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 		return nil, MediaMetadata{}, "", fmt.Errorf("%w: %s media missing", ErrAPINoMedia, platform)
 	}
 
-	title := apiRealText(data.Title)
+	title := RealText(data.Title)
 	if title == "" {
-		title = apiRealText(metaText(fields, "title"))
+		title = RealText(metaText(fields, "title"))
 	}
-	uploader := apiRealText(metaText(fields, "author"))
+	uploader := RealText(metaText(fields, "author"))
 	if uploader == "" {
-		uploader = apiRealText(metaText(fields, "uploader"))
+		uploader = RealText(metaText(fields, "uploader"))
 	}
 	duration := apiNumber(data.Duration)
 	if duration <= 0 {
@@ -258,7 +258,7 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 	meta := MediaMetadata{
 		Title:      title,
 		Uploader:   uploader,
-		Channel:    apiRealText(metaText(fields, "channel")),
+		Channel:    RealText(metaText(fields, "channel")),
 		Duration:   duration,
 		ViewCount:  views,
 		LikeCount:  likes,
@@ -269,9 +269,9 @@ func parseAPIDownload(data apiDownloadData, platform Platform, provider string) 
 	return rawItems, meta, source, nil
 }
 
-// apiRealText rejects the service's empty-slot credit so it is never presented
+// RealText rejects the service's empty-slot credit so it is never presented
 // as an actual upstream title or author.
-func apiRealText(value string) string {
+func RealText(value string) string {
 	value = strings.TrimSpace(value)
 	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") ||
 		strings.EqualFold(value, "n/a") || strings.EqualFold(value, "no title") {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/rhinapi"
+	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 )
 
 var rhinapiInfoADM4Pattern = regexp.MustCompile(`^[0-9]{2}(\.[0-9]{2}){1,2}(\.[0-9]{4})?$`)
@@ -619,7 +621,7 @@ func rhinapiInfoParseFlags(prefix string, args []string, spec rhinapiInfoSpec, i
 		if f.maxLen > 0 && len([]rune(value)) > f.maxLen {
 			return nil, &dispatch.UsageError{Message: fmt.Sprintf("%s-nya kepanjangan, maksimal %d karakter ya.", infoFlagLabel(f.name), f.maxLen)}
 		}
-		if len(f.enum) > 0 && !rhinapiInfoHasEnum(f.enum, value) {
+		if len(f.enum) > 0 && !slices.Contains(f.enum, value) {
 			return nil, infoArgError(prefix, spec, infoFlagLabel(f.name)+" itu ga ada nih.")
 		}
 		if f.pattern != "" && !regexp.MustCompile(f.pattern).MatchString(value) {
@@ -771,7 +773,7 @@ func rhinapiInfoValidateCombo(prefix string, spec rhinapiInfoSpec, flags map[str
 		switch flags["type"] {
 		case "doa", "wirid", "maulid":
 			slug := strings.ToLower(id)
-			if rhinapiInfoAllDigits(slug) {
+			if ingest.AllDigits(slug) {
 				return &dispatch.UsageError{Message: "pakai nama kategorinya ya, bukan angka. daftar kategorinya ada di " + uiCommand(prefix+"islami "+flags["type"]) + "."}
 			}
 			// The category slug is resolved against the list response before
@@ -842,27 +844,6 @@ func rhinapiInfoCanonicalFlag(name, value string) string {
 	}
 	return value
 }
-func rhinapiInfoHasEnum(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
-}
-
-func rhinapiInfoAllDigits(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, r := range value {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func rhinapiInfoJoinFlag(name string) bool {
 	switch name {
 	case "q", "text", "name", "partner", "city", "channel", "from", "to", "station", "tags":

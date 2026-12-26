@@ -1091,9 +1091,9 @@ func (sc *searchCmds) sendImageBatchWithStyle(
 func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("cari gambar pinterest",
-			prefix+"pinterest [kata kunci]",
-			prefix+"pin [kata kunci] --geser 10 --page 2")
+		usageText := searchUsage("Cari gambar di Pinterest.",
+			prefix+"pinterest <kata kunci>",
+			prefix+"pin <kata kunci> --geser 10")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1165,9 +1165,9 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("ubah hasil pinterest jadi stiker",
-			prefix+"pinsticker [kata kunci]",
-			prefix+"pinstik [kata kunci]")
+		usageText := searchUsage("Ubah gambar Pinterest jadi stiker.",
+			prefix+"pinsticker <kata kunci>",
+			prefix+"pinstik <kata kunci>")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1216,9 +1216,9 @@ func (sc *searchCmds) pinstikCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) googleImageCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("cari gambar di google",
-			prefix+"googleimage [kata kunci]",
-			prefix+"gimg [kata kunci] --geser 10")
+		usageText := searchUsage("Cari gambar di Google.",
+			prefix+"googleimage <kata kunci>",
+			prefix+"gimg <kata kunci> --geser 10")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1344,9 +1344,9 @@ func pickUnique(pool []string, n int) []string {
 func (sc *searchCmds) pinterestVideoCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usageText := searchUsage("cari video pinterest",
-			prefix+"pinterestvideo [kata kunci]",
-			prefix+"pinvid [kata kunci] --geser 3")
+		usageText := searchUsage("Cari video di Pinterest.",
+			prefix+"pinterestvideo <kata kunci>",
+			prefix+"pinvid <kata kunci> --geser 3")
 		if !sc.ready() {
 			return unavailable()
 		}
@@ -1569,7 +1569,7 @@ func (sc *searchCmds) animeSearchCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		usageText := func(prefix string) string {
-			return searchUsage("cari gambar anime/fanart safe dari Safebooru", prefix+"safebooru hatsune miku", prefix+"booru touhou --geser 10")
+			return searchUsage("Cari gambar anime yang aman di Safebooru.", prefix+"safebooru hatsune miku", prefix+"booru touhou --geser 10")
 		}
 		return sc.imageResults(ctx, cc, "Safebooru", usageText,
 			func(ctx context.Context, args search.Args) ([]search.Result, error) {
@@ -1583,7 +1583,7 @@ func (sc *searchCmds) safebooruCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) danbooruCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		return sc.imageResults(ctx, cc, "Danbooru", func(prefix string) string {
-			return searchUsage("cari gambar anime/fanart dari Danbooru", prefix+"danbooru hatsune miku", prefix+"danbooru hatsune miku --geser 10")
+			return searchUsage("Cari gambar anime di Danbooru.", prefix+"danbooru hatsune miku", prefix+"danbooru hatsune miku --geser 10")
 		}, func(ctx context.Context, args search.Args) ([]search.Result, error) {
 			return sc.client.Danbooru(ctx, args)
 		})
@@ -1635,7 +1635,7 @@ func (sc *searchCmds) nekoCmd() dispatch.HandlerFunc {
 func (sc *searchCmds) openverseCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		usageText := func(prefix string) string {
-			return searchUsage("cari gambar open-license dari Openverse", prefix+"openimg sunset beach", prefix+"openverse mountain landscape --geser 10")
+			return searchUsage("Cari gambar berlisensi bebas di Openverse.", prefix+"openimg sunset beach", prefix+"openverse mountain landscape --geser 10")
 		}
 		return sc.imageResults(ctx, cc, "Openverse", usageText,
 			func(ctx context.Context, args search.Args) ([]search.Result, error) {

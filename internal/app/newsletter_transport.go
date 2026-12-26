@@ -28,9 +28,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -51,21 +51,6 @@ var (
 	}
 )
 
-// sanitizeNewsletterError strips net/http's *url.Error wrapper, whose Error()
-// echoes the full request URL (a channel lookup may carry the invite/key in its
-// query). The inner cause is preserved and re-wrapped with %w so errors.Is/As
-// (context.Canceled, ...) still match while no URL or token can leak. Mirrors
-// the existing redaction pattern in group_native_transport.go.
-func sanitizeNewsletterError(err error) error {
-	for {
-		var uerr *url.Error
-		if !errors.As(err, &uerr) || uerr.Err == nil {
-			return err
-		}
-		err = uerr.Err
-	}
-}
-
 // NewsletterInfoByInvite resolves a channel's public metadata from an invite
 // code (v1 getchid). The command layer has already validated the code shape and
 // the channel link; this maps the pinned metadata onto commands.NewsletterInfo.
@@ -82,7 +67,7 @@ func (w *waAdapter) NewsletterInfoByInvite(ctx context.Context, inviteCode strin
 	}
 	meta, err := newsletterInfoFn(ctx, w.client, code)
 	if err != nil {
-		return commands.NewsletterInfo{}, fmt.Errorf("wa adapter: newsletter info: %w", sanitizeNewsletterError(err))
+		return commands.NewsletterInfo{}, fmt.Errorf("wa adapter: newsletter info: %w", aitools.SanitizeURLError(err))
 	}
 	if meta == nil {
 		return commands.NewsletterInfo{}, errors.New("wa adapter: newsletter info: empty response")
@@ -120,7 +105,7 @@ func (w *waAdapter) NewsletterReact(ctx context.Context, newsletterJID string, s
 		return errors.New("wa adapter: newsletter react: no whatsmeow client")
 	}
 	if err := newsletterReactFn(ctx, w.client, jid, types.MessageServerID(serverMessageID), emoji); err != nil {
-		return fmt.Errorf("wa adapter: newsletter react: %w", sanitizeNewsletterError(err))
+		return fmt.Errorf("wa adapter: newsletter react: %w", aitools.SanitizeURLError(err))
 	}
 	return nil
 }
@@ -141,7 +126,7 @@ func (w *waAdapter) JoinGroupByInvite(ctx context.Context, inviteCode string) (s
 	}
 	jid, err := groupJoinFn(ctx, w.client, code)
 	if err != nil {
-		return "", fmt.Errorf("wa adapter: join group: %w", sanitizeNewsletterError(err))
+		return "", fmt.Errorf("wa adapter: join group: %w", aitools.SanitizeURLError(err))
 	}
 	return jid.String(), nil
 }

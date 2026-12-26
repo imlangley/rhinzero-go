@@ -109,7 +109,7 @@ func (d *Deps) badwordCmd() dispatch.HandlerFunc {
 			}
 			return cc.Reply.ReplyText(ctx, env.ChatJID, env.MessageID, env.SenderJID, renderBadwordList(all))
 		default:
-			return &dispatch.UsageError{Message: "aksi itu ga valid. pilih add, delete, atau list ya."}
+			return &dispatch.UsageError{Message: commandUsage("Kelola daftar kata terlarang.", prefix+"badword add|<kata1>,<kata2>", prefix+"badword delete|<kata>", prefix+"badword list")}
 		}
 	}
 }

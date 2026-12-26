@@ -122,7 +122,7 @@ func (d *Deps) memoryList(ctx context.Context, cc *dispatch.CommandContext, chat
 	for _, fact := range facts {
 		key := memorySafeField(fact.Key, store.MaxUserFactKeyRunes)
 		value := memorySafeField(fact.Value, store.MaxUserFactValueRunes)
-		if memoryFactSensitive(key, fact.Value) {
+		if store.SensitiveUserFact(key, fact.Value) {
 			value = "Disembunyikan demi keamanan"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", key, value)
@@ -203,10 +203,4 @@ func memorySafeField(raw string, maxRunes int) string {
 		s = string([]rune(s)[:maxRunes])
 	}
 	return s
-}
-
-// memoryFactSensitive is a conservative legacy-row guard: the store already
-// rejects these on write, but an older row must never be rendered verbatim.
-func memoryFactSensitive(key, value string) bool {
-	return store.SensitiveUserFact(key, value)
 }

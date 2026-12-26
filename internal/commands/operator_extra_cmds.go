@@ -674,7 +674,7 @@ func (oe *operatorExtra) ownerListCmd(add bool) dispatch.HandlerFunc {
 	}
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
-		usage := usageText("Atur daftar pemilik bot",
+		usage := usageText("Atur daftar pemilik bot.",
 			[]string{prefix + cmd + " @pengguna"}, []string{prefix + cmd + " 628xxxxxxxxxx"})
 		if err := requireOwner(cc); err != nil {
 			return err
@@ -1338,7 +1338,7 @@ func (oe *operatorExtra) newsletterInfoCmd() dispatch.HandlerFunc {
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		usage := usageText("Lihat info saluran dari tautannya.",
 			[]string{prefix + "getchid https://whatsapp.com/channel/xxxx"},
-			[]string{prefix + "getchannelid ...", prefix + "getsaluranid ...", prefix + "getidsaluran ..."})
+			[]string{prefix + "getchannelid <tautan>"})
 		env := cc.Envelope
 		var link string
 		if len(env.URLs) > 0 {
@@ -1425,18 +1425,18 @@ func (oe *operatorExtra) newsletterReactCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		prefix := menuPrefix(cc.Envelope.Prefix)
 		usage := usageText("Beri reaksi ke pesan saluran.",
-			[]string{prefix + "rch https://whatsapp.com/channel/xxxx/12345 "}, nil)
+			[]string{prefix + "rch https://whatsapp.com/channel/xxxx/12345 <emoji>"}, nil)
 		env := cc.Envelope
 		if len(env.URLs) == 0 || strings.TrimSpace(env.RawArgs) == "" {
 			return &dispatch.UsageError{Message: usage}
 		}
 		parts, ok := parseChannelURL(env.URLs[0])
 		if !ok || len(parts) != 3 {
-			return &dispatch.UsageError{Message: "tautan channel-nya ga valid. pakai tautan pesan: https://whatsapp.com/channel/<id>/<message-id>"}
+			return &dispatch.UsageError{Message: "tautannya ga cocok nih. pakai tautan pesan saluran, contoh: https://whatsapp.com/channel/xxxx/12345"}
 		}
 		serverID, err := strconv.Atoi(parts[2])
 		if err != nil || serverID <= 0 {
-			return &dispatch.UsageError{Message: "message id channel harus angka. contoh: https://whatsapp.com/channel/xxxx/12345"}
+			return &dispatch.UsageError{Message: "nomor pesan salurannya harus angka ya. contoh: https://whatsapp.com/channel/xxxx/12345"}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

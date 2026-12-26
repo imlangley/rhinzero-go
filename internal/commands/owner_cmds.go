@@ -284,7 +284,7 @@ func argsWithoutTarget(env ingest.Envelope, targetJID string) []string {
 // numericArg returns the first all-digit token, parsed as int64.
 func numericArg(args []string) (int64, bool) {
 	for _, arg := range args {
-		if !isDigits(arg) {
+		if !ingest.AllDigits(arg) {
 			continue
 		}
 		n, err := strconv.ParseInt(arg, 10, 64)
@@ -452,11 +452,11 @@ func (d *Deps) setPlanCmd() dispatch.HandlerFunc {
 		if plan == "owner" {
 			// The owner plan is the unlimited sentinel, not a sellable tier:
 			// assigning it would hand out unlimited credit for free.
-			return replyText(ctx, cc, "plan owner ga bisa di-set lewat perintah ini \npilihan: "+planKeyList())
+			return replyText(ctx, cc, "paket owner ga bisa diatur lewat perintah ini. pilihan: "+planKeyList())
 		}
 		info, ok := credits.CurrentPlans()[plan]
 		if !ok {
-			return replyText(ctx, cc, "plan ga valid. pilihan: "+planKeyList())
+			return replyText(ctx, cc, "paket itu ga ada nih. pilihan: "+planKeyList())
 		}
 		if err := d.DB.SetPlan(ctx, target.JID, plan); err != nil {
 			return fmt.Errorf("setplan: %w", err)
@@ -632,7 +632,7 @@ func (d *Deps) listUserCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		args := cc.Envelope.Args
 		// Old shortcuts still work, but never select a partial roster.
-		if len(args) == 1 && isDigits(args[0]) {
+		if len(args) == 1 && ingest.AllDigits(args[0]) {
 			n, err := strconv.Atoi(args[0])
 			if err != nil || n < 1 || n > maxListOffset/listPageSize+1 {
 				return replyText(ctx, cc, ownerTargetUsage("listuser", cc.Envelope.Prefix))
@@ -730,7 +730,11 @@ func (d *Deps) listUserEntry(ctx context.Context, index int, u store.Profile) (s
 	if u.Banned {
 		head += " · Diblokir"
 	}
-	return head + "\n" + uiFact("Paket", u.Plan) + " · " + uiFact("Isi ulang", uiMetric(fmt.Sprint(u.Credits))) + " · " + uiFact("XP", uiMetric(fmt.Sprint(u.XP))), nil
+	plan := u.Plan
+	if info, ok := credits.CurrentPlans()[plan]; ok {
+		plan = info.Name
+	}
+	return head + "\n" + uiFact("Paket", plan) + " · " + uiFact("Isi ulang", uiMetric(fmt.Sprint(u.Credits))) + " · " + uiFact("XP", uiMetric(fmt.Sprint(u.XP))), nil
 }
 
 func listUserTooLargeText(total int64, prefix string) string {

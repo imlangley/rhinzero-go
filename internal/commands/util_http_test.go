@@ -100,7 +100,7 @@ func TestIsAudioBytes(t *testing.T) {
 // the sanitizer must return the cause only, keeping errors.Is(sentinel).
 func TestSanitizeFetchErrorHidesKey(t *testing.T) {
 	wrapped := &url.Error{Op: "Post", URL: "http://provider.example/api/upload?key=SECRET", Err: tools.ErrPrivateAddress}
-	got := sanitizeFetchError(wrapped)
+	got := tools.SanitizeURLError(wrapped)
 	if strings.Contains(got.Error(), "SECRET") || strings.Contains(got.Error(), "?key=") {
 		t.Fatalf("sanitized error leaked the URL/key: %q", got.Error())
 	}

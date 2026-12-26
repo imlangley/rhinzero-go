@@ -83,7 +83,7 @@ func (sc *searchCmds) sourceHandlers() map[string]dispatch.HandlerFunc {
 func (sc *searchCmds) sourceCmd(title, source string) dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		return sc.imageResults(ctx, cc, title, func(prefix string) string {
-			return searchUsage("cari gambar dari "+title, prefix+source+" hatsune miku", prefix+source+" hatsune miku --geser 10")
+			return searchUsage("Cari gambar di "+title+".", prefix+source+" hatsune miku", prefix+source+" hatsune miku --geser 10")
 		}, func(ctx context.Context, args search.Args) ([]search.Result, error) {
 			return sc.client.ImageSearch(ctx, args, source)
 		})

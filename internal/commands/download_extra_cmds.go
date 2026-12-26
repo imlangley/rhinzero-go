@@ -107,6 +107,20 @@ func extraReact(ctx context.Context, cc *dispatch.CommandContext, emoji string) 
 	_ = cc.Reply.React(ctx, cc.Envelope.ChatJID, cc.Envelope.MessageID, emoji)
 }
 
+// reactPending sends the waiting reaction without holding up the download. The
+// caller must end with the returned func, which reacts only after that one.
+func reactPending(ctx context.Context, cc *dispatch.CommandContext) func(emoji string) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		extraReact(ctx, cc, download.ReactPending)
+	}()
+	return func(emoji string) {
+		<-done
+		extraReact(ctx, cc, emoji)
+	}
+}
+
 // extraReplyText fails if no delivery surface exists; absence is not success.
 func extraReplyText(ctx context.Context, cc *dispatch.CommandContext, text string) error {
 	if cc == nil || cc.Reply == nil {
@@ -117,14 +131,14 @@ func extraReplyText(ctx context.Context, cc *dispatch.CommandContext, text strin
 }
 
 // extraFetchBounded calls the SSRF-safe seam, re-asserts the byte cap, and
-// scrubs any URL/key a transport error may echo (sanitizeFetchError keeps the
+// scrubs any URL/key a transport error may echo (SanitizeURLError keeps the
 // innermost cause so errors.Is still matches). SafeFetch already reads cap+1
 // and rejects; the cap check here is the same bound at the family boundary, so
 // a stream that grew past the cap never reaches the send path as a truncation.
 func extraFetchBounded(ctx context.Context, rawURL string, cap int64, acceptRe *regexp.Regexp) ([]byte, error) {
 	data, err := extraFetchGet(ctx, rawURL, cap, acceptRe)
 	if err != nil {
-		err = sanitizeFetchError(err)
+		err = tools.SanitizeURLError(err)
 		if errors.Is(err, media.ErrPayloadTooLarge) {
 			// ReadPayload already reports the exact or minimum size it knows.
 			return nil, sizeReject(err)
@@ -158,17 +172,6 @@ type extraDownloadMedia struct {
 	Format string `json:"format"`
 	URL    string `json:"url"`
 	Size   int64  `json:"size"`
-}
-
-// extraRealMetadata strips the service's empty-slot credit so it is never
-// presented as an actual title, author or other upstream fact.
-func extraRealMetadata(value string) string {
-	value = strings.TrimSpace(value)
-	if strings.EqualFold(value, "by rhinzu") || strings.EqualFold(value, "unknown") ||
-		strings.EqualFold(value, "n/a") || strings.EqualFold(value, "no title") {
-		return ""
-	}
-	return value
 }
 
 func extraFieldString(fields map[string]any, key string) string {
@@ -328,9 +331,9 @@ func (e *extraDownloader) mediaFireFallbackMeta(ctx context.Context, raw string)
 	if size > media.MaxDownloadBytes {
 		return mediaFireMeta{}, sizeReject(media.TooLarge(uint64(size), media.MaxDownloadBytes))
 	}
-	title := extraRealMetadata(extraFieldString(data.Fields, "title"))
+	title := download.RealText(extraFieldString(data.Fields, "title"))
 	if title == "" {
-		title = extraRealMetadata(data.Title)
+		title = download.RealText(data.Title)
 	}
 	return mediaFireMeta{URL: link, Title: title, Fallback: true}, nil
 }
@@ -355,7 +358,7 @@ func mediaFireDocumentMime(data []byte) string {
 }
 
 func mediaFireDocumentName(meta mediaFireMeta, mime string) string {
-	name := extraRealMetadata(meta.Title)
+	name := download.RealText(meta.Title)
 	if name == "" {
 		if u, err := url.Parse(meta.URL); err == nil {
 			base := path.Base(u.Path)
@@ -404,16 +407,16 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		if !urlHostIs(raw, "mediafire.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "tautan MediaFire-nya ga valid atau ga aman."}
 		}
-		extraReact(ctx, cc, download.ReactPending)
+		react := reactPending(ctx, cc)
 
 		meta, err := e.mediaFirePrimaryMeta(ctx, raw)
 		if err != nil {
 			if !mediaFireFallbackEligible(err) || e.deps.RhinAPI == nil {
-				return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
+				return extraFail(react, cc, fmt.Errorf("mediafire: %w", err))
 			}
 			fallbackMeta, fallbackErr := e.mediaFireFallbackMeta(ctx, raw)
 			if fallbackErr != nil {
-				return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", errors.Join(err, fallbackErr)))
+				return extraFail(react, cc, fmt.Errorf("mediafire: %w", errors.Join(err, fallbackErr)))
 			}
 			meta = fallbackMeta
 		}
@@ -421,15 +424,15 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		// read time, so an oversized direct link fails before it is sent.
 		release, err := media.AcquireDownloadRAM(ctx)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
+			return extraFail(react, cc, fmt.Errorf("mediafire: %w", err))
 		}
 		defer release()
 		data, err := extraFetchBounded(ctx, meta.URL, media.MaxDownloadBytes, nil)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire: %w", err))
+			return extraFail(react, cc, fmt.Errorf("mediafire: %w", err))
 		}
 		if len(data) == 0 {
-			return extraFail(ctx, cc, errors.New("mediafire: file kosong"))
+			return extraFail(react, cc, errors.New("mediafire: file kosong"))
 		}
 		name := document.SanitizeMeta(meta.Title, "mediafire-file")
 		mime := documentMime(meta.Ext)
@@ -439,10 +442,10 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 		}
 		cc.MarkNoRetry()
 		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, "", data); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("mediafire send: %w", err))
+			return extraFail(react, cc, fmt.Errorf("mediafire send: %w", err))
 		}
 		cc.MarkEffect()
-		extraReact(ctx, cc, download.ReactSuccess)
+		react(download.ReactSuccess)
 		return nil
 	}
 }
@@ -450,9 +453,9 @@ func (e *extraDownloader) mediaFireCmd() dispatch.HandlerFunc {
 // extraFail marks the command media-failed, emits the terminal error reaction,
 // and hands the wrapped cause back to the dispatcher (refund once). Callers
 // never emit the success reaction on this path.
-func extraFail(ctx context.Context, cc *dispatch.CommandContext, err error) error {
+func extraFail(react func(string), cc *dispatch.CommandContext, err error) error {
 	cc.MarkMediaFailed()
-	extraReact(ctx, cc, download.ReactError)
+	react(download.ReactError)
 	return err
 }
 
@@ -504,18 +507,18 @@ func spotifyCanonicalAudio(data extraDownloadData) (extraDownloadMedia, bool) {
 
 func spotifyTrackFromCanonical(data extraDownloadData, chosen extraDownloadMedia) spotifyTrack {
 	fields := data.Fields
-	title := extraRealMetadata(extraFieldString(fields, "title"))
+	title := download.RealText(extraFieldString(fields, "title"))
 	if title == "" {
-		title = extraRealMetadata(data.Title)
+		title = download.RealText(data.Title)
 	}
-	author := extraRealMetadata(extraFieldString(fields, "author"))
+	author := download.RealText(extraFieldString(fields, "author"))
 	var artists json.RawMessage
 	if author != "" {
 		if raw, err := json.Marshal(author); err == nil {
 			artists = raw
 		}
 	}
-	popularity := extraRealMetadata(extraFieldScalar(fields, "track_popularity"))
+	popularity := download.RealText(extraFieldScalar(fields, "track_popularity"))
 	var popularityRaw json.RawMessage
 	if popularity != "" {
 		if raw, err := json.Marshal(popularity); err == nil {
@@ -534,13 +537,13 @@ func spotifyTrackFromCanonical(data extraDownloadData, chosen extraDownloadMedia
 		DownloadURL:        strings.TrimSpace(chosen.URL),
 		TrackName:          title,
 		Artists:            artists,
-		AlbumName:          extraRealMetadata(extraFieldString(fields, "album_name")),
+		AlbumName:          download.RealText(extraFieldString(fields, "album_name")),
 		AlbumImageURL:      thumbnail,
-		AlbumReleaseDate:   extraRealMetadata(extraFieldString(fields, "album_release_date")),
+		AlbumReleaseDate:   download.RealText(extraFieldString(fields, "album_release_date")),
 		TrackDuration:      duration,
 		TrackDurationKnown: durationKnown,
 		TrackPopularity:    popularityRaw,
-		TrackURL:           extraRealMetadata(extraFieldString(fields, "track_url")),
+		TrackURL:           download.RealText(extraFieldString(fields, "track_url")),
 		Format:             strings.ToLower(strings.TrimPrefix(strings.TrimSpace(chosen.Format), ".")),
 	}
 }
@@ -568,21 +571,21 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		if !urlHostIs(raw, "spotify.com") || extraURLValid(raw) != nil {
 			return &dispatch.UsageError{Message: "tautan Spotify-nya ga valid atau ga aman."}
 		}
-		extraReact(ctx, cc, download.ReactPending)
+		react := reactPending(ctx, cc)
 
 		var data extraDownloadData
 		if _, err := e.deps.RhinAPI.Get(ctx, "/v1/download/social", url.Values{
 			"platform": {"spotify"},
 			"url":      {raw},
 		}, maxSpotifyInfoBytes, &data); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", err))
 		}
 		chosen, ok := spotifyCanonicalAudio(data)
 		if !ok {
-			return extraFail(ctx, cc, errors.New("spotify: provider tidak mengembalikan audio"))
+			return extraFail(react, cc, errors.New("spotify: provider tidak mengembalikan audio"))
 		}
 		if extraURLValid(chosen.URL) != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", download.ErrURLRejected))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", download.ErrURLRejected))
 		}
 		track := spotifyTrackFromCanonical(data, chosen)
 		// Bounded RAM fetch: 200 MB max for the file, with the full body kept
@@ -590,22 +593,22 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		// JSON/HTML limiter body must never be shipped as audio/document.
 		release, err := media.AcquireDownloadRAM(ctx)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", err))
 		}
 		defer release()
 		audio, err := extraFetchBounded(ctx, track.DownloadURL, media.MaxDownloadBytes, nil)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", err))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", err))
 		}
 		if len(audio) == 0 {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", errNotAudio))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", errNotAudio))
 		}
 		head := audio
 		if len(head) > 512 {
 			head = head[:512]
 		}
 		if spotifyBodyIsText(head) {
-			return extraFail(ctx, cc, fmt.Errorf("spotify: %w", errNotAudio))
+			return extraFail(react, cc, fmt.Errorf("spotify: %w", errNotAudio))
 		}
 		info := formatSpotifyTrack(&track)
 		probe := head
@@ -623,14 +626,14 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 					sendErr = extraReplyText(ctx, cc, info)
 				}
 				if err := sendErr; err != nil {
-					return extraFail(ctx, cc, fmt.Errorf("spotify info: %w", err))
+					return extraFail(react, cc, fmt.Errorf("spotify info: %w", err))
 				}
 				cc.MarkEffect()
 				if err := e.deps.Media.SendAudio(ctx, env.ChatJID, env.MessageID, audio, false); err != nil {
-					return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
+					return extraFail(react, cc, fmt.Errorf("spotify send: %w", err))
 				}
 				cc.MarkEffect()
-				extraReact(ctx, cc, download.ReactSuccess)
+				react(download.ReactSuccess)
 				return nil
 			}
 			probe = audio
@@ -642,10 +645,10 @@ func (e *extraDownloader) spotifyCmd() dispatch.HandlerFunc {
 		name := spotifyFileName(&track, mime)
 		cc.MarkNoRetry()
 		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, name, mime, info, audio); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("spotify send: %w", err))
+			return extraFail(react, cc, fmt.Errorf("spotify send: %w", err))
 		}
 		cc.MarkEffect()
-		extraReact(ctx, cc, download.ReactSuccess)
+		react(download.ReactSuccess)
 		return nil
 	}
 }
@@ -913,40 +916,40 @@ func (e *extraDownloader) gitCloneCmd() dispatch.HandlerFunc {
 		if _, ok := e.deps.Media.(DocumentMessenger); !ok {
 			return &dispatch.UsageError{Message: "gua belum bisa kirim dokumennya nih."}
 		}
-		extraReact(ctx, cc, download.ReactPending)
+		react := reactPending(ctx, cc)
 
 		info, err := extraFetchBounded(ctx, "https://api.github.com/repos/"+owner+"/"+repo, maxSpotifyInfoBytes, nil)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("gitclone: %w", err))
+			return extraFail(react, cc, fmt.Errorf("gitclone: %w", err))
 		}
 		var meta struct {
 			DefaultBranch string `json:"default_branch"`
 		}
 		if err := json.Unmarshal(info, &meta); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("gitclone: respons GitHub tidak valid: %w", err))
+			return extraFail(react, cc, fmt.Errorf("gitclone: respons GitHub tidak valid: %w", err))
 		}
 		branch := strings.TrimSpace(meta.DefaultBranch)
 		if !validGitBranch(branch) {
-			return extraFail(ctx, cc, errors.New("gitclone: default branch repository tidak ditemukan"))
+			return extraFail(react, cc, errors.New("gitclone: default branch repository tidak ditemukan"))
 		}
 		archiveURL := "https://codeload.github.com/" + owner + "/" + repo + "/zip/refs/heads/" + url.PathEscape(branch)
 		release, err := media.AcquireDownloadRAM(ctx)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("gitclone: %w", err))
+			return extraFail(react, cc, fmt.Errorf("gitclone: %w", err))
 		}
 		defer release()
 		archive, err := extraFetchBounded(ctx, archiveURL, media.MaxDownloadBytes, nil)
 		if err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("gitclone: %w", err))
+			return extraFail(react, cc, fmt.Errorf("gitclone: %w", err))
 		}
 		if !validZipArchive(archive) {
-			return extraFail(ctx, cc, errors.New("gitclone: respons bukan arsip zip utuh"))
+			return extraFail(react, cc, errors.New("gitclone: respons bukan arsip zip utuh"))
 		}
 		// The bounded RAM archive is validated, never extracted locally.
 		if err := e.deps.sendDownloadDocumentData(ctx, env.ChatJID, env.MessageID, repo+".zip", "application/zip", "", archive); err != nil {
-			return extraFail(ctx, cc, fmt.Errorf("gitclone send: %w", err))
+			return extraFail(react, cc, fmt.Errorf("gitclone send: %w", err))
 		}
-		extraReact(ctx, cc, download.ReactSuccess)
+		react(download.ReactSuccess)
 		return nil
 	}
 }

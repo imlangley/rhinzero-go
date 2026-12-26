@@ -5,14 +5,20 @@ package commands
 // draw, so both commands produce the same square iOS sticker.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/disintegration/imaging"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	ffmpeg "github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
+	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/media/quote"
 	"github.com/imlangley/rhinzero-go/internal/mention"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
@@ -49,6 +55,13 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if in.Group {
+		speaker := env.SenderJID
+		if strings.TrimSpace(text) == "" && env.Quoted != nil {
+			speaker = env.Quoted.Participant
+		}
+		in.Avatar = d.iosQuoteAvatar(ctx, speaker)
+	}
 	img, err := quote.RenderImage(in)
 	if err != nil {
 		cc.MarkMediaFailed()
@@ -63,6 +76,62 @@ func (d *Deps) iosQuoteSticker(ctx context.Context, cc *dispatch.CommandContext,
 		return mediaSendFailed(cc, "qc send", err)
 	}
 	return nil
+}
+
+const (
+	quoteAvatarWait = 1500 * time.Millisecond // a slow photo must not hold the sticker
+	quoteAvatarTTL  = time.Hour
+	quoteAvatarSide = 96
+	quoteAvatarMax  = 128 // entries, about 5 MB
+)
+
+type quoteAvatar struct {
+	img image.Image // nil: no visible photo
+	at  time.Time
+}
+
+// quoteAvatars keeps small copies of recent speakers' photos.
+type quoteAvatars struct {
+	mu sync.Mutex
+	m  map[string]quoteAvatar
+}
+
+// iosQuoteAvatar returns the speaker's profile photo, or nil to draw the
+// default person when it is hidden, missing or slow.
+func (d *Deps) iosQuoteAvatar(ctx context.Context, jid string) image.Image {
+	who, _, ok := personalTarget(jid)
+	native := groupNativeOf(d)
+	if !ok || native == nil {
+		return nil
+	}
+	c := &d.quoteAvatars
+	c.mu.Lock()
+	hit, found := c.m[who]
+	c.mu.Unlock()
+	if found && time.Since(hit.at) < quoteAvatarTTL {
+		return hit.img
+	}
+	ctx, cancel := context.WithTimeout(ctx, quoteAvatarWait)
+	defer cancel()
+	data, _, visible, err := native.ProfilePhoto(ctx, who)
+	if err != nil {
+		return nil // not cached: the next sticker may succeed
+	}
+	entry := quoteAvatar{at: time.Now()}
+	if visible {
+		photo, _, err := mediaimage.DecodeBounded(bytes.NewReader(data), int64(len(data)), 4096)
+		if err != nil {
+			return nil
+		}
+		entry.img = imaging.Fill(photo, quoteAvatarSide, quoteAvatarSide, imaging.Center, imaging.Linear)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= quoteAvatarMax {
+		c.m = make(map[string]quoteAvatar)
+	}
+	c.m[who] = entry
+	return entry.img
 }
 
 // iosQuoteInput builds the exact render input. It is separate so tests prove
@@ -150,7 +219,7 @@ func (d *Deps) iosQuoteName(ctx context.Context, env ingest.Envelope) string {
 		if ctx.Err() != nil {
 			return ""
 		}
-		if sameQuoteUser(who, env.SenderJID) || sameQuoteUser(who, env.SenderLID) {
+		if sameUserJID(who, env.SenderJID) || sameUserJID(who, env.SenderLID) {
 			if name := quoteDisplayName(who, env.PushName); name != "" {
 				return name
 			}
@@ -169,11 +238,4 @@ func (d *Deps) iosQuoteName(ctx context.Context, env ingest.Envelope) string {
 		}
 	}
 	return ""
-}
-
-// sameQuoteUser compares two personal JIDs in their canonical namespaces; an
-// empty side never matches.
-func sameQuoteUser(a, b string) bool {
-	ca := credits.CanonicalUserJID(a)
-	return ca != "" && ca == credits.CanonicalUserJID(b)
 }

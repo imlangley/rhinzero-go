@@ -400,3 +400,32 @@ func TestQCTooLongTextUsesSpacedLimit(t *testing.T) {
 		t.Fatalf("too-long copy = %q, want spaced limit", ue.Message)
 	}
 }
+
+func TestIOSQuoteAvatarCachesAndFallsBack(t *testing.T) {
+	const who = "628111111111@s.whatsapp.net"
+	photo := &fakeNative{photoData: tinyPNG(t), photoOK: true}
+	d := &Deps{GroupLister: photo}
+	for range 3 {
+		if d.iosQuoteAvatar(t.Context(), who) == nil {
+			t.Fatal("visible photo was not used")
+		}
+	}
+	if photo.photoCalls != 1 {
+		t.Fatalf("photo fetched %d times, want 1", photo.photoCalls)
+	}
+
+	hidden := &fakeNative{}
+	d = &Deps{GroupLister: hidden}
+	if first, second := d.iosQuoteAvatar(t.Context(), who), d.iosQuoteAvatar(t.Context(), who); first != nil || second != nil || hidden.photoCalls != 1 {
+		t.Fatalf("hidden photo: calls = %d, want one cached miss", hidden.photoCalls)
+	}
+
+	failing := &fakeNative{photoErr: errors.New("offline")}
+	d = &Deps{GroupLister: failing}
+	if first, second := d.iosQuoteAvatar(t.Context(), who), d.iosQuoteAvatar(t.Context(), who); first != nil || second != nil || failing.photoCalls != 2 {
+		t.Fatalf("failed fetch: calls = %d, want a retry each time", failing.photoCalls)
+	}
+	if (&Deps{}).iosQuoteAvatar(t.Context(), who) != nil {
+		t.Fatal("no transport must fall back to the default person")
+	}
+}

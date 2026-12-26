@@ -229,6 +229,16 @@ func (w *waAdapter) GroupInfo(ctx context.Context, groupJID, viewerJID string) (
 	return groupDetailFromInfo(gi, w.botJID, viewerJID), nil
 }
 
+// cachedGroupInfo is GroupInfo from the admin cache, which any group change
+// drops. It informs the AI's prompt; commands and guards read GroupInfo.
+func (w *waAdapter) cachedGroupInfo(ctx context.Context, groupJID, viewerJID string) (commands.GroupDetail, error) {
+	entry, err := w.admins.lookup(ctx, parseJID(groupJID), w.groupInfo)
+	if err != nil {
+		return commands.GroupDetail{}, err
+	}
+	return groupDetailFromInfo(entry.info, w.botJID, viewerJID), nil
+}
+
 // GroupMembers returns every participant of one group as the canonical primary
 // personal JID (device suffix stripped, non-user identities dropped, deduped,
 // bounded). Every live consumer (.tagall/.hidetag/.blacklist/AI roster/join

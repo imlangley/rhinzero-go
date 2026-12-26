@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/ai/vision"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"go.mau.fi/whatsmeow/types"
@@ -131,7 +132,7 @@ func TestSanitizePhotoFetchErrorStripsURLKeepsCause(t *testing.T) {
 	signed := "https://mmg.whatsapp.net/v/t62/x?oh=SECRETTOKEN&oe=1"
 	wrapped := &url.Error{Op: "Get", URL: signed, Err: sentinel}
 
-	sanitized := sanitizePhotoFetchError(wrapped)
+	sanitized := aitools.SanitizeURLError(wrapped)
 	if strings.Contains(sanitized.Error(), "SECRETTOKEN") || strings.Contains(sanitized.Error(), "mmg.whatsapp.net") {
 		t.Fatalf("signed URL leaked: %v", sanitized)
 	}

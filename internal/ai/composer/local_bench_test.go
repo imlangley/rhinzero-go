@@ -101,7 +101,7 @@ func localBenchTools() []ai.ToolSpec {
 		{Name: "web_fetch", Description: "fetch a page", Parameters: []byte(`{"type":"object"}`), SafeBroadly: true},
 		{Name: "time_current_time", Description: "current WIB time", Parameters: []byte(`{"type":"object"}`), SafeBroadly: true},
 		{Name: "anime_manga_lookup", Description: "anime lookup", Parameters: []byte(`{"type":"object"}`), SafeBroadly: true, MaxSuccessPerTurn: 2},
-		{Name: "action_pinterest", Description: "Pinterest search", Parameters: []byte(`{"type":"object"}`), MaxSuccessPerTurn: 1},
+		{Name: "action_image_search", Description: "image search", Parameters: []byte(`{"type":"object"}`), MaxSuccessPerTurn: 1},
 		{Name: "action_send_button", Description: "interactive buttons", Parameters: []byte(`{"type":"object"}`), MaxSuccessPerTurn: 1},
 		{Name: "action_checklist", Description: "checklist", Parameters: []byte(`{"type":"object"}`), MaxSuccessPerTurn: 1},
 	}

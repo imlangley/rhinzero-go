@@ -670,7 +670,7 @@ func broadcastRejectReplay(env ingest.Envelope, raw *waE2E.Message) error {
 		// payload.
 		return &dispatch.UsageError{Message: broadcastReplayBlocked}
 	}
-	if broadcastLeafViewOnce(inner) {
+	if store.LeafViewOnce(inner) {
 		return &dispatch.UsageError{Message: broadcastReplayBlocked}
 	}
 	if ci := broadcastLeafContextInfo(inner); ci != nil && ci.GetExpiration() > 0 {
@@ -900,19 +900,6 @@ func groupStatusSourcePreview(q *ingest.QuotedMessage, text string) *GroupStatus
 		return nil
 	}
 	return p
-}
-
-func broadcastLeafViewOnce(msg *waE2E.Message) bool {
-	switch {
-	case msg.GetImageMessage() != nil:
-		return msg.GetImageMessage().GetViewOnce()
-	case msg.GetVideoMessage() != nil:
-		return msg.GetVideoMessage().GetViewOnce()
-	case msg.GetAudioMessage() != nil:
-		return msg.GetAudioMessage().GetViewOnce()
-	default:
-		return false
-	}
 }
 
 func broadcastLeafContextInfo(msg *waE2E.Message) *waE2E.ContextInfo {

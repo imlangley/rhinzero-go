@@ -440,7 +440,7 @@ func (m *mediaToolsRegistry) downloadProviderImage(ctx context.Context, rawURL s
 	}
 	data, err := m.u.ud.fetchGet(ctx, rawURL, media.MaxMediaToolBytes, imageAcceptRe)
 	if err != nil {
-		return nil, sanitizeFetchError(err)
+		return nil, tools.SanitizeURLError(err)
 	}
 	if err := validateImageBytes(data); err != nil {
 		return nil, err
@@ -1338,7 +1338,7 @@ func boundReply(s string) (string, bool) {
 func validatePublicToolURL(ctx context.Context, lookup tools.LookupFunc, raw string) (string, error) {
 	parsed, err := tools.ValidatePublicURL(ctx, raw, lookup)
 	if err != nil {
-		return "", sanitizeFetchError(err)
+		return "", tools.SanitizeURLError(err)
 	}
 	return parsed.String(), nil
 }

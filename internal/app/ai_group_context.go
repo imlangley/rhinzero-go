@@ -47,7 +47,7 @@ func (c *groupContext) remember(env ingest.Envelope, now time.Time) {
 		return
 	}
 	line := composer.ChatLineInput{SenderJID: env.SenderJID, Name: env.PushName, Text: text,
-		MediaType: offlineMediaLabel(env.Media.Kind), IsBot: c.isBot(env.SenderJID)}
+		MediaType: env.Media.Kind.PromptLabel(), IsBot: c.isBot(env.SenderJID)}
 	if env.Quoted != nil {
 		line.QuotedSender = env.Quoted.Participant
 		if env.QuotedParticipantAlt != "" {

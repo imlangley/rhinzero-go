@@ -36,9 +36,6 @@ var (
 	ErrUsage = errors.New("tts: usage")
 	// ErrTextTooLong means the cleaned text exceeds MaxTextRunes.
 	ErrTextTooLong = errors.New("tts: text too long")
-	// ErrProviderLimit is kept as the voice-breaker failure class; the new
-	// RhinAPI path returns typed *rhinapi.Error values instead.
-	ErrProviderLimit = errors.New("tts: provider limit")
 	// ErrNotAudio means the response was not strict MP3 audio/mpeg bytes.
 	ErrNotAudio = errors.New("tts: response was not audio")
 	// ErrTooLarge means the body exceeded MaxAudioBytes.

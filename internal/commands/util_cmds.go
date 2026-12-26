@@ -651,7 +651,7 @@ func (u *utilRegistry) lyricsCmd() dispatch.HandlerFunc {
 	return func(ctx context.Context, cc *dispatch.CommandContext) error {
 		env := cc.Envelope
 		prefix := menuPrefix(env.Prefix)
-		usage := usageText("cari lirik lagu", []string{prefix + "lirik [judul lagu]"}, []string{prefix + "liriksearch", prefix + "lyrics"})
+		usage := usageText("Cari lirik lagu.", []string{prefix + "lirik <judul lagu>"}, []string{prefix + "liriksearch", prefix + "lyrics"})
 		query := strings.TrimSpace(env.RawArgs)
 		if query == "" {
 			return &dispatch.UsageError{Message: usage}

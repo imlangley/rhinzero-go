@@ -316,7 +316,7 @@ func rhinapiProfileMLBBSections(profile rhinapiResearchProfile) []rhinapiProfile
 	var summary []string
 	rhinapiProfileAddFact(&summary, "nama", rhinapiProfileText(profile.Name))
 	rhinapiProfileAddFact(&summary, "ID akun", rhinapiProfileText(profile.Username))
-	rhinapiProfileAddFact(&summary, "bio", rhinapiProfileText(rhinapiResearchRealText(profile.Bio)))
+	rhinapiProfileAddFact(&summary, "bio", rhinapiProfileText(infoClean(profile.Bio)))
 	region := rhinapiProfileStringField(f, "region_display")
 	for _, part := range []string{rhinapiProfileStringField(f, "region"), rhinapiProfileText(profile.Region)} {
 		if part == "" || strings.Contains(strings.ToLower(region), strings.ToLower(part)) {
@@ -511,7 +511,7 @@ func rhinapiProfileInstagramSections(profile rhinapiResearchProfile) []rhinapiPr
 	var summary []string
 	rhinapiProfileAddFact(&summary, "nama", rhinapiProfileText(profile.Name))
 	rhinapiProfileAddFact(&summary, "username", rhinapiProfileText(profile.Username))
-	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
+	if bio := rhinapiProfileText(infoClean(profile.Bio)); bio != "" {
 		rhinapiProfileAddFact(&summary, "bio", bio)
 	}
 	rhinapiProfileAddField(&summary, f, "category", "kategori")
@@ -605,7 +605,7 @@ func rhinapiProfileTikTokSections(profile rhinapiResearchProfile) []rhinapiProfi
 	if username == "" {
 		username = rhinapiProfileStringField(user, "handle")
 	}
-	bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio))
+	bio := rhinapiProfileText(infoClean(profile.Bio))
 	if bio == "" {
 		bio = rhinapiProfileStringField(user, "signature")
 	}
@@ -696,7 +696,7 @@ func rhinapiProfileGitHubSections(profile rhinapiResearchProfile) []rhinapiProfi
 	var summary []string
 	rhinapiProfileAddFact(&summary, "nama", rhinapiProfileText(profile.Name))
 	rhinapiProfileAddFact(&summary, "username", rhinapiProfileText(profile.Username))
-	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
+	if bio := rhinapiProfileText(infoClean(profile.Bio)); bio != "" {
 		rhinapiProfileAddFact(&summary, "bio", bio)
 	}
 	rhinapiProfileAddFact(&summary, "pengikut", uiMetric(rhinapiProfileText(string(profile.Followers))))
@@ -774,7 +774,7 @@ func rhinapiProfileSocialSummary(profile rhinapiResearchProfile, nameFallback, u
 	}
 	rhinapiProfileAddFact(&rows, "nama", name)
 	rhinapiProfileAddFact(&rows, "username", username)
-	if bio := rhinapiProfileText(rhinapiResearchRealText(profile.Bio)); bio != "" {
+	if bio := rhinapiProfileText(infoClean(profile.Bio)); bio != "" {
 		rhinapiProfileAddFact(&rows, "bio", bio)
 	}
 	rhinapiProfileAddFact(&rows, "verifikasi", profileVerification(rhinapiProfileText(string(profile.Verified))))

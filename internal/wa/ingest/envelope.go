@@ -206,7 +206,7 @@ func bareURL(token string) (string, bool) {
 		return "", false
 	}
 	if i := strings.LastIndexByte(host, ':'); i >= 0 {
-		if !allDigits(host[i+1:]) {
+		if !AllDigits(host[i+1:]) {
 			return "", false
 		}
 		host = host[:i]
@@ -246,7 +246,8 @@ func bareURL(token string) (string, bool) {
 	return "https://" + s, true
 }
 
-func allDigits(s string) bool {
+// AllDigits reports whether s is a non-empty run of ASCII digits.
+func AllDigits(s string) bool {
 	if s == "" {
 		return false
 	}
@@ -587,4 +588,21 @@ func altForParticipant(participant string, info types.MessageInfo) string {
 		}
 	}
 	return ""
+}
+
+// TypedText is the sender's own typed text: the arguments of a command,
+// otherwise the plain message. Quoted, document and transcript text is left out,
+// so it can never grant consent.
+func (e Envelope) TypedText() string {
+	if strings.TrimSpace(e.Command) != "" {
+		return strings.TrimSpace(e.RawArgs)
+	}
+	return strings.TrimSpace(e.RawText)
+}
+
+// JIDUserPart returns the part before the @ for display; it never proves
+// identity. Text without an @ is returned unchanged.
+func JIDUserPart(jid string) string {
+	user, _, _ := strings.Cut(jid, "@")
+	return user
 }

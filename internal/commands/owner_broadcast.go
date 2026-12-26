@@ -193,14 +193,6 @@ func (dp *Deps) PlanBroadcast(ctx context.Context, req BroadcastRequest) (*Broad
 // Targets counts the groups that will get it.
 func (b *Broadcast) Targets() int { return len(b.sess.targets) }
 
-// Large says the send needs a stronger confirmation.
-func (b *Broadcast) Large() bool { return len(b.sess.targets) > broadcastLargeConfirm }
-
-// Estimate is the expected duration at the normal pace.
-func (b *Broadcast) Estimate() time.Duration {
-	return time.Duration(len(b.sess.targets)) * (broadcastDelayMin + broadcastDelayMax) / 2
-}
-
 // upload turns the picture or video into one leaf every chat gets.
 func (b *Broadcast) upload(ctx context.Context) error {
 	if b.sess.draft.kind != broadcastDraftMedia || b.sess.draft.leaf != nil {

@@ -108,17 +108,16 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 	}
 	if prep != nil {
 		mediaCtx := ai.WithArtifactBatch(ctx)
-		for i := range prepared {
-			if len(prepared[i].MediaURLs) == 0 {
-				if prepared[i].mediaOnly {
-					return false, nil
-				}
-				continue
+		for _, card := range prepared {
+			if len(card.MediaURLs) == 0 && card.mediaOnly {
+				return false, nil
 			}
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
+		}
+		inParallel(mediaCtx, mediaWorkers, len(prepared), func(mediaCtx context.Context, i int) {
 			for _, rawURL := range prepared[i].MediaURLs {
+				if mediaCtx.Err() != nil {
+					return
+				}
 				mediaURL, err := rhinapiResearchPublicURL(rawURL)
 				if err != nil || mediaURL == "" {
 					continue
@@ -138,15 +137,10 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 					continue
 				}
 				prepared[i].image = leaf.GetImageMessage()
-				break
+				return
 			}
-		}
-		for i := range prepared {
-			if prepared[i].mediaOnly || prepared[i].image != nil {
-				continue
-			}
-			if err := ctx.Err(); err != nil {
-				return false, err
+			if prepared[i].mediaOnly || mediaCtx.Err() != nil {
+				return
 			}
 			brand := deps.botDisplayName()
 			panelTitle := prepared[i].Title
@@ -156,14 +150,17 @@ func rhinapiSendCardCarousel(ctx context.Context, cc *dispatch.CommandContext, d
 			}
 			header, titleDrawn, err := rhinapiCardPanelJPEG(heading, panelTitle, []string{brand}, prepared[i].Body)
 			if err != nil {
-				return false, nil
+				return
 			}
 			leaf, err := prep.PrepareMediaLeaf(mediaCtx, "image", header)
 			if err != nil || leaf == nil || leaf.GetImageMessage() == nil {
-				return false, nil
+				return
 			}
 			prepared[i].image = leaf.GetImageMessage()
 			prepared[i].generatedHeader = titleDrawn
+		})
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 	}
 

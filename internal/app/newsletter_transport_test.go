@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	aitools "github.com/imlangley/rhinzero-go/internal/ai/tools"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -173,7 +174,7 @@ func TestSanitizeNewsletterErrorStripsURLKeepsCause(t *testing.T) {
 	signed := "https://whatsapp.com/channel/SECRETINVITE?token=SECRETTOKEN"
 	wrapped := &url.Error{Op: "Get", URL: signed, Err: sentinel}
 
-	sanitized := sanitizeNewsletterError(wrapped)
+	sanitized := aitools.SanitizeURLError(wrapped)
 	if strings.Contains(sanitized.Error(), "SECRETTOKEN") || strings.Contains(sanitized.Error(), "SECRETINVITE") {
 		t.Fatalf("URL leaked: %v", sanitized)
 	}

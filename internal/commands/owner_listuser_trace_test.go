@@ -319,7 +319,7 @@ func TestListUserRoleCreditsIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.reply(ownerEnv("listuser"))
-	for _, want := range []string{"*Paket*: pro", "*Isi ulang*: 77", "*XP*: 9", "· Diblokir"} {
+	for _, want := range []string{"*Paket*: Pro", "*Isi ulang*: 77", "*XP*: 9", "· Diblokir"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("owner list lost %q: %q", want, out)
 		}

@@ -13,12 +13,8 @@
 // decoded one at a time and spilled to PNG files, so peak memory stays at a
 // single frame regardless of clip length.
 //
-// Supported animated-WebP subset: whole-canvas frames only (offset 0,0 and the
-// frame size equal to the VP8X canvas) with blend=0/dispose=0. Any partial
-// frame, or the alpha-blend/dispose flags that need the previous canvas, is
-// rejected with an error rather than rendered standalone (which would show a
-// transparent gap). That matches WhatsApp stickers and ffmpeg's libwebp output;
-// a container outside the subset fails honestly instead of half-converting.
+// Frames may store only the changed area: each one is composed onto the canvas
+// with its blend and dispose flags, as the WebP container spec defines.
 package ffmpeg
 
 import (
@@ -43,6 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/disintegration/imaging"
 	"github.com/imlangley/rhinzero-go/internal/media"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 	"github.com/imlangley/rhinzero-go/internal/proctree"
@@ -334,6 +331,10 @@ func convertStill(ctx context.Context, src []byte, target Format) ([]byte, error
 		// pixels do not turn into the decoder's arbitrary backdrop.
 		encErr = jpeg.Encode(w, flattenOnWhite(img), &jpeg.Options{Quality: 90})
 	} else {
+		switch img.(type) {
+		case *image.YCbCr, *image.NYCbCrA:
+			img = imaging.Clone(img) // or png writes these 8-bit photos as 16-bit files twice the size
+		}
 		encErr = png.Encode(w, img)
 	}
 	if encErr != nil {
@@ -935,20 +936,18 @@ func isAnimatedWebP(src []byte) bool {
 }
 
 // walkAnimatedWebPFrames decodes each ANMF frame one at a time and hands it to
-// fn with its index and display delay in milliseconds.
-//
-// Frames that sit on a partial canvas (offset or a size below the VP8X canvas)
-// are rejected: this demux only reconstructs whole-canvas frames, and rendering
-// an offset/blended frame standalone would silently drop content. It also
-// refuses the blend/dispose flags, which need the previous canvas to composite.
-// WhatsApp stickers (and ffmpeg's libwebp output) write whole-canvas frames, so
-// the supported fixture passes; anything else is an honest error, not a gap.
+// fn with its index and display delay in milliseconds. The frame is the shared
+// canvas: fn must finish with it before returning, or stop the walk.
 func walkAnimatedWebPFrames(ctx context.Context, src []byte, fn func(index, delayMS int, frame image.Image) error) error {
 	end, ok := riffEnd(src)
 	if !ok {
 		return errors.New("ffmpeg: animated webp container is truncated")
 	}
 	canvasW, canvasH := webPCanvasSize(src)
+	if canvasW > maxConvertDimension || canvasH > maxConvertDimension {
+		return fmt.Errorf("ffmpeg: animated webp canvas is %dx%d, over the %dpx cap", canvasW, canvasH, maxConvertDimension)
+	}
+	canvas := image.NewNRGBA(image.Rect(0, 0, canvasW, canvasH))
 	off := 12
 	index := 0
 	for off+8 <= end {
@@ -971,24 +970,36 @@ func walkAnimatedWebPFrames(ctx context.Context, src []byte, fn func(index, dela
 				return errors.New("ffmpeg: animated webp frame header is truncated")
 			}
 			payload := src[start : start+size]
-			if flags := payload[15]; flags != 0 {
-				return fmt.Errorf("ffmpeg: animated webp frame %d uses blend/dispose flags this demux does not compose", index)
-			}
 			x := int(readUint24(payload[0:3])) * 2
 			y := int(readUint24(payload[3:6])) * 2
 			frameW := int(readUint24(payload[6:9])) + 1
 			frameH := int(readUint24(payload[9:12])) + 1
-			if x != 0 || y != 0 || frameW != canvasW || frameH != canvasH {
-				return fmt.Errorf("ffmpeg: animated webp frame %d is a %dx%d sub-frame at (%d,%d) of a %dx%d canvas; partial frames are not composed",
-					index, frameW, frameH, x, y, canvasW, canvasH)
+			area := image.Rect(x, y, x+frameW, y+frameH)
+			if !area.In(canvas.Bounds()) {
+				return fmt.Errorf("ffmpeg: animated webp frame %d %v is outside the %dx%d canvas", index, area, canvasW, canvasH)
 			}
 			delayMS := int(readUint24(payload[12:15]))
 			frame, err := decodeWebPFrame(payload[16:], frameW, frameH)
 			if err != nil {
 				return fmt.Errorf("ffmpeg: animated webp frame %d: %w", index, err)
 			}
-			if err := fn(index, delayMS, frame); err != nil {
+			if frame.Bounds().Size() != area.Size() {
+				return fmt.Errorf("ffmpeg: animated webp frame %d is %v, its header says %v", index, frame.Bounds().Size(), area.Size())
+			}
+			opaque, ok := frame.(interface{ Opaque() bool })
+			switch replaces := payload[15]&2 != 0 || ok && opaque.Opaque(); {
+			case replaces && area == canvas.Bounds():
+				canvas = imaging.Clone(frame) // same pixels as draw.Src, without its per-pixel path
+			case replaces:
+				draw.Draw(canvas, area, frame, frame.Bounds().Min, draw.Src)
+			default:
+				draw.Draw(canvas, area, frame, frame.Bounds().Min, draw.Over)
+			}
+			if err := fn(index, delayMS, canvas); err != nil {
 				return err
+			}
+			if payload[15]&1 != 0 {
+				draw.Draw(canvas, area, image.Transparent, image.Point{}, draw.Src)
 			}
 			index++
 		}
@@ -1085,16 +1096,26 @@ func frameChunks(payload []byte) ([]byte, bool, error) {
 
 // writeAnimatedWebPFrames spills every frame to dir as PNG and reports the
 // frame count plus the average display delay (0 when the container omits it).
-// The cumulative PNG bytes are bounded so a long clip cannot fill the temp dir.
+// The cumulative PNG bytes are bounded so a long clip cannot fill the temp dir;
+// a clip too big for fast compression gets a second pass at the default level.
 func writeAnimatedWebPFrames(ctx context.Context, src []byte, dir string) (int, int, error) {
+	frames, delayMS, err := spillAnimatedWebPFrames(ctx, src, dir, png.BestSpeed)
+	if errors.Is(err, errOutputCap) {
+		return spillAnimatedWebPFrames(ctx, src, dir, png.DefaultCompression)
+	}
+	return frames, delayMS, err
+}
+
+func spillAnimatedWebPFrames(ctx context.Context, src []byte, dir string, level png.CompressionLevel) (int, int, error) {
+	enc := png.Encoder{CompressionLevel: level}
 	count := 0
 	totalDelay := 0
 	written := 0
 	err := walkAnimatedWebPFrames(ctx, src, func(index, delayMS int, frame image.Image) error {
 		w := &limitWriter{limit: maxAnimatedTempBytes - written}
-		if err := png.Encode(w, frame); err != nil {
+		if err := enc.Encode(w, frame); err != nil {
 			if errors.Is(err, errOutputCap) {
-				return fmt.Errorf("ffmpeg: animated webp frames exceed the %d byte temp budget", maxAnimatedTempBytes)
+				return fmt.Errorf("ffmpeg: animated webp frames exceed the %d byte temp budget: %w", maxAnimatedTempBytes, errOutputCap)
 			}
 			return fmt.Errorf("ffmpeg: encode frame %d: %w", index, err)
 		}

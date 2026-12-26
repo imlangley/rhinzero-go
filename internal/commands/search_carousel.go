@@ -9,13 +9,14 @@ package commands
 import (
 	"context"
 	"fmt"
-	"github.com/imlangley/rhinzero-go/internal/ai"
 	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
+	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/config"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
 	"github.com/imlangley/rhinzero-go/internal/download"
@@ -137,23 +138,41 @@ func (sc *searchCmds) sendBatchAsCarousel(ctx context.Context, cc *dispatch.Comm
 		get, stop = sc.prefetchImages(ctx, results)
 		defer stop()
 	}
-	for i, result := range results {
-		if len(built) >= limit {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			return len(built), consumed, true, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+len(built)+1, err)
-		}
-		consumed = i + 1
-		p := get(i)
-		if p.err != nil {
-			skipped++
-			if firstErr == nil {
-				firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, p.err)
+	type upload struct {
+		index int
+		still []byte
+		leaf  *waE2E.Message
+		err   error
+	}
+	var round []upload // uploaded together, then read in order
+	for len(built) < limit {
+		if len(round) == 0 {
+			for consumed < len(results) && len(round) < min(mediaWorkers, limit-len(built)) {
+				if err := ctx.Err(); err != nil {
+					return len(built), consumed, true, fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+len(built)+1, err)
+				}
+				i := consumed
+				consumed++
+				p := get(i)
+				if p.err != nil {
+					skipped++
+					if firstErr == nil {
+						firstErr = fmt.Errorf("carousel siapkan gambar %d: %w", indexBase+i+1, p.err)
+					}
+					continue
+				}
+				round = append(round, upload{index: i, still: p.still})
 			}
-			continue
+			if len(round) == 0 {
+				break
+			}
+			inParallel(ctx, mediaWorkers, len(round), func(ctx context.Context, k int) {
+				round[k].leaf, round[k].err = prep.PrepareMediaLeaf(ctx, "image", round[k].still)
+			})
 		}
-		leaf, err := prep.PrepareMediaLeaf(ctx, "image", p.still)
+		i, leaf, err := round[0].index, round[0].leaf, round[0].err
+		result := results[i]
+		round = round[1:]
 		if err != nil {
 			skipped++
 			if firstErr == nil {
@@ -245,40 +264,27 @@ func (d *Deps) sendGalleryItemsAsCarousel(ctx context.Context, chatJID, quotedID
 	if !ok {
 		return false, nil
 	}
-	cards := make([]interactive.CarouselCard, 0, len(items))
-	for i, item := range items {
-		card := interactive.CarouselCard{
-			Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(item.kind), i+1, len(items)),
-			Footer: galleryPlatformLabel(platform),
+	workers := mediaWorkers
+	for _, item := range items {
+		info, err := os.Stat(item.path)
+		if item.kind != wa.MediaKindImage || err != nil || info.Size() > galleryParallelBytes {
+			workers = 1
 		}
-		switch item.kind {
-		case wa.MediaKindImage:
-			data, err := downloadItemImageData(item)
-			if err != nil {
-				return false, nil
-			}
-			leaf, err := prep.PrepareMediaLeaf(ctx, "image", data)
-			if err != nil || leaf.GetImageMessage() == nil {
-				return false, nil
-			}
-			card.ImageLeaf = leaf.GetImageMessage()
-		case wa.MediaKindVideo:
-			data, err := downloadItemVideoData(item)
-			if err != nil {
-				return false, nil
-			}
-			// No data cache here: PrepareMediaLeaf already uploaded the leaf, so
-			// the bytes drop; a pre-send fallback re-reads one path at a time
-			// instead of pinning the whole batch (10 videos ≈ 1 GB in RAM).
-			leaf, err := prep.PrepareMediaLeaf(ctx, "video", data)
-			if err != nil || leaf.GetVideoMessage() == nil {
-				return false, nil
-			}
-			card.VideoLeaf = leaf.GetVideoMessage()
-		default:
-			return false, nil
+	}
+	cards := make([]interactive.CarouselCard, len(items))
+	var failed atomic.Bool
+	inParallel(ctx, workers, len(items), func(ctx context.Context, i int) {
+		if failed.Load() {
+			return
 		}
-		cards = append(cards, card)
+		card, ok := galleryCard(ctx, prep, items[i], i, len(items), platform)
+		if !ok {
+			failed.Store(true)
+		}
+		cards[i] = card
+	})
+	if failed.Load() {
+		return false, nil
 	}
 	msg, err := interactive.BuildCarousel("Galeri", caption, "", cards)
 	if err != nil {
@@ -298,18 +304,51 @@ func (d *Deps) sendGalleryItemsAsCarousel(ctx context.Context, chatJID, quotedID
 	return true, nil
 }
 
+// galleryParallelBytes keeps videos and big photos one at a time in RAM.
+const galleryParallelBytes = 4 << 20
+
+// galleryCard uploads one gallery item and labels its slide.
+func galleryCard(ctx context.Context, prep menuHeaderPreparer, item downloadItem, i, total int, platform download.Platform) (interactive.CarouselCard, bool) {
+	card := interactive.CarouselCard{
+		Body:   fmt.Sprintf("%s %d/%d", galleryKindLabel(item.kind), i+1, total),
+		Footer: downloadPlatformTitle(platform),
+	}
+	switch item.kind {
+	case wa.MediaKindImage:
+		data, err := downloadItemImageData(item)
+		if err != nil {
+			return card, false
+		}
+		leaf, err := prep.PrepareMediaLeaf(ctx, "image", data)
+		if err != nil || leaf.GetImageMessage() == nil {
+			return card, false
+		}
+		card.ImageLeaf = leaf.GetImageMessage()
+	case wa.MediaKindVideo:
+		data, err := downloadItemVideoData(item)
+		if err != nil {
+			return card, false
+		}
+		// No data cache here: PrepareMediaLeaf already uploaded the leaf, so
+		// the bytes drop; a pre-send fallback re-reads one path at a time
+		// instead of pinning the whole batch (10 videos ≈ 1 GB in RAM).
+		leaf, err := prep.PrepareMediaLeaf(ctx, "video", data)
+		if err != nil || leaf.GetVideoMessage() == nil {
+			return card, false
+		}
+		card.VideoLeaf = leaf.GetVideoMessage()
+	default:
+		return card, false
+	}
+	return card, true
+}
+
 // galleryKindLabel names a card's media kind without leaking a filename.
 func galleryKindLabel(kind wa.MediaKind) string {
 	if kind == wa.MediaKindVideo {
 		return "Video"
 	}
 	return "Foto"
-}
-
-// galleryPlatformLabel titles the card footer; an unknown platform still gets a
-// human label instead of an empty footer.
-func galleryPlatformLabel(platform download.Platform) string {
-	return downloadPlatformTitle(platform)
 }
 
 // carouselQuoteContextInfo returns the quote for the inbound command leaf the

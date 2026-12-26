@@ -369,6 +369,22 @@ type artifactBatch struct {
 	bytes int
 }
 
+// ForkArtifactBatch gives n parallel preparations a batch each; join then adds
+// them to ctx's own batch in index order, whatever order they finished in.
+func ForkArtifactBatch(ctx context.Context, n int) (forks []context.Context, join func()) {
+	forks = make([]context.Context, n)
+	for i := range forks {
+		forks[i] = WithArtifactBatch(ctx)
+	}
+	return forks, func() {
+		for _, fork := range forks {
+			for _, art := range fork.Value(artifactBatchKey{}).(*artifactBatch).media {
+				StageArtifactMedia(ctx, art.Kind, art.Bytes, art.Mime)
+			}
+		}
+	}
+}
+
 func StageArtifactMedia(ctx context.Context, kind ArtifactKind, data []byte, mime string) {
 	batch, ok := ctx.Value(artifactBatchKey{}).(*artifactBatch)
 	if !ok || !ArtifactCaptureAllowed(ctx, kind) || len(data) == 0 || batch.bytes+len(data) > MaxTurnArtifactBytes {
