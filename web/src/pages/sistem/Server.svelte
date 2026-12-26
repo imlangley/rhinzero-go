@@ -1,6 +1,7 @@
 <script lang="ts">
   import { act } from '../../lib/actions.svelte.ts';
   import { send } from '../../lib/api.ts';
+  import { number } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import type { EnvSetting } from '../../lib/types.ts';
   import Load from '../../ui/Load.svelte';
@@ -60,7 +61,7 @@
 
 {#if item}
   <Sheet title={item.name} label="Simpan" done="Tersimpan, berlaku setelah restart." bind:open={editing} ready={String(value ?? '').trim() !== ''} run={(o) => save(item!, String(value).trim())(o)} onsaved={page.reload}>
-    <label class="flex flex-col gap-1.5">{item.rule?.options ? 'Pilihan' : item.rule?.max ? `Angka ${item.rule.min ?? 0} sampai ${item.rule.max}` : 'Nama model'}
+    <label class="flex flex-col gap-1.5">{item.rule?.options ? 'Pilihan' : item.rule?.max ? `Angka ${number(item.rule.min ?? 0)} sampai ${number(item.rule.max)}` : 'Nama model'}
       {#if item.rule?.options}<select class="field" bind:value>{#each item.rule.options as o (o)}<option value={o}>{({ true: 'Nyala', false: 'Mati', 1: 'Nyala', 0: 'Mati' } as Record<string, string>)[o] ?? o}</option>{/each}</select>
       {:else if item.rule?.max}<input class="field num" type="number" inputmode="numeric" min={item.rule.min ?? 0} max={item.rule.max} step="1" bind:value />
       {:else}<input class="field font-mono" bind:value maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false" />{/if}</label>

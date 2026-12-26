@@ -17,13 +17,13 @@
     await onsaved();
   }
   async function drop(s: Schedule) {
-    await act({ title: `Hapus jadwal ${actions[s.action].toLowerCase()} pukul ${s.time}?`, label: 'Hapus jadwal', danger: true, done: 'Jadwal dihapus.', run: (o) => send('DELETE', `${path}/schedules/${s.id}`, undefined, o) });
+    await act({ title: `Hapus jadwal ${actions[s.action].toLowerCase()} pukul ${s.time.replace(':', '.')}?`, label: 'Hapus jadwal', danger: true, done: 'Jadwal dihapus.', run: (o) => send('DELETE', `${path}/schedules/${s.id}`, undefined, o) });
     await onsaved();
   }
 </script>
 
 {#if list.length}
-  <ul class="rows num">{#each list as s (s.id)}<li class="row flex-wrap"><span class="min-w-0 grow basis-60"><span class="font-medium">{actions[s.action]}</span> {kinds[s.kind]} pukul {s.time}
+  <ul class="rows num">{#each list as s (s.id)}<li class="row flex-wrap"><span class="min-w-0 grow basis-60"><span class="font-medium">{actions[s.action]}</span> {kinds[s.kind]} pukul {s.time.replace(':', '.')}
     <span class="block truncate text-soft">{s.paused ? 'Sedang dijeda' : `Berikutnya ${when(s.nextAt)}`}{s.zone !== 'Asia/Jakarta' ? `, zona ${s.zone}` : ''}{s.message ? `. ${s.message}` : ''}</span></span>
     {#if s.error}<span class="tag tag-warn">pernah gagal</span>{/if}<span class="flex gap-2"><button class="btn" onclick={() => pause(s)}>{s.paused ? 'Lanjutkan' : 'Jeda'}</button><button class="btn" onclick={() => drop(s)}>Hapus</button></span></li>{/each}</ul>
 {:else}<p class="note">Belum ada jadwal di grup ini.</p>{/if}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytes, dayName, initials, span, took, when } from './format.ts';
+import { bytes, dayName, initials, siteName, span, took, when } from './format.ts';
 
 test('times follow WIB, not the device', () => {
   const now = Date.UTC(2026, 11, 25, 18, 0); // 01.00 WIB on the 26th
@@ -28,4 +28,8 @@ test('chat days and avatar letters', () => {
   assert.equal(initials('Dewi Lestari Ayu'), 'DL');
   assert.equal(initials('🔥 sari'), 'S');
   assert.equal(initials('🔥'), '');
+});
+
+test('site names', () => {
+  assert.deepEqual(['tiktok', 'youtube', 'instagram', 'x'].map(siteName), ['TikTok', 'YouTube', 'Instagram', 'X']);
 });

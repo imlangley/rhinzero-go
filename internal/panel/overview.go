@@ -203,7 +203,7 @@ func (s *Server) attention(ctx context.Context, o overview) ([]Attention, error)
 	}
 	for _, f := range s.cookieFiles() {
 		if age := time.Since(f.changed); age > maxCookieAge {
-			add("cookie."+f.name, "warn", fmt.Sprintf("Cookie %s sudah lama tidak diganti", strings.TrimSuffix(f.name, "-cookies")), "/sistem/unduhan", "Lihat unduhan", f.changed.UnixMilli())
+			add("cookie."+f.name, "warn", fmt.Sprintf("Cookie %s sudah lama tidak diganti", cookieSites.Replace(f.name)), "/sistem/unduhan", "Lihat unduhan", f.changed.UnixMilli())
 		}
 	}
 	if s.unclean {
@@ -219,6 +219,10 @@ type cookieFile struct {
 }
 
 // cookieFiles lists the cookie exports by name and age; it never opens them.
+// cookieSites turns a cookie file name into the site it belongs to.
+var cookieSites = strings.NewReplacer("cookies-active", "semua situs", "-cookies", "", "cookies", "semua situs",
+	"tiktok", "TikTok", "youtube", "YouTube", "instagram", "Instagram", "facebook", "Facebook", "reddit", "Reddit", "pinterest", "Pinterest", "x-cookies", "X")
+
 func (s *Server) cookieFiles() []cookieFile {
 	entries, err := os.ReadDir(filepath.Join(s.opts.Root, ".cookies"))
 	if err != nil {

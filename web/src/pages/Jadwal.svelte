@@ -18,7 +18,7 @@
     await agenda.reload();
   }
   async function drop(s: Job) {
-    await act({ title: `Hapus jadwal di ${s.group}?`, detail: `${actions[s.action]} ${kinds[s.kind]} pukul ${s.time}.`, label: 'Hapus jadwal', danger: true, done: 'Jadwal dihapus.', run: (o) => send('DELETE', `/groups/${s.groupId}/schedules/${s.id}`, undefined, o) });
+    await act({ title: `Hapus jadwal di ${s.group}?`, detail: `${actions[s.action]} ${kinds[s.kind]} pukul ${s.time.replace(':', '.')}.`, label: 'Hapus jadwal', danger: true, done: 'Jadwal dihapus.', run: (o) => send('DELETE', `/groups/${s.groupId}/schedules/${s.id}`, undefined, o) });
     await agenda.reload();
   }
   async function cancel(r: Agenda['reminders'][number]) {
@@ -36,7 +36,7 @@
           {#snippet children(a)}
             {#if a.schedules.length}
               <ul class="rows num">{#each a.schedules as s (s.id)}<li class="row flex-wrap">
-                <span class="min-w-0 grow basis-60"><a class="block truncate font-medium text-accent" href="/grup/{s.groupId}?bagian=jadwal">{s.group}</a><span class="block text-soft">{actions[s.action]} {kinds[s.kind]} pukul {s.time}. {s.paused ? 'Sedang dijeda' : `Berikutnya ${when(s.nextAt)}`}</span></span>
+                <span class="min-w-0 grow basis-60"><a class="block truncate font-medium text-accent" href="/grup/{s.groupId}?bagian=jadwal">{s.group}</a><span class="block text-soft">{actions[s.action]} {kinds[s.kind]} pukul {s.time.replace(':', '.')}. {s.paused ? 'Sedang dijeda' : `Berikutnya ${when(s.nextAt)}`}</span></span>
                 {#if s.error}<span class="tag tag-warn">pernah gagal</span>{/if}
                 <span class="flex gap-2"><button class="btn" onclick={() => pause(s)}>{s.paused ? 'Lanjutkan' : 'Jeda'}</button><button class="btn" onclick={() => drop(s)}>Hapus</button></span></li>{/each}</ul>
             {:else}<p class="note">Belum ada jadwal grup. Buat dari halaman grupnya.</p>{/if}

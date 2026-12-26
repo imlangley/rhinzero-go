@@ -135,9 +135,6 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// Handler is the full panel handler, for tests and Start.
-func (s *Server) Handler() http.Handler { return s.handler }
-
 // Stats receives the bot's finished commands.
 func (s *Server) Stats() *Recorder { return s.stats }
 

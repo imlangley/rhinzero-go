@@ -65,7 +65,7 @@ func TestDemoServer(t *testing.T) {
 	srv := &http.Server{Addr: "127.0.0.1:4180", ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = testHost
 		r.Header.Set(userHeader, testUser)
-		c.s.Handler().ServeHTTP(w, r)
+		c.s.handler.ServeHTTP(w, r)
 	})}
 	time.AfterFunc(length, func() { _ = srv.Close() })
 	t.Log(srv.ListenAndServe())

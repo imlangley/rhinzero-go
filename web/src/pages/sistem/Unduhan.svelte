@@ -1,7 +1,7 @@
 <script lang="ts">
   import { act } from '../../lib/actions.svelte.ts';
   import { send } from '../../lib/api.ts';
-  import { number, span, took, when } from '../../lib/format.ts';
+  import { number, siteName, span, took, when } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import type { Downloads } from '../../lib/types.ts';
   import FileButton from '../../ui/FileButton.svelte';
@@ -20,7 +20,7 @@
     }
     return [...all.values()].sort((a, b) => b.count - a.count);
   });
-  const site = (file: string) => ({ 'cookies-active.txt': 'Semua situs (aktif)', 'cookies.txt': 'Semua situs' })[file] ?? file.replace('-cookies.txt', '');
+  const site = (file: string) => ({ 'cookies-active.txt': 'Semua situs (aktif)', 'cookies.txt': 'Semua situs' })[file] ?? siteName(file.replace('-cookies.txt', ''));
 
   async function update(name: string) {
     let text = '';
@@ -62,7 +62,7 @@
         {#if sites.length}
           <ul class="rows num">
             {#each sites as s (s.name)}
-              <li class="row"><span class="min-w-0 grow"><span class="block capitalize">{s.name}</span><span class="block text-soft">{number(s.count)} tautan, rata-rata {took(Math.round(s.ms / s.count))}</span></span>
+              <li class="row"><span class="min-w-0 grow"><span class="block">{siteName(s.name)}</span><span class="block text-soft">{number(s.count)} tautan, rata-rata {took(Math.round(s.ms / s.count))}</span></span>
                 <span class="text-right {s.failed / s.count > 0.3 ? 'font-semibold text-bad' : ''}">{Math.round((1 - s.failed / s.count) * 100)}% berhasil<span class="block font-normal text-soft">{number(s.failed)} gagal</span></span></li>
             {/each}
           </ul>
@@ -74,7 +74,7 @@
         <p class="mb-3 text-soft">Pakai ekspor format Netscape (cookies.txt). Isinya tidak pernah ditampilkan.</p>
         <ul class="rows num">
           {#each d.cookies as c (c.name)}
-            <li class="row flex-wrap"><span class="min-w-0 grow basis-40"><span class="block capitalize">{site(c.name)}</span><span class="block text-soft">{#if c.exists}{number(c.rows)} baris, <span class={Date.now() - c.changed > month ? 'text-warn' : ''}>umur {span(Date.now() - c.changed)}</span>{:else}Belum ada{/if}</span></span>
+            <li class="row flex-wrap"><span class="min-w-0 grow basis-40"><span class="block">{site(c.name)}</span><span class="block text-soft">{#if c.exists}{number(c.rows)} baris, <span class={Date.now() - c.changed > month ? 'text-warn' : ''}>umur {span(Date.now() - c.changed)}</span>{:else}Belum ada{/if}</span></span>
               <FileButton label={c.exists ? 'Ganti' : 'Unggah'} accept=".txt,text/plain" onfile={(form, file) => replace(c.name, form, file)} />
               {#if c.exists}<button class="btn btn-bad" onclick={() => drop(c.name)}>Hapus</button>{/if}</li>
           {/each}

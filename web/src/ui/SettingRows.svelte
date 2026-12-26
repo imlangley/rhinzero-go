@@ -1,6 +1,7 @@
 <script lang="ts">
   import { act } from '../lib/actions.svelte.ts';
   import { send } from '../lib/api.ts';
+  import { number } from '../lib/format.ts';
   import type { Resource } from '../lib/resource.svelte.ts';
   import type { Setting, Settings } from '../lib/types.ts';
 
@@ -34,7 +35,7 @@
 <ul class="rows">
   {#each list as s (s.key)}
     <li class="row flex-wrap gap-y-2" id="setelan-{s.key}">
-      <label class="min-w-0 grow basis-52" for="s-{s.key}"><span class="block">{s.label}</span>{#if s.hint || s.default}<span class="block text-soft">{s.hint}{#if s.kind === 'number' && s.min && s.default}. {s.min} sampai {s.max}, kosong berarti {s.default.toLowerCase()}{/if}</span>{/if}</label>
+      <label class="min-w-0 grow basis-52" for="s-{s.key}"><span class="block">{s.label}</span>{#if s.hint || s.default}<span class="block text-soft">{s.hint}{#if s.kind === 'number' && s.min && s.max && s.default}. {number(s.min)} sampai {number(s.max)}, kosong berarti {s.default.toLowerCase()}{/if}</span>{/if}</label>
       {#if s.kind === 'toggle'}
         <input id="s-{s.key}" class="switch" type="checkbox" role="switch" checked={s.value === 'on'} onchange={(e) => toggle(s, e.currentTarget)} />
       {:else if s.kind === 'choice'}

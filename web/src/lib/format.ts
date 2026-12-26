@@ -57,3 +57,6 @@ export function dayName(ms: number, now = Date.now()): string {
 /** Up to two first letters for an avatar, "" when the name has none. */
 export const initials = (name: string) =>
   name.split(/\s+/).map((w) => /[\p{L}\p{N}]/u.exec(w)?.[0] ?? '').join('').replace(/^(.)(.).*$/u, '$1$2').toUpperCase();
+
+/** A site the way it writes its own name: "TikTok", "YouTube". */
+export const siteName = (s: string) => ({ tiktok: 'TikTok', youtube: 'YouTube' })[s] ?? s.replace(/^./, (c) => c.toUpperCase());

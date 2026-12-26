@@ -90,7 +90,7 @@ func TestLoadLimits(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = testHost // stands in for Tailscale Serve
 		r.Header.Set(userHeader, testUser)
-		c.s.Handler().ServeHTTP(w, r)
+		c.s.handler.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
 	get := func(ctx context.Context, path string) (*http.Response, error) {

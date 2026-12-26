@@ -4,6 +4,7 @@
   import { number, when } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import { param } from '../../lib/router.svelte.ts';
+  import { near } from '../../lib/seen.ts';
   import type { AiChat } from '../../lib/types.ts';
   import Load from '../../ui/Load.svelte';
   import Page from '../../ui/Page.svelte';
@@ -11,6 +12,7 @@
 
   type Chats = { list: AiChat[]; total: number };
   const path = (offset = 0) => '/ai/chats' + query({ kind: param('jenis'), offset: offset || undefined });
+  let busy = $state(false);
   const chats = resource<Chats>(() => path());
 
   async function reset(c: AiChat) {
@@ -18,7 +20,8 @@
   }
   async function more() {
     const now = chats.data;
-    if (!now) return;
+    if (!now || busy) return;
+    busy = true;
     try {
       const next = await get<Chats>(path(now.list.length));
       const known = new Set(now.list.map((c) => c.id));
@@ -26,7 +29,9 @@
     } catch (err) {
       toast(say(err), { bad: true });
     }
+    busy = false;
   }
+  const atEnd = near(more);
 </script>
 
 <Page title="Ingatan AI per chat" back="/ai" lead="Ukurannya saja. Membuka isinya dicatat di Catatan perubahan.">
@@ -38,7 +43,7 @@
         <ul class="rows num">{#each page.list as c (c.id)}
           <li class="row flex-wrap gap-y-1"><a class="min-w-0 grow basis-56 text-ink no-underline hover:underline" href="/ai/chat/{c.id}"><span class="block truncate font-medium">{c.name || 'Tanpa nama'}</span><span class="block text-soft">{number(c.messages)} pesan, kira-kira {number(c.tokens)} token{c.summarised ? ', sudah diringkas' : ''}</span></a>
             <span class="text-soft">{when(c.lastAt)}</span><button class="btn" onclick={() => reset(c)}>Reset</button></li>{/each}</ul>
-        {#if page.list.length < page.total}<button class="btn mt-4 w-full" onclick={more}>Muat lagi</button>{/if}
+        {#if page.list.length < page.total}<button class="btn mt-4 w-full" disabled={busy} onclick={more} {@attach atEnd}>{busy ? 'Memuat…' : 'Muat lagi'}</button>{/if}
       {:else}<p class="note">AI belum punya ingatan obrolan di sini.</p>{/if}
     {/snippet}
   </Load>

@@ -84,7 +84,7 @@ func (c *client) request(method, path, body string, edit func(*http.Request)) an
 		edit(r)
 	}
 	w := httptest.NewRecorder()
-	c.s.Handler().ServeHTTP(w, r)
+	c.s.handler.ServeHTTP(w, r)
 	return answer{StatusCode: w.Code, Header: w.Header(), Body: w.Body}
 }
 

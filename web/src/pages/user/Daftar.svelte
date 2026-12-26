@@ -4,6 +4,7 @@
   import { number, when } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
   import { param } from '../../lib/router.svelte.ts';
+  import { near } from '../../lib/seen.ts';
   import type { Result, User } from '../../lib/types.ts';
   import Avatar from '../../ui/Avatar.svelte';
   import Load from '../../ui/Load.svelte';
@@ -31,7 +32,7 @@
 
   async function more() {
     const now = users.data;
-    if (!now) return;
+    if (!now || busy) return;
     busy = true;
     try {
       const next = await get<Users>(path(now.list.length));
@@ -42,6 +43,7 @@
     }
     busy = false;
   }
+  const atEnd = near(more);
   const pickable = $derived((users.data?.list ?? []).filter((u) => !u.owner));
   const allPicked = $derived(pickable.length > 0 && pickable.every((u) => picked.includes(u.id)));
   function stop() {
@@ -85,7 +87,7 @@
               {:else}<a class="row num grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0 md:grid-cols-[minmax(0,2fr)_5rem_9rem_9rem_7rem]" href="/user/{u.id}">{@render cells()}</a>{/if}</li>
           {/each}
         </ul>
-        {#if page.list.length < page.total}<button class="btn mt-4 w-full" disabled={busy} onclick={more}>{busy ? 'Memuat…' : 'Muat lagi'}</button>{/if}
+        {#if page.list.length < page.total}<button class="btn mt-4 w-full" disabled={busy} onclick={more} {@attach atEnd}>{busy ? 'Memuat…' : 'Muat lagi'}</button>{/if}
       {:else}<p class="note">Tidak ada user yang cocok.</p>{/if}
     {/snippet}
   </Load>

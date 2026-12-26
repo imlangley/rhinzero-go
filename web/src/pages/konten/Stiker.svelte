@@ -3,6 +3,7 @@
   import { get, query, send, type CallOptions } from '../../lib/api.ts';
   import { bytes, number, when } from '../../lib/format.ts';
   import { resource } from '../../lib/resource.svelte.ts';
+  import { near } from '../../lib/seen.ts';
   import { param, setParam } from '../../lib/router.svelte.ts';
   import type { Sticker, Stickers } from '../../lib/types.ts';
   import FileButton from '../../ui/FileButton.svelte';
@@ -66,12 +67,7 @@
     busy = false;
   }
   const hasMore = $derived(!!numbers && shown.length - (param('jenis') === 'off' ? shown.filter((s) => !s.off).length : 0) < numbers.total);
-  /** Loads the next page when the end of the grid comes near. */
-  function near(node: Element) {
-    const seen = new IntersectionObserver((e) => e[0]?.isIntersecting && void next(), { rootMargin: '400px' });
-    seen.observe(node);
-    return () => seen.disconnect();
-  }
+  const atEnd = near(() => next());
 
   const describe = (s: Sticker, i: number) => `Stiker ${i + 1}${s.animated ? ', bergerak' : ''}${s.sound ? ', bersuara' : ''}${s.off ? ', dimatikan' : ''}`;
   function show(s: Sticker) {
@@ -171,7 +167,7 @@
           {/each}
         </ul>
         {#if hasMore}
-          <div class="mt-4 flex flex-col items-center gap-2" {@attach near}>
+          <div class="mt-4 flex flex-col items-center gap-2" {@attach atEnd}>
             {#if failed}<p class="text-bad" role="alert">{failed}</p>{/if}
             <button class="btn" disabled={busy} onclick={next}>{busy ? 'Memuat…' : 'Muat lagi'}</button>
           </div>
