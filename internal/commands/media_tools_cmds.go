@@ -50,14 +50,10 @@ import (
 const (
 	// maxMediaToolJSON bounds every provider JSON/text reply in this family.
 	maxMediaToolJSON = 1 << 20
-	// MaxInboundVideoBytes is `.vhd`'s WA input gate: attached/quoted FileLength
-	// BEFORE download and, for a non-trusted source, the fetched bytes too. It is
-	// the same 100 MB inline video bound the adapter enforces (mediaSizeCap), so
-	// the command accepts exactly what WhatsApp delivers inline. V1 capped this
-	// input at 50 MiB (tools.js:456) with an 80 MiB provider-buffer default
-	// (videoEnhancer.js:119); no provider byte limit was found, so the
-	// operator's 100 MB bound is the contract.
-	MaxInboundVideoBytes = media.MaxInlineVideoBytes
+	// MaxInboundVideoBytes is `.vhd`'s input cap: RhinAPI ai.video-enhance takes
+	// 64 MiB. The WA FileLength is checked BEFORE download, and for a non-trusted
+	// source the fetched bytes too.
+	MaxInboundVideoBytes = 64 << 20
 	// maxMediaToolText caps the user text forwarded to a maker endpoint; longer
 	// text is REFUSED (usage), never silently truncated.
 	maxMediaToolText = 512
@@ -70,13 +66,11 @@ const (
 	// mediaToolImageDimension is the decode cap before any pixel allocation.
 	mediaToolImageDimension = 4096
 	// RhinAPI service input bounds mirrored locally so bad input is a usage miss
-	// before any upload/POST. Video keeps the 100 MB WA inbound gate above and
-	// rejects bytes over this service cap after download.
-	rhinAPIAudioMaxInput        = 16 << 20
-	rhinAPIVideoEnhanceMaxInput = 64 << 20
-	rhinAPIMakerChatMaxText     = 500
-	rhinAPIMakerBratMaxText     = 200
-	rhinAPIMakerOptionMaxLen    = 16
+	// before any upload/POST.
+	rhinAPIAudioMaxInput     = 16 << 20
+	rhinAPIMakerChatMaxText  = 500
+	rhinAPIMakerBratMaxText  = 200
+	rhinAPIMakerOptionMaxLen = 16
 )
 
 // mediaToolsUnavailableHint is the regular-member copy when the RhinAPI or
@@ -223,9 +217,7 @@ type toolInput struct {
 	usage  string
 	accept func(ingest.MediaKind) bool
 	// maxBytes is this kind's LOCAL processing and buffer cap — image/audio use
-	// media.MaxMediaToolBytes, .vhd uses media.MaxInlineVideoBytes. It is not a
-	// WhatsApp limit (inline chat media is 100 MB) and no provider byte limit is
-	// documented; the bytes are held once for a full decode (validateImageBytes ->
+	// media.MaxMediaToolBytes, .vhd uses MaxInboundVideoBytes. The bytes are held once for a full decode (validateImageBytes ->
 	// DecodeBounded), the ffmpeg/sticker ladder (relay filter input is
 	// media.MaxDecodeBytes) and one provider round-trip. V1 forwarded the same raw
 	// buffer with no size gate of its own.
@@ -587,11 +579,6 @@ func videoEnhanceOversizeTail(prefix, cmd string) string {
 	return " Setelah itu, balas videonya dengan " + uiCommand(menuPrefix(prefix)+cmd) + "."
 }
 
-// videoEnhanceServiceOversizeHint keeps service input recovery on the input path.
-func videoEnhanceServiceOversizeHint(prefix, cmd string, size uint64) string {
-	return videoEnhanceOversizeHint(prefix, cmd, size)
-}
-
 // videoEnhanceInvalidHint mirrors v1's "videonya ga kebaca" for bytes that
 // downloaded but are not a usable video container.
 func videoEnhanceInvalidHint(prefix, cmd string) string {
@@ -629,14 +616,11 @@ func (m *mediaToolsRegistry) videoEnhanceCmd() dispatch.HandlerFunc {
 		if !ok {
 			return err
 		}
-		if int64(len(data)) > rhinAPIVideoEnhanceMaxInput {
-			return &dispatch.UsageError{Message: videoEnhanceServiceOversizeHint(cc.Envelope.Prefix, cc.Envelope.Command, uint64(len(data)))}
-		}
 		serviceCtx, cancel := context.WithTimeout(ctx, m.videoEnhanceLimit)
 		defer cancel()
 		cc.MarkNoRetry()
 		out, _, postErr := m.deps.RhinAPI.PostBinary(serviceCtx, "/v1/ai/video-enhance", nil,
-			data, rhinAPIVideoEnhanceMaxInput, media.MaxDownloadBytes)
+			data, MaxInboundVideoBytes, media.MaxDownloadBytes)
 		if postErr != nil {
 			cc.MarkMediaFailed()
 			if serviceCtx.Err() != nil {

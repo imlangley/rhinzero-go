@@ -21,7 +21,7 @@ import (
 const (
 	// DefaultSpeed is v1 ELEVENLABS_TTS_SPEED ("0.9").
 	DefaultSpeed = "0.9"
-	// MaxAudioBytes is the v1 ELEVENLABS_MAX_AUDIO_BYTES default (15 MiB). It is
+	// MaxAudioBytes is 16 MiB (v1 had 15). It is
 	// the shared TTS bound so the relay and the .gtts path cannot drift.
 	MaxAudioBytes = media.MaxTTSBytes
 	// MaxTextRunes is the ElevenLabs provider cap for explicit voice requests.

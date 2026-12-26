@@ -495,7 +495,7 @@ func TestRhinAPIMediaToolsVideoEnhanceRoute(t *testing.T) {
 
 func TestRhinAPIMediaToolsVideoEnhanceServiceCapUsageBeforePost(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	video := append(append([]byte{}, toolVideo()...), make([]byte, rhinAPIVideoEnhanceMaxInput+1-len(toolVideo()))...)
+	video := append(append([]byte{}, toolVideo()...), make([]byte, MaxInboundVideoBytes+1-len(toolVideo()))...)
 	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
 		h.downloads++
 		return video, "video/mp4", nil

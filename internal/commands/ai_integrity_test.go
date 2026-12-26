@@ -602,3 +602,24 @@ func TestAIIntegrityConcurrentTurnPrivacy(t *testing.T) {
 		}
 	}
 }
+
+// An edit refuses an oversized picture on its declared size, before download.
+func TestImageEditRefusesOversizeBeforeDownload(t *testing.T) {
+	ih := newAIIntegrityHarness(t)
+	downloads := 0
+	ih.download = func(context.Context, ingest.Envelope) ([]byte, string, error) {
+		downloads++
+		return realPNG(t, 24, 24), "image/png", nil
+	}
+	ih.edits.reply = ai.ImageEditResponse{Data: realPNG(t, 8, 8)}
+	quoted := func(size uint64) ingest.Envelope {
+		return ingest.Envelope{Quoted: &ingest.QuotedMessage{Media: ingest.MediaInfo{Kind: ingest.MediaImage, Size: size}}}
+	}
+	_ = requireUsage(t, ih.invoke(t, "imageedit", "biru", quoted(vision.MaxEditBytes+1)))
+	if downloads != 0 || ih.edits.called != 0 {
+		t.Fatalf("oversize did work: downloads=%d edits=%d", downloads, ih.edits.called)
+	}
+	if err := ih.invoke(t, "imageedit", "biru", quoted(vision.MaxEditBytes)); err != nil || ih.edits.called != 1 {
+		t.Fatalf("picture at the cap: err=%v edits=%d", err, ih.edits.called)
+	}
+}

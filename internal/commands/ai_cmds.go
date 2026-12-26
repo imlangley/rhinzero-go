@@ -861,9 +861,9 @@ func statusContentMediaKind(kind string) ingest.MediaKind {
 }
 
 // Keep byte counts in diagnostics, not in the recovery step.
-func aiImageInputHint(size int) string {
-	if size > vision.MaxImageBytes {
-		return media.SizeHint(uint64(size), int64(vision.MaxImageBytes))
+func aiImageInputHint(size, limit int) string {
+	if size > limit {
+		return media.SizeHint(uint64(size), int64(limit))
 	}
 	return "gambarnya belum bisa gua baca. kirim ulang sebagai JPEG, PNG, atau WebP ya."
 }
@@ -885,7 +885,7 @@ func (d *Deps) downloadAIImage(ctx context.Context, target ingest.Envelope) (ai.
 	// The decoded format is authoritative, never the declared type.
 	mime, err = vision.ValidateImage(data, mime)
 	if err != nil {
-		return ai.MediaPart{}, true, &dispatch.UsageError{Message: aiImageInputHint(len(data))}
+		return ai.MediaPart{}, true, &dispatch.UsageError{Message: aiImageInputHint(len(data), vision.MaxImageBytes)}
 	}
 	return ai.MediaPart{MimeType: mime, Data: data}, true, nil
 }
@@ -1340,11 +1340,20 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		if d.DownloadMedia == nil {
 			return &dispatch.UsageError{Message: "gambarnya belum bisa gua ambil dari pesan/reply itu nih."}
 		}
+		info := env.Media
+		if env.Quoted != nil && env.Quoted.Media.Kind != ingest.MediaNone {
+			info = env.Quoted.Media
+		}
+		// Refuse on the declared size before download. A chained artifact brings
+		// its own bytes, so the message's size says nothing about it.
+		if _, chained := dispatch.TrustedInputFrom(ctx); !chained && info.Size > vision.MaxEditBytes {
+			return &dispatch.UsageError{Message: media.SizeHint(info.Size, vision.MaxEditBytes)}
+		}
 		mediaCtx, releaseMedia, err := media.AcquirePayload(ctx)
 		if err != nil {
 			return err
 		}
-		data, mime, err := d.DownloadMedia(mediaCtx, env)
+		data, _, err := d.DownloadMedia(mediaCtx, env)
 		releaseMedia()
 		if err != nil {
 			// A real download failure with a live adapter is a REAL failure
@@ -1356,12 +1365,10 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 			// Bytes came back but there is nothing usable: input was wrong.
 			return &dispatch.UsageError{Message: "gambarnya kosong / ga kebaca, kirim ulang ya."}
 		}
-		mime, err = vision.ValidateImage(data, mime)
-		if err != nil {
-			return &dispatch.UsageError{Message: aiImageInputHint(len(data))}
+		if _, err := vision.ValidateEditImage(data); err != nil {
+			return &dispatch.UsageError{Message: aiImageInputHint(len(data), vision.MaxEditBytes)}
 		}
 		image = data
-		_ = mime
 	}
 	if stickerOutput {
 		// v1 convertStickerMediaToPng: the edit backend wants a real PNG, not

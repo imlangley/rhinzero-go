@@ -289,7 +289,7 @@ func TestRunImageEditRejectsBadProviderOutput(t *testing.T) {
 	}{
 		{"arbitrary binary with lying mime", ai.ImageEditResponse{Data: []byte("#!/bin/sh\nrm -rf /\n"), MimeType: "image/jpeg"}},
 		{"empty data", ai.ImageEditResponse{Data: nil, MimeType: "image/png"}},
-		{"oversized", ai.ImageEditResponse{Data: make([]byte, MaxImageBytes+1), MimeType: "image/png"}},
+		{"oversized", ai.ImageEditResponse{Data: make([]byte, MaxEditBytes+1), MimeType: "image/png"}},
 		{"header-only stub", ai.ImageEditResponse{Data: valid[:20], MimeType: "image/png"}},
 	}
 	for _, tc := range cases {
@@ -301,6 +301,21 @@ func TestRunImageEditRejectsBadProviderOutput(t *testing.T) {
 				t.Fatal("bad provider output was accepted")
 			}
 		})
+	}
+}
+
+// TestRunImageEditTakesMoreThanVision: an edit may use pictures too big for the
+// chat model, both ways, while the vision cap stays where it was.
+func TestRunImageEditTakesMoreThanVision(t *testing.T) {
+	big := append(realPNG(t, 8, 8), make([]byte, MaxImageBytes)...)
+	ep := editProviderFunc(func(_ context.Context, req ai.ImageEditRequest) (ai.ImageEditResponse, error) {
+		return ai.ImageEditResponse{Data: req.Image.Data}, nil
+	})
+	if out, err := RunImageEdit(context.Background(), ep, "", "make it blue", big); err != nil || len(out.Data) != len(big) {
+		t.Fatalf("picture between the two caps: %d bytes, %v", len(out.Data), err)
+	}
+	if _, err := ValidateImage(big, ""); err == nil {
+		t.Fatal("vision accepted a picture over its own cap")
 	}
 }
 

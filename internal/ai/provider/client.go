@@ -356,7 +356,7 @@ func (c *Client) logAttempt(ctx context.Context, tier ai.ModelTier, model string
 }
 
 // EditImage implements ai.ImageEditProvider via the real v1 image endpoint:
-// POST {RHIN_BASE_URL}/images/generations with the IMAGE_EDIT_* generation
+// POST {RHIN_BASE_URL}/images/generations (/images/edits with a source) with the IMAGE_EDIT_* generation
 // options (rhinImageEdit.js:164-212,315). Prompt-only when no image is attached.
 // On safe no-work failure (unconfigured or 401/403/429 rejection) with a
 // compatible request it falls back once to RhinAPI; every other failure stays

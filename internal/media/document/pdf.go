@@ -23,9 +23,9 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media"
 )
 
-// Limits mirror v1 pdfTools.js exactly (lines 6-12).
+// Page limits mirror v1 pdfTools.js (lines 6-12).
 const (
-	// MaxPDFBytes is MAX_PDF_BUFFER_BYTES (15 MiB). The shared media value
+	// MaxPDFBytes is 16 MiB (v1 had 15). The shared media value
 	// keeps every PDF consumer on one number.
 	MaxPDFBytes = media.MaxPDFBytes
 	// MaxParsePages is MAX_PDF_PARSE_PAGES: the default read window (1-25).

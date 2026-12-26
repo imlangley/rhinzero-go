@@ -29,14 +29,15 @@ const (
 	MaxMediaToolBytes       = 32 << 20
 	MaxAnimeBytes           = 8 << 20
 	MaxVisionBytes          = 8 << 20
+	MaxImageEditBytes       = 16 << 20
 	MaxAITurnBytes          = 16 << 20
-	MaxPDFBytes             = 15 << 20
+	MaxPDFBytes             = 16 << 20
 	MaxMenuImageBytes       = 8 << 20
 	MaxMenuVideoBytes       = 32 << 20
 	MaxThumbnailBytes       = 64 << 10
 	MaxThumbnailSourceBytes = 1 << 20
 	MaxSearchBytes          = 16 << 20
-	MaxTTSBytes             = 15 << 20
+	MaxTTSBytes             = 16 << 20
 	MaxGTTSPartBytes        = 4 << 20
 	MaxGTTSTotalBytes       = 16 << 20
 	MaxStoredAudioBytes     = 16 << 20

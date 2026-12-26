@@ -37,7 +37,7 @@ func TestEditImageNoFallbackOnServerError(t *testing.T) {
 	defer gateway.Close()
 
 	langley := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/images/generations" {
+		if r.URL.Path != "/images/edits" {
 			t.Errorf("langley path = %q", r.URL.Path)
 		}
 		w.WriteHeader(http.StatusInternalServerError)

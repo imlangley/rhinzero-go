@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,7 +23,8 @@ import (
 // ── Image generation/editing (v1 services/media/rhinImageEdit.js) ───────────
 //
 // v1 does NOT use /chat/completions for images. It POSTs an OpenAI-images-shaped
-// JSON body to `{RHIN_BASE_URL}/images/generations` (rhinImageEdit.js:315) and
+// JSON body to `{RHIN_BASE_URL}/images/generations` (rhinImageEdit.js:315), or
+// /images/edits when there is a source picture (RhinAI contract), and
 // accepts either a JSON envelope (b64_json / base64 / image_base64, or a url to
 // download through the SSRF guard) or a raw image body. This file ports that
 // core contract; optional per-request generation fields and fallbacks are separate.
@@ -53,30 +55,28 @@ type imageOptions struct {
 	maxOutput   int64 // decoded-image byte cap
 }
 
-// imageRequest is the /images/generations wire body (v1 rhinImageEdit.js:168-212).
+// imageRequest is the /images/generations and /images/edits wire body (v1 rhinImageEdit.js:168-212).
 // Only fields the source actually sends are present; no invented keys.
 type imageRequest struct {
-	Model            string   `json:"model"`
-	Prompt           string   `json:"prompt"`
-	N                int      `json:"n"`
-	Size             string   `json:"size"`
-	Quality          string   `json:"quality"`
-	Background       string   `json:"background"`
-	ImageDetail      string   `json:"image_detail"`
-	OutputFmt        string   `json:"output_format"`
-	Codec            string   `json:"codec"`
-	RespFormat       string   `json:"response_format"`
-	Compression      *int     `json:"output_compression,omitempty"`
-	NegativePrompt   *string  `json:"negative_prompt,omitempty"`
-	Seed             *int64   `json:"seed,omitempty"`
-	PromptExtend     *bool    `json:"prompt_extend,omitempty"`
-	PromptExtendMode *string  `json:"prompt_extend_mode,omitempty"`
-	EnableThinking   *bool    `json:"enable_thinking,omitempty"`
-	ThinkingMode     *bool    `json:"thinking_mode,omitempty"`
-	Watermark        bool     `json:"watermark"`
-	Image            string   `json:"image,omitempty"`
-	ImageURL         string   `json:"image_url,omitempty"`
-	Images           []string `json:"images,omitempty"`
+	Model            string  `json:"model"`
+	Prompt           string  `json:"prompt"`
+	N                int     `json:"n"`
+	Size             string  `json:"size"`
+	Quality          string  `json:"quality"`
+	Background       string  `json:"background"`
+	ImageDetail      string  `json:"image_detail"`
+	OutputFmt        string  `json:"output_format"`
+	Codec            string  `json:"codec"`
+	RespFormat       string  `json:"response_format"`
+	Compression      *int    `json:"output_compression,omitempty"`
+	NegativePrompt   *string `json:"negative_prompt,omitempty"`
+	Seed             *int64  `json:"seed,omitempty"`
+	PromptExtend     *bool   `json:"prompt_extend,omitempty"`
+	PromptExtendMode *string `json:"prompt_extend_mode,omitempty"`
+	EnableThinking   *bool   `json:"enable_thinking,omitempty"`
+	ThinkingMode     *bool   `json:"thinking_mode,omitempty"`
+	Watermark        bool    `json:"watermark"`
+	Image            string  `json:"image,omitempty"`
 }
 
 // stableOptions builds the option set once from env, validating each enum to
@@ -113,8 +113,8 @@ type imageOptionEnv struct {
 	compression, maxOutputMB                              int
 }
 
-// buildImageRequest assembles the payload exactly as v1 does. The source image
-// (when present) is sent as a data URI under image/image_url/images; URL-first
+// buildImageRequest assembles the payload. The source image (when present)
+// is sent once, as a data URI under image, and sets the size; URL-first
 // R2 upload of the source is the parent uploader's concern, so this port keeps
 // the self-contained data-URI form and never invents a URL field.
 func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions, gen *ai.ImageGenerationOptions) imageRequest {
@@ -151,12 +151,23 @@ func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions, g
 		req.Compression = &c
 	}
 	if img.URL != "" || len(img.Data) > 0 {
-		uri := imageDataURI(img)
-		req.Image = uri
-		req.ImageURL = uri
-		req.Images = []string{uri}
+		req.Image = imageDataURI(img)
+		if req.Size == "" || req.Size == defaultImageSize {
+			req.Size = editSize(model, img.Data, o.maxOutput)
+		}
 	}
 	return req
+}
+
+// editSize asks RhinAI to keep the source's pixel size. That comes back as PNG,
+// about 3 bytes a pixel at worst, so a picture whose result could pass the output
+// cap uses "auto", which keeps only the shape. GPT models have no "original".
+func editSize(model string, src []byte, maxOutput int64) string {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(src))
+	if err != nil || int64(cfg.Width)*int64(cfg.Height)*3 > maxOutput || strings.Contains(strings.ToLower(model), "gpt") {
+		return defaultImageSize
+	}
+	return "original"
 }
 
 // imageDataURI renders the source image as a data URI (v1 imageDataUri()):
@@ -277,7 +288,7 @@ func validateResultImage(data []byte, maxBytes int64) (string, error) {
 	return mime, nil
 }
 
-// generateImage sends one /images/generations request and returns bounded bytes.
+// generateImage sends one image request and returns bounded bytes.
 // The timeout is owned here (v1 IMAGE_REQUEST_TIMEOUT_MS): the caller's context
 // is wrapped, so a background root context cannot hang the request forever.
 func (c *Client) generateImage(ctx context.Context, model, prompt string, img ai.MediaPart, gen *ai.ImageGenerationOptions) (ai.ImageEditResponse, error) {
@@ -297,7 +308,11 @@ func (c *Client) generateImage(ctx context.Context, model, prompt string, img ai
 		return ai.ImageEditResponse{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/images/generations", bytes.NewReader(body))
+	path := "/images/generations"
+	if payload.Image != "" {
+		path = "/images/edits"
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return ai.ImageEditResponse{}, errors.New("provider: image request build failed")
 	}
@@ -461,7 +476,7 @@ func imageOptionDefault(v, def string) bool { return v == "" || v == def }
 const (
 	rhinAPIImageUploadMax  = 64 << 20 // RhinAPI tools.tourl upload cap
 	rhinAPIImageTourlMax   = 1 << 20  // bounded JSON envelope for one upload URL
-	rhinAPIImageDefaultMax = 15 << 20 // v1 IMAGE_EDIT_MAX_OUTPUT_MB default
+	rhinAPIImageDefaultMax = 16 << 20 // IMAGE_EDIT_MAX_OUTPUT_MB default
 )
 
 // rhinAPIImageFallback performs one RhinAPI call for a compatible request:

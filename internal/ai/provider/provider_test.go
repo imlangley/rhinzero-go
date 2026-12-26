@@ -294,7 +294,7 @@ func TestNonFailableTierNoFailover(t *testing.T) {
 	}
 }
 
-// TestEditImageRoundTrip exercises the real /images/generations endpoint
+// TestEditImageRoundTrip exercises the real /images/edits endpoint
 // (v1 rhinImageEdit.js:315): JSON envelope in, decoded image out.
 func TestEditImageRoundTrip(t *testing.T) {
 	var encoded bytes.Buffer
@@ -303,8 +303,8 @@ func TestEditImageRoundTrip(t *testing.T) {
 	}
 	pngData := encoded.Bytes()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/images/generations" {
-			t.Errorf("path = %q, want /images/generations", r.URL.Path)
+		if r.URL.Path != "/images/edits" {
+			t.Errorf("path = %q, want /images/edits", r.URL.Path)
 		}
 		var req struct {
 			Model  string `json:"model"`

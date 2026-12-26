@@ -582,7 +582,7 @@ func TestDocAskLongAnswerGoesToTextDocument(t *testing.T) {
 
 func TestDocumentUnavailableCopyIsHonest(t *testing.T) {
 	tooLarge := requireUsage(t, classifyExtractErr(document.ErrTooLarge, document.MaxPDFBytes+1))
-	if !strings.Contains(tooLarge.Message, "kompres") || strings.Contains(tooLarge.Message, "MiB") || strings.Contains(tooLarge.Message, "15 MB") {
+	if !strings.Contains(tooLarge.Message, "kompres") || strings.Contains(tooLarge.Message, "MiB") || strings.Contains(tooLarge.Message, "16 MB") {
 		t.Errorf("too-large copy = %q, want recovery without technical limits", tooLarge.Message)
 	}
 	missing := requireUsage(t, classifyExtractErr(document.ErrDependencyMissing, 0))

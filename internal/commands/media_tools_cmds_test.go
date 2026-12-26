@@ -687,12 +687,12 @@ func TestVideoEnhanceSuccess(t *testing.T) {
 }
 
 // TestVideoEnhanceResultFetchCap pins the numeric contract without allocating a
-// 100 MB slice: a 100 MB WA input and inline result, and a 200 MB service
+// large slice: a 64 MiB input, a 100 MB inline result, and a 200 MB service
 // response cap (the adapter then picks inline video vs document; the split
 // itself is the adapter's planMediaSend, proven by its own tests).
 func TestVideoEnhanceResultFetchCap(t *testing.T) {
-	if MaxInboundVideoBytes != 100_000_000 {
-		t.Fatalf("MaxInboundVideoBytes = %d, want 100000000", MaxInboundVideoBytes)
+	if MaxInboundVideoBytes != 64<<20 {
+		t.Fatalf("MaxInboundVideoBytes = %d, want 64 MiB (RhinAPI ai.video-enhance)", MaxInboundVideoBytes)
 	}
 	if media.MaxInlineVideoBytes != 100_000_000 || media.MaxDownloadBytes != 200_000_000 {
 		t.Fatalf("shared caps = inline %d/download %d, want 100000000/200000000",
@@ -770,7 +770,7 @@ func TestVideoEnhanceNormalizedGroupVideo(t *testing.T) {
 		return h, h.m.videoEnhanceCmd()(context.Background(), &dispatch.CommandContext{Envelope: env, Reply: h.msgr})
 	}
 
-	t.Run("exactly the 100 MB cap of metadata reaches one POST and send", func(t *testing.T) {
+	t.Run("exactly the cap of metadata reaches one POST and send", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			evt  *events.Message
@@ -1008,7 +1008,7 @@ func TestVideoEnhanceChainedArtifactKeeps32MibCap(t *testing.T) {
 // input-specific oversize hint, zero provider work.
 func TestVideoEnhanceFetchedBytesOverWACapIsUsage(t *testing.T) {
 	h := newMediaToolsHarness(t)
-	size := MaxInboundVideoBytes + 1 // the one real 100 MB+1 fixture; zeros fail no gate before the size check
+	size := MaxInboundVideoBytes + 1 // the one real over-cap fixture; zeros fail no gate before the size check
 	h.m.deps.DownloadMedia = func(context.Context, ingest.Envelope) ([]byte, string, error) {
 		h.downloads++
 		return make([]byte, size), "video/mp4", nil

@@ -17,10 +17,10 @@ jaminan bahwa provider, jaringan, atau perangkat menerima setiap file.
 
 `100.000.001` byte adalah dokumen di jalur kirim chat biasa, bukan izin
 memproses input sebesar itu di semua perintah. `.vhd` menerima video sampai
-100 MB, memeriksa deklarasi dan hasil unduh, serta membaca hasil provider sampai
-200 MB. Di V1 `e368ae3`, `helpers/Events/tools.js:456,476` membatasi input 50 MiB,
+64 MiB (batas unggah RhinAPI `ai.video-enhance`), menolak yang lebih besar sebelum
+diunduh, dan membaca hasil provider sampai 200 MB. Di V1 `e368ae3`, `helpers/Events/tools.js:456,476` membatasi input 50 MiB,
 sedangkan `services/media/videoEnhancer.js:119-125` memiliki default 80 MiB.
-Keduanya batas klien; tidak ditemukan bukti batas byte resmi dari penyedianya. Guard status
+Keduanya batas klien. Guard status
 menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 `services/broadcast/broadcastService.js:460`, bukan menyalin batas dari V1.
 
@@ -31,16 +31,18 @@ menambah validasi atas V1 `helpers/Events/group.js:1397` dan
 | API downloader dan galeri | 200 MB per file | API membaca satu hasil ke RAM. Galeri dapat menampung banyak file di disk; fallback ke yt-dlp tetap memakai batas galeri. Bila sebagian file terlalu besar, hanya file yang lolos dikirim. |
 | Konversi FFmpeg | Input 64 MiB, hasil 100 MB | Input dapat hidup bersama decoder dan hasil. Batasi juga dimensi sebelum decode. |
 | Filter, cwebp | 16 MiB | Salinan input dan frame hasil decode; jalur stiker dapat memakai FFmpeg bila input terlalu besar untuk cwebp. |
-| Alat gambar RhinAPI (`.hd`, `.removebg`, edit) | 32 MiB input, 32 MiB hasil | Satu file utuh di RAM per arah. `.pinkgreen` diolah FFmpeg di server dan tetap 16 MiB. |
+| Alat gambar RhinAPI (`.hd`, `.removebg`) | 32 MiB input, 32 MiB hasil | Satu file utuh di RAM per arah. `.pinkgreen` diolah FFmpeg di server dan tetap 16 MiB. |
 | Gambar | Kirim dan alat gambar tanpa batas piksel; di atas 33.554.432 piksel hanya header yang dibaca dan pratinjau dilewati. Pengolahan di server (sticker, burik, pinkgreen) tetap terbatas | Byte terkompresi tidak membatasi alokasi frame. |
+| Edit dan generate gambar RhinAI (`.edit`, `.aiedit`, `.aipreset`, `.txt2img`) | 16 MiB input; hasil sesuai `IMAGE_EDIT_MAX_OUTPUT_MB` (bawaan dan maksimal 16 MiB) | RhinAI menerima 25 MiB per gambar, tetapi base64 dan JSON-nya memakan beberapa kali ukuran file di RAM. |
+| Batas unggah RhinAPI | Upload dan video 64 MiB, audio 16 MiB, cari anime 8 MiB | Dari `UploadMaxBytes` tiap kemampuan di RhinAPI; hasil gambar mengikuti `MaxMediaBytes` 32 MiB. |
 | Vision / artefak AI | 8 MiB per gambar / 16 MiB per turn | Decode dan base64 / beberapa payload ditahan bersama. |
 | Menu gambar / video / dokumen | 8 / 32 / 32 MiB | Decode, encode ulang atau retensi media menu di RAM. Batas dokumen ini hanya untuk lampiran menu. |
 | Thumbnail | Sumber 1 MiB, JPEG 64 KiB | Decode dan salinan preview dalam protobuf. |
-| Dokumen PDF | 15 MiB | Buffer penuh dan proses ekstraksi Poppler. |
+| Dokumen PDF | 16 MiB | Buffer penuh dan proses ekstraksi Poppler. |
 | Search / probe anime | 16 / 8 MiB | Beberapa gambar bisa diambil bersamaan; probe dikirim sebagai satu buffer. |
 | Media tool gambar/audio / stream event `.vhd` | 16 / 8 MiB | Buffer pemrosesan provider / data event, bukan byte hasil video. |
 | Screenshot thum.io / render emojimix | 8 / 10 MiB | Respons gambar provider yang langsung diteruskan sebagai satu still inline. |
-| TTS / gTTS | 15 MiB / 4 MiB per potongan, 16 MiB total | Hasil suara dan penggabungan audio ditampung di RAM. |
+| TTS / gTTS | 16 MiB / 4 MiB per potongan, 16 MiB total | Hasil suara dan penggabungan audio ditampung di RAM. |
 | Audio tersimpan / gambar cache status | 16 MiB masing-masing | Retensi terpisah dari kirim inline. |
 | Pack | Impor WebP 1 MiB, suara 2 MiB, ZIP 128 MiB | Penyimpanan lama dan perakitan arsip dalam memori, bukan izin mengirim stiker melebihi batas. |
 | Relay pesan / respons custom | 1 MiB / 256 KiB | Yang disalin atau disimpan adalah protobuf, bukan file media. Batas respons milik `store.MaxCustomResponseBytes`. |

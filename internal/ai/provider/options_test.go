@@ -313,7 +313,7 @@ func keysOf(m map[string]json.RawMessage) []string {
 }
 
 // TestEditImageGenerationContract is the endpoint regression: EditImage must
-// POST /images/generations (v1 rhinImageEdit.js:315) carrying the exact
+// POST /images/edits (RhinAI contract) carrying the exact
 // generation field set, NOT /chat/completions. This replaces the prior chat
 // round-trip assertion, which encoded the wrong backend.
 func TestEditImageGenerationContract(t *testing.T) {
@@ -341,8 +341,8 @@ func TestEditImageGenerationContract(t *testing.T) {
 	if string(out.Data) != string(pngFixture(t)) || out.MimeType != "image/png" {
 		t.Fatalf("image bytes/mime mismatch: mime=%q", out.MimeType)
 	}
-	if got := path.Load().(string); got != "/images/generations" {
-		t.Fatalf("EditImage path = %q, want /images/generations (source contract)", got)
+	if got := path.Load().(string); got != "/images/edits" {
+		t.Fatalf("EditImage path = %q, want /images/edits", got)
 	}
 	var req map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(rawBody.Load().(string)), &req); err != nil {
@@ -352,7 +352,7 @@ func TestEditImageGenerationContract(t *testing.T) {
 	for _, k := range []string{
 		"model", "prompt", "n", "size", "quality", "background", "image_detail",
 		"output_format", "codec", "response_format", "watermark",
-		"image", "image_url", "images",
+		"image",
 	} {
 		if _, ok := req[k]; !ok {
 			t.Errorf("missing generation field %q; body keys=%v", k, keysOf(req))
@@ -371,10 +371,8 @@ func TestEditImageGenerationContract(t *testing.T) {
 	if string(req["response_format"]) != `"b64_json"` {
 		t.Errorf("response_format = %s, want b64_json", req["response_format"])
 	}
-	var images []string
-	if err := json.Unmarshal(req["images"], &images); err != nil || len(images) != 1 ||
-		!strings.HasPrefix(images[0], "data:image/png;base64,") {
-		t.Fatalf("images not a data URI: %s", req["images"])
+	if !strings.HasPrefix(string(req["image"]), `"data:image/png;base64,`) || req["image_url"] != nil || req["images"] != nil {
+		t.Fatalf("source must be sent once, as a data URI under image; keys=%v", keysOf(req))
 	}
 }
 

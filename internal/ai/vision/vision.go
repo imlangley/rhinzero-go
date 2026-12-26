@@ -15,10 +15,13 @@ import (
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
 )
 
-// MaxImageBytes is the hard cap for one vision/edit image input (8 MiB
-// default; WA media can exceed it and must be rejected before base64
-// inflation). It is the shared AI vision bound, not a per-feature guess.
+// MaxImageBytes is the hard cap for one picture the chat model looks at; WA
+// media can exceed it and must be rejected before base64 inflation.
 const MaxImageBytes = media.MaxVisionBytes
+
+// MaxEditBytes is the cap for one picture going into or out of an image edit.
+// RhinAI takes 25 MiB; the base64 copies of that do not fit this bot's RAM.
+const MaxEditBytes = media.MaxImageEditBytes
 
 // MaxImageDimension is the pixel cap per side. media/image.DecodeBounded
 // checks it from the header BEFORE allocating the pixel buffer, so a crafted
@@ -40,14 +43,23 @@ var formatMime = map[string]string{
 // payload accepted here would flow straight into a provider or an outbound
 // send. Decoding is bounded by MaxImageBytes and MaxImageDimension, so an
 // oversized or bomb-shaped image is rejected before pixel allocation.
-func ValidateImage(data []byte, declaredMime string) (string, error) {
+func ValidateImage(data []byte, _ string) (string, error) {
+	return validateImage(data, MaxImageBytes)
+}
+
+// ValidateEditImage is ValidateImage with the larger image-edit cap.
+func ValidateEditImage(data []byte) (string, error) {
+	return validateImage(data, MaxEditBytes)
+}
+
+func validateImage(data []byte, maxBytes int64) (string, error) {
 	if len(data) == 0 {
 		return "", errors.New("vision: empty image")
 	}
-	if len(data) > MaxImageBytes {
-		return "", fmt.Errorf("vision: image too large: %w", media.TooLarge(uint64(len(data)), MaxImageBytes))
+	if int64(len(data)) > maxBytes {
+		return "", fmt.Errorf("vision: image too large: %w", media.TooLarge(uint64(len(data)), maxBytes))
 	}
-	_, format, err := mediaimage.DecodeBounded(bytes.NewReader(data), MaxImageBytes, MaxImageDimension)
+	_, format, err := mediaimage.DecodeBounded(bytes.NewReader(data), maxBytes, MaxImageDimension)
 	if err != nil {
 		// x/image/webp has no animation decoder, so an animated WebP (a real
 		// WhatsApp sound sticker) can never pass the full decode. v1 hands
@@ -63,7 +75,6 @@ func ValidateImage(data []byte, declaredMime string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("vision: unsupported image format %q", format)
 	}
-	_ = declaredMime // info only; the decoded format is authoritative
 	return mime, nil
 }
 
@@ -236,8 +247,8 @@ func find[T any](items []T, name string, fieldName func(T) string) (T, bool) {
 // its prompt replaces freeText when found. image may be nil (txt2img).
 //
 // The provider's OUTPUT is validated here, not trusted: the returned bytes must
-// be non-empty, within MaxImageBytes, and actually FULLY DECODE as JPEG/PNG/
-// WebP (ValidateImage). The provider's own MimeType field is never trusted — a
+// be non-empty, within MaxEditBytes, and actually FULLY DECODE as JPEG/PNG/
+// WebP (ValidateEditImage). The provider's own MimeType field is never trusted — a
 // header-only or lying payload must not reach d.Media.SendImage.
 func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, freeText string, image []byte) (ai.ImageEditResponse, error) {
 	if ep == nil {
@@ -267,7 +278,7 @@ func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, fr
 		req.Generation = &gen
 	}
 	if len(image) > 0 {
-		mime, err := ValidateImage(image, "")
+		mime, err := ValidateEditImage(image)
 		if err != nil {
 			return ai.ImageEditResponse{}, err
 		}
@@ -277,7 +288,7 @@ func RunImageEdit(ctx context.Context, ep ai.ImageEditProvider, presetOrEdit, fr
 	if err != nil {
 		return ai.ImageEditResponse{}, err
 	}
-	mime, err := ValidateImage(resp.Data, resp.MimeType)
+	mime, err := ValidateEditImage(resp.Data)
 	if err != nil {
 		return ai.ImageEditResponse{}, fmt.Errorf("vision: provider returned an unusable image: %w", err)
 	}

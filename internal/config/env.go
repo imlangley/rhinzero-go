@@ -78,7 +78,7 @@ type Env struct {
 	ImageEditCodec       string // IMAGE_EDIT_CODEC (default "png")
 	ImageEditResponseFmt string // IMAGE_EDIT_RESPONSE_FORMAT (default "json")
 	ImageEditCompression int    // IMAGE_EDIT_COMPRESSION (default 80, clamped 0-100)
-	ImageEditMaxOutputMB int    // IMAGE_EDIT_MAX_OUTPUT_MB (default 15, clamped <=16)
+	ImageEditMaxOutputMB int    // IMAGE_EDIT_MAX_OUTPUT_MB (default 16, clamped <=16)
 
 	// Downloaders
 	YTDLPConcurrency     int    // YTDLP_CONCURRENCY (default 2)
@@ -261,7 +261,7 @@ func LoadEnv(lookup func(string) (string, bool)) Env {
 		ImageEditCodec:       imageEnum(g("IMAGE_EDIT_CODEC"), imageEditCodecs, "png"),
 		ImageEditResponseFmt: imageEnum(g("IMAGE_EDIT_RESPONSE_FORMAT"), imageEditResponseFmts, "json"),
 		ImageEditCompression: giClamped("IMAGE_EDIT_COMPRESSION", 80, 0, 100),
-		ImageEditMaxOutputMB: giClamped("IMAGE_EDIT_MAX_OUTPUT_MB", 15, 1, maxImageOutputMB),
+		ImageEditMaxOutputMB: giClamped("IMAGE_EDIT_MAX_OUTPUT_MB", maxImageOutputMB, 1, maxImageOutputMB),
 
 		YTDLPConcurrency: gi("YTDLP_CONCURRENCY", 2),
 		YTDLPMaxQueue:    gi("YTDLP_MAX_QUEUE", 50),
@@ -311,7 +311,7 @@ var (
 )
 
 const (
-	// maxImageOutputMB bounds IMAGE_EDIT_MAX_OUTPUT_MB (v1 default 15; this bot
+	// maxImageOutputMB is the default and the ceiling of IMAGE_EDIT_MAX_OUTPUT_MB (this bot
 	// caps at 16 MiB so one decoded result fits the bot's RAM budget).
 	maxImageOutputMB = 16
 )
