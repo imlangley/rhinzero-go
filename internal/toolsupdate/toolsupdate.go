@@ -81,6 +81,7 @@ type Tool struct {
 	Binary     string // name handed to exec.LookPath (GALLERY_DL_BINARY may override)
 	ReleaseURL string // latest-release JSON
 	Asset      string // release asset filename to install
+	Entry      string // program inside a zip Asset; "" when Asset is the program itself
 	Checksum   string // checksum asset filename
 	Arch       string // required runtime.GOARCH, or "" for any
 }
@@ -93,9 +94,12 @@ func DefaultTools() []Tool {
 			Name:       ToolYTDLP,
 			Binary:     ToolYTDLP,
 			ReleaseURL: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
-			Asset:      "yt-dlp_linux",
-			Checksum:   "SHA2-256SUMS",
-			Arch:       "amd64",
+			// The plain yt-dlp_linux file unpacks itself on every run, which took
+			// about half of a short download on the server.
+			Asset:    "yt-dlp_linux.zip",
+			Entry:    "yt-dlp_linux",
+			Checksum: "SHA2-256SUMS",
+			Arch:     "amd64",
 		},
 		{
 			Name:       ToolGalleryDL,
@@ -394,10 +398,15 @@ func (u *Updater) run(ctx context.Context, tool Tool) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	if rel.Version == cur {
+	// A single-file install moves to the folder release even at the same version.
+	inPlace := tool.Entry == "" || filepath.Base(path) == tool.Entry
+	if rel.Version == cur && inPlace {
 		u.logger.Info("tool_update_skipped", "tool", tool.Name, "reason", "up_to_date")
 		res.Skipped, res.Reason = true, "up_to_date"
 		return res, nil
+	}
+	if tool.Entry != "" {
+		path = filepath.Join(u.binDir, filepath.Base(tool.Binary)) // the link, not its target
 	}
 	if err := u.install(ctx, tool, path, rel); err != nil {
 		return res, err
@@ -443,6 +452,9 @@ func (u *Updater) install(ctx context.Context, tool Tool, path string, rel relea
 	}
 	if err := u.verifySum(ctx, tool, rel, digest); err != nil {
 		return err
+	}
+	if tool.Entry != "" {
+		return u.installFolder(ctx, tool, path, f, rel.Version)
 	}
 	if err := f.Chmod(0o755); err != nil {
 		return fmt.Errorf("%w: chmod: %v", ErrRotation, err)

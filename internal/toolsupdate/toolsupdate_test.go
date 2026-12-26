@@ -651,7 +651,8 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 const (
 	ghReleaseJSON = `{"tag_name":"2026.11.23","assets":[` +
 		`{"name":"SHA2-256SUMS","browser_download_url":"https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS"},` +
-		`{"name":"yt-dlp_linux","browser_download_url":"https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux"}]}`
+		`{"name":"yt-dlp_linux","browser_download_url":"https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux"},` +
+		`{"name":"yt-dlp_linux.zip","browser_download_url":"https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux.zip"}]}`
 	cbReleaseJSON = `{"tag_name":"v1.32.21","assets":[` +
 		`{"name":"gallery-dl.bin","browser_download_url":"https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.21/gallery-dl.bin"},` +
 		`{"name":"SHA256SUMS","browser_download_url":"https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.21/SHA256SUMS"}]}`
@@ -686,7 +687,7 @@ func TestProductionReleaseFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("yt-dlp release: %v", err)
 	}
-	if yt.Version != "2026.11.23" || !strings.HasSuffix(yt.AssetURL, "/yt-dlp_linux") || !strings.HasSuffix(yt.ChecksumURL, "/SHA2-256SUMS") {
+	if yt.Version != "2026.11.23" || !strings.HasSuffix(yt.AssetURL, "/yt-dlp_linux.zip") || !strings.HasSuffix(yt.ChecksumURL, "/SHA2-256SUMS") {
 		t.Fatalf("yt-dlp release = %+v", yt)
 	}
 	g, err := u.fetchRelease(context.Background(), tools[ToolGalleryDL])
