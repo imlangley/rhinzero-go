@@ -42,7 +42,7 @@ func localBenchActionFixtures() map[string]string {
 		"textdoc":         `{"args":"isi dokumen sintetis"}`,
 
 		// Special providers (3).
-		"imageedit":    `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"1K"}}`,
+		"imageedit":    `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"16:9"}}`,
 		"videoenhance": `{"msg":"enhance"}`,
 		"docask":       `{"question":"ringkas","pages":"1-2"}`,
 

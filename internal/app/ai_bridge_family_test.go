@@ -313,7 +313,7 @@ func TestAIParityBridgeFamilyMediaEdit(t *testing.T) {
 		return bridgePNG(t), "image/png", nil
 	}
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_imageedit",
-		`{"prompt":"make anime","gen":{"size":"1K"}}`))
+		`{"prompt":"make anime","gen":{"size":"16:9"}}`))
 	bridgeDispatch(t, a, bridgeImageEvent("edit-1", passiveChat, passiveUser, "edit gambar ini"))
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_imageedit") {
 		t.Fatal("imageedit not offered")
@@ -321,7 +321,7 @@ func TestAIParityBridgeFamilyMediaEdit(t *testing.T) {
 	if len(provider.reqs) != 1 || len(provider.reqs[0].Image.Data) == 0 {
 		t.Fatalf("image payload=%+v", provider.reqs)
 	}
-	if provider.reqs[0].Generation == nil || provider.reqs[0].Generation.Size == nil || *provider.reqs[0].Generation.Size != "1K" {
+	if provider.reqs[0].Generation == nil || provider.reqs[0].Generation.Size == nil || *provider.reqs[0].Generation.Size != "16:9" {
 		t.Fatalf("generation=%+v", provider.reqs[0].Generation)
 	}
 	if media.count(func(m *bridgeMedia) int { return m.images }) != 1 {

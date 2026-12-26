@@ -180,7 +180,7 @@ func TestAIParityActionBuildFamilies(t *testing.T) {
 		{"sc", `{"url":"https://soundcloud.com/a/b"}`, "soundcloud", "https://soundcloud.com/a/b", "", "https://soundcloud.com/a/b", false},
 		{"tt", `{"url":"https://www.tiktok.com/@a/video/1"}`, "tiktok", "https://www.tiktok.com/@a/video/1", "", "https://www.tiktok.com/@a/video/1", false},
 		{"text2img", `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024","seed":42}}`, "txt2img", "orange cat", "", "", false},
-		{"imageedit", `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"1K"}}`, "imageedit", "make it anime", "", "", false},
+		{"imageedit", `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"16:9"}}`, "imageedit", "make it anime", "", "", false},
 		{"videoenhance", `{"msg":"enhance"}`, "vhd", "", "", "", false},
 		{"docask", `{"question":"ringkas","pages":"1-2"}`, "docask", "1-2|ringkas", "", "", false},
 		{"pdftext", `{"args":"3-4"}`, "pdftext", "3-4", "", "", false},
@@ -475,12 +475,13 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 	if gen["size"] != "1024x1024" || gen["negative_prompt"] != "blur" {
 		t.Errorf("gen = %s", req.Gen)
 	}
-	req = mustBuild(t, "imageedit", `{"prompt":"x","gen":{"size":"4K","thinking_mode":true}}`)
-	if len(req.Gen) == 0 || !strings.Contains(string(req.Gen), "4K") || !strings.Contains(string(req.Gen), "thinking_mode") {
+	req = mustBuild(t, "imageedit", `{"prompt":"x","gen":{"size":"9:16","thinking_mode":true}}`)
+	if len(req.Gen) == 0 || !strings.Contains(string(req.Gen), "9:16") || !strings.Contains(string(req.Gen), "thinking_mode") {
 		t.Errorf("imageedit gen = %s", req.Gen)
 	}
 	for _, raw := range []string{
 		`{"args":"cat","gen":{"size":"huge"}}`,
+		`{"args":"cat","gen":{"size":"4K"}}`,
 		`{"args":"cat","gen":{"seed":-1}}`,
 		`{"args":"cat","gen":{"seed":2147483648}}`,
 	} {

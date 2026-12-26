@@ -18,9 +18,8 @@ func TestAIParityImageGenerationNormalize(t *testing.T) {
 	}{
 		{"auto", "auto"},
 		{" AUTO ", "auto"},
-		{"1k", "1K"},
-		{"2K", "2K"},
-		{"4k", "4K"},
+		{"16:9", "16:9"},
+		{" 9 : 16 ", "9:16"},
 		{"1024 x 1024", "1024x1024"},
 		{"1024*1536", "1024*1536"},
 		{"1024×1536", "1024×1536"},
@@ -31,7 +30,7 @@ func TestAIParityImageGenerationNormalize(t *testing.T) {
 			t.Errorf("size %q = %+v, %v; want %q", tc.in, got, err, tc.want)
 		}
 	}
-	for _, bad := range []string{"huge", "100", "1024x", "x1024", "1M"} {
+	for _, bad := range []string{"huge", "100", "1024x", "x1024", "1M", "1K", "4k", "16:"} {
 		if _, err := NormalizeImageGeneration(&ImageGenerationOptions{Size: strPtr(bad)}); !errors.Is(err, ErrInvalidImageGenerationOptions) {
 			t.Errorf("size %q err = %v, want ErrInvalidImageGenerationOptions", bad, err)
 		}

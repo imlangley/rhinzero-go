@@ -369,7 +369,7 @@ func urlField(required bool) Field {
 
 func genField() Field {
 	return objectField("gen", "optional generation controls", false,
-		Field{Name: "size", Kind: String, Description: "auto, WxH (for example 1024x1024), 1K, 2K or 4K", Pattern: `(?i)^(?:auto|1k|2k|4k|[1-9][0-9]{1,3}x[1-9][0-9]{1,3})$`, MaxLen: 16},
+		Field{Name: "size", Kind: String, Description: "only when the user asks for a shape or size: a ratio (for example 16:9, 9:16, 4:5) or exact pixels WxH (for example 1920x1080)", Pattern: `(?i)^(?:auto|[1-9][0-9]?:[1-9][0-9]?|[1-9][0-9]{1,3}x[1-9][0-9]{1,3})$`, MaxLen: 16},
 		boundedText("negative_prompt", "things to avoid", false, 500),
 		intRangeField("seed", "reproducible seed", false, 0, 2147483647),
 		boolField("prompt_extend", "follow upstream prompt extension", false),

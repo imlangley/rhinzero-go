@@ -30,14 +30,14 @@ type ImageGenerationOptions struct {
 	ThinkingMode     *bool   `json:"thinking_mode,omitempty"`
 }
 
-var imageGenerationSizeRe = regexp.MustCompile(`(?i)^\d+\s*[x*×]\s*\d+$`)
+var imageGenerationSizeRe = regexp.MustCompile(`(?i)^\d+\s*[x*×:]\s*\d+$`)
 
 // NormalizeImageGeneration applies the source normalization rules and validates
 // the bounded fields. It returns a nil overlay unchanged. Invalid size, seed or
 // mode returns ErrInvalidImageGenerationOptions with a safe field-only message.
 //
 // Source parity details:
-//   - size: trim, 16-char cap, auto/1K/2K/4K or WxH (whitespace removed)
+//   - size: trim, 16-char cap, auto, W:H or WxH (whitespace removed)
 //   - negative_prompt: trim, 500-char cap; empty is omitted
 //   - seed: 0..2147483647
 //   - prompt_extend_mode: direct|agent
@@ -56,9 +56,6 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 			// unset: keep the operator/env size
 		case strings.EqualFold(raw, "auto"):
 			v := "auto"
-			out.Size = &v
-		case strings.EqualFold(raw, "1K"), strings.EqualFold(raw, "2K"), strings.EqualFold(raw, "4K"):
-			v := strings.ToUpper(raw)
 			out.Size = &v
 		case imageGenerationSizeRe.MatchString(raw):
 			v := strings.ToLower(strings.Join(strings.Fields(raw), ""))

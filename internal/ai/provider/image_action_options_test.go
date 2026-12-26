@@ -142,7 +142,7 @@ func TestAIParityImageGenerationExplicitFalseAndZero(t *testing.T) {
 	_, err := New(env).EditImage(context.Background(), ai.ImageEditRequest{
 		Prompt: "p",
 		Generation: &ai.ImageGenerationOptions{
-			Size:             imageGenStringPtr("1K"),
+			Size:             imageGenStringPtr("16:9"),
 			Seed:             imageGenInt64Ptr(0),
 			PromptExtend:     imageGenBoolPtr(true),
 			Watermark:        imageGenBoolPtr(false),
@@ -156,7 +156,7 @@ func TestAIParityImageGenerationExplicitFalseAndZero(t *testing.T) {
 	}
 	req := decodeImageBody(t, body.Load().(string))
 	for k, want := range map[string]string{
-		"size":               `"1K"`,
+		"size":               `"16:9"`,
 		"seed":               `0`,
 		"prompt_extend":      `true`,
 		"watermark":          `false`,
@@ -273,14 +273,14 @@ func TestAIParityImageGenerationVisionContext(t *testing.T) {
 	c := New(env)
 
 	ctx := ai.WithImageGeneration(context.Background(), ai.ImageGenerationOptions{
-		Size: imageGenStringPtr("2K"),
+		Size: imageGenStringPtr("9:16"),
 		Seed: imageGenInt64Ptr(9),
 	})
 	if _, err := vision.RunImageEdit(ctx, c, "", "cat", nil); err != nil {
 		t.Fatalf("vision edit: %v", err)
 	}
 	req := decodeImageBody(t, body.Load().(string))
-	if string(req["size"]) != `"2K"` || string(req["seed"]) != `9` {
+	if string(req["size"]) != `"9:16"` || string(req["seed"]) != `9` {
 		t.Fatalf("vision context body = size %s seed %s", req["size"], req["seed"])
 	}
 }

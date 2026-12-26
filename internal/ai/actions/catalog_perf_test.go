@@ -52,7 +52,7 @@ func TestDecodeObjectClosedObjectAfterLinearScan(t *testing.T) {
 		{"null", "text2img", `{"args":null}`, "null"},
 		{"trailing", "text2img", `{"args":"x"} {}`, "trailing"},
 		{"nested unknown", "download_choice", `{"msg":"x","buttons":[{"displayText":"A","id":"a","jid":"x"}]}`, "unknown field"},
-		{"gen unknown", "text2img", `{"args":"cat","gen":{"size":"1K","bogus":1}}`, "unknown field"},
+		{"gen unknown", "text2img", `{"args":"cat","gen":{"size":"16:9","bogus":1}}`, "unknown field"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

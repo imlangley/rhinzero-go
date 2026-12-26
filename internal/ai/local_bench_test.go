@@ -98,7 +98,7 @@ func BenchmarkLocalNormalizeImageGeneration(b *testing.B) {
 
 func BenchmarkLocalImageGenerationContext(b *testing.B) {
 	opts := ImageGenerationOptions{}
-	size := "1K"
+	size := "16:9"
 	opts.Size = &size
 	b.ReportAllocs()
 	b.ResetTimer()

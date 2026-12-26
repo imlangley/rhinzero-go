@@ -183,7 +183,7 @@ func BenchmarkLocalProviderImageRequest(b *testing.B) {
 		size: "1024x1024", quality: "low", background: "auto", detail: "low",
 		codec: "png", responseFmt: "b64_json", compression: 80, maxOutputMB: 8,
 	})
-	size := "2K"
+	size := "16:9"
 	gen := &ai.ImageGenerationOptions{Size: &size}
 	b.ReportAllocs()
 	b.ResetTimer()
