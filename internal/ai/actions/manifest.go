@@ -34,7 +34,7 @@ func buildCatalog() []Descriptor {
 
 		// ── AI_RUNTIME_TOOLS (22) ─────────────────────────────────────────
 		action("text2img", "txt2img", "Generate a new image from a text prompt.", always, argsFrom("args"),
-			msgField(), argsField(true, "complete visual prompt, including anything to avoid (for example: no text)"), genField()),
+			captionField(), argsField(true, "complete visual prompt, including anything to avoid (for example: no text)"), genField()),
 		action("removebg", "removebg", "Remove the background from an attached/quoted image.", mediaKind("image"), fixedArgs(""),
 			msgField(), argsField(false, "")),
 		action("tourl", "tourl", "Upload attached/quoted media and return a URL.", mediaKind("image", "sticker", "video", "audio", "document", "pdf"), fixedArgs(""),
@@ -80,7 +80,7 @@ func buildCatalog() []Descriptor {
 
 		// ── imageedit / videoenhance / docask (3) ─────────────────────────
 		action("imageedit", "imageedit", "Edit an attached/quoted image according to the user's visual request.", mediaKind("image", "sticker"), argsFrom("prompt"),
-			msgField(),
+			captionField(),
 			enumField("intent", "edit intent", false, "edit_image"),
 			numberField("confidence", "model confidence", false, 0, 1),
 			boundedText("prompt", "concise English edit instruction, including anything to avoid", true, 4000),

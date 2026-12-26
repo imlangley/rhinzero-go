@@ -12,6 +12,7 @@ import (
 
 	"github.com/imlangley/rhinzero-go/internal/ai"
 	"github.com/imlangley/rhinzero-go/internal/ai/actions"
+	"github.com/imlangley/rhinzero-go/internal/ai/pel"
 	"github.com/imlangley/rhinzero-go/internal/commands"
 	"github.com/imlangley/rhinzero-go/internal/credits"
 	"github.com/imlangley/rhinzero-go/internal/dispatch"
@@ -159,6 +160,11 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	if req.Source == "voice" {
 		ctx = commands.AIVoiceContext(ctx)
 	}
+	caption := ""
+	if req.Source == "text2img" || req.Source == "imageedit" {
+		caption = pel.SanitizeFinalReply(req.Message)
+		ctx = commands.AICaptionContext(ctx, caption)
+	}
 	if len(req.Gen) > 0 {
 		var options ai.ImageGenerationOptions
 		if err := json.Unmarshal(req.Gen, &options); err != nil {
@@ -225,6 +231,9 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 	result := ai.ToolResult{
 		Terminal: true, Content: "Confirmed action delivered: " + req.Source,
 		Continue: req.Continue, ContinueSet: req.ContinueSet,
+	}
+	if caption != "" { // the next turn and round must know what was already said
+		result.Content += fmt.Sprintf(" (caption: %q)", caption)
 	}
 	return result, nil
 }

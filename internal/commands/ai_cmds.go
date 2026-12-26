@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/imlangley/rhinzero-go/internal/media/document"
 	"github.com/imlangley/rhinzero-go/internal/media/ffmpeg"
 	mediaimage "github.com/imlangley/rhinzero-go/internal/media/image"
+	"github.com/imlangley/rhinzero-go/internal/rhinapi"
 	"github.com/imlangley/rhinzero-go/internal/store"
 	"github.com/imlangley/rhinzero-go/internal/wa/ingest"
 	"github.com/imlangley/rhinzero-go/internal/wa/interactive"
@@ -63,10 +65,36 @@ func aiProviderFailure(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return err
 	}
-	return &dispatch.FailureNote{
-		Note: "otak gua lagi ga nyambung, coba lagi bentar ya.",
-		Err:  err,
+	var note *dispatch.FailureNote
+	if errors.As(err, &note) {
+		return err // the command already said what went wrong
 	}
+	return &dispatch.FailureNote{Note: personaOutageNote, Err: err}
+}
+
+// imageFailure says why a picture could not be made, in Rhin's own words.
+func imageFailure(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	note := "yah, gambarnya gagal jadi. coba lagi bentar ya."
+	status := 0
+	var apiErr *rhinapi.Error
+	var httpErr interface{ HTTPStatus() int }
+	if errors.As(err, &apiErr) {
+		status = apiErr.Status
+	} else if errors.As(err, &httpErr) {
+		status = httpErr.HTTPStatus()
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		note = "gambarnya kelamaan jadinya, gua stop dulu. coba lagi bentar ya."
+	case status == http.StatusTooManyRequests:
+		note = "lagi rame yang minta gambar nih, coba lagi bentar ya."
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		note = "yang ini ga bisa gua bikin, coba ubah dikit permintaannya ya."
+	}
+	return &dispatch.FailureNote{Note: note, Err: err, ExplainNoop: true}
 }
 
 // registerAICommands registers the AI command family.
@@ -1336,15 +1364,18 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		// Provider error with a live adapter is a REAL failure.
 		cc.MarkMediaFailed()
-		return fmt.Errorf("imageedit: %w", err)
+		return imageFailure(fmt.Errorf("imageedit: %w", err))
 	}
 	if len(resp.Data) == 0 {
 		cc.MarkMediaFailed()
-		return fmt.Errorf("imageedit: provider returned no image data")
+		return imageFailure(errors.New("imageedit: provider returned no image data"))
 	}
-	caption := strings.TrimSpace(freeText)
-	if caption == "" && presetOrEdit != "" {
-		caption = presetOrEdit
+	caption, _ := ctx.Value(aiCaptionKey{}).(string)
+	if strings.Contains(freeText, caption) { // empty, or the prompt repeated
+		caption = "nih, udah jadi"
+		if image != nil {
+			caption = "nih, udah gua edit"
+		}
 	}
 	if stickerOutput {
 		// v1 exif.writeExifImg: the edited image goes back out as a real WebP
@@ -1360,6 +1391,8 @@ func (d *Deps) imageEditWithPrompt(ctx context.Context, cc *dispatch.CommandCont
 		}
 		return nil
 	}
+	// The caption no longer shows the prompt, so a follow-up request reads it here.
+	ctx = resultRefContext(ctx, "image", strings.TrimSpace(presetOrEdit+" "+freeText), "")
 	if err := d.Media.SendImage(ctx, env.ChatJID, env.MessageID, caption, resp.Data); err != nil {
 		cc.MarkMediaFailed()
 		return fmt.Errorf("imageedit send: %w", err)

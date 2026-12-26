@@ -346,6 +346,11 @@ func msgField() Field {
 	return boundedText("msg", "", false, 4096)
 }
 
+// captionField is msg for a generated or edited picture, where it is the caption.
+func captionField() Field {
+	return boundedText("msg", "always fill in: the caption under the finished picture, one short line in your persona, handing it over as already made. Never the prompt, a description of it, or a waiting line", false, 1024)
+}
+
 func argsField(required bool, desc string) Field { return text("args", desc, required) }
 
 func queryField(required bool) Field {

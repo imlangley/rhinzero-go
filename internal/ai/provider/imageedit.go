@@ -414,6 +414,9 @@ type imageHTTPError struct {
 func (e *imageHTTPError) Error() string { return e.err.Error() }
 func (e *imageHTTPError) Unwrap() error { return e.err }
 
+// HTTPStatus lets the command tell a refused prompt from a busy provider.
+func (e *imageHTTPError) HTTPStatus() int { return e.status }
+
 // imageFallbackEligible reports whether a primary failure is safe proof of no
 // work: unconfigured primary or an explicit 401/403/429 rejection. Bad input,
 // 5xx, timeout/cancel, transport/read/decode and result-fetch failures are
