@@ -194,7 +194,7 @@ func drawRichLine(dst *image.NRGBA, gs richLine, x, baseline float64, f font.Fac
 			continue
 		}
 		s := supported(f, g)
-		drawTextPx(dst, f, s, cursor, baseline, c)
+		drawTextBold(dst, f, s, cursor, baseline, 1, c)
 		cursor += textWidth(f, g)
 	}
 }

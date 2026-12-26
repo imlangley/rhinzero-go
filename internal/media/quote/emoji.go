@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"strconv"
@@ -34,6 +35,18 @@ func emojiAssetKey(g string) string {
 func loadEmojiRaw(key string) (image.Image, string, bool) {
 	if v, ok := emojiRaw.Load(key); ok {
 		return v.(image.Image), key, true
+	}
+	if key == "1f90d" { // the white heart is the red one without its color
+		red, _, ok := loadEmojiRaw("2764-fe0f")
+		if !ok {
+			return nil, "", false
+		}
+		white := imaging.AdjustFunc(red, func(c color.NRGBA) color.NRGBA {
+			v := clampByte(150 + float64(c.R)*0.36)
+			return color.NRGBA{R: v, G: v, B: v, A: c.A}
+		})
+		emojiRaw.Store(key, white)
+		return white, key, true
 	}
 	data, err := emojiFS.ReadFile("assets/emoji/" + key + ".png")
 	if err != nil {

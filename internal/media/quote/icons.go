@@ -4,20 +4,40 @@ import (
 	"image"
 	"image/color"
 	"math"
+
+	"golang.org/x/image/font"
 )
 
 // fpoint is a point in the reference's 24x24 icon unit space.
 type fpoint struct{ x, y float64 }
 
-// drawIcon ports drawContextMenuVectorIcon (html:3984-4129). Only the six
-// rows present in the incoming Indonesian menu are implemented: reply,
-// forward, copy, star, delete and more.
+// drawIcon draws the menu icons. reply, forward, copy, delete and more port
+// drawContextMenuVectorIcon (html:3984-4129).
+// symbols are the menu icons SF Pro carries itself; drawIcon covers the rest
+// and any other font.
+var symbols = map[string]rune{"reply": 0x10024c, "forward": 0x100250, "copy": 0x100241, "delete": 0x100211}
+
+func drawSymbol(dst *image.NRGBA, f font.Face, name string, cx, cy int, c color.NRGBA) bool {
+	r, ok := symbols[name]
+	if !ok {
+		return false
+	}
+	b, _, ok := f.GlyphBounds(r)
+	if !ok || b.Empty() {
+		return false
+	}
+	x := cx - ((b.Min.X + b.Max.X) / 2).Round()
+	y := cy - ((b.Min.Y + b.Max.Y) / 2).Round()
+	drawTextBold(dst, f, string(r), float64(x), float64(y), 1, c)
+	return true
+}
+
 func drawIcon(dst *image.NRGBA, typ string, x, y, size int, c color.NRGBA) {
 	if size <= 0 {
 		return
 	}
 	u := float64(size) / 24
-	w := 1.65 * u
+	w := 1.6 * u
 	switch typ {
 	case "reply":
 		strokeArrow(dst, x, y, u, false, w, c)
@@ -25,13 +45,24 @@ func drawIcon(dst *image.NRGBA, typ string, x, y, size int, c color.NRGBA) {
 		strokeArrow(dst, x, y, u, true, w, c)
 	case "copy":
 		drawCopyIcon(dst, x, y, u, w, c)
-	case "star":
-		pts := []fpoint{
-			{12, 2.5}, {14.95, 8.48}, {21.55, 9.44}, {16.77, 14.1},
-			{17.9, 20.68}, {12, 17.57}, {6.1, 20.68}, {7.23, 14.1},
-			{2.45, 9.44}, {9.05, 8.48},
+	case "private":
+		strokePath(dst, circlePts(8.5, 6.5, 3.6, 24), u, x, y, false, w, c, true)
+		body := append(cubicPts(fpoint{12.5, 13.6}, fpoint{7.5, 11.8}, fpoint{2.2, 13.6}, fpoint{2.2, 18.2}, 14), fpoint{2.2, 19.6}, fpoint{9.6, 19.6})
+		strokePath(dst, body, u, x, y, false, w, c, false)
+		strokePath(dst, []fpoint{{16.2, 12.4}, {12.4, 16.2}, {16.2, 20}}, u, x, y, false, w, c, false)
+		strokePath(dst, append([]fpoint{{12.4, 16.2}}, cubicPts(fpoint{16.5, 16.2}, fpoint{20, 16.2}, fpoint{21.8, 18}, fpoint{21.8, 21}, 10)...), u, x, y, false, w, c, false)
+	case "ai":
+		// Meta AI's ring of eight tilted petals.
+		for i := range 8 {
+			a := math.Pi / 4 * float64(i)
+			sin, cos := math.Sincos(a)
+			petal := circlePts(0, 0, 1, 16)
+			for j, p := range petal {
+				px, py := 8+p.x*2.5-p.y*0.9, p.x*1.2+p.y*1.6
+				petal[j] = fpoint{12 + px*cos - py*sin, 12 + px*sin + py*cos}
+			}
+			strokePath(dst, petal, u, x, y, false, w*0.85, c, true)
 		}
-		strokePath(dst, pts, u, x, y, false, w, c, true)
 	case "delete":
 		drawDeleteIcon(dst, x, y, u, w, c)
 	case "more":

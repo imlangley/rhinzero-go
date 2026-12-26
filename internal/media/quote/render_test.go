@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/disintegration/imaging"
 )
 
 func TestRenderSquarePNG(t *testing.T) {
@@ -79,14 +82,40 @@ func TestRenderUnknownNames(t *testing.T) {
 	}
 }
 
-// The released reaction tray's seventh slot is the "100" glyph. Guard the
-// constant and its embedded asset so the tray never regresses to 🧐.
-func TestReactionSeventhIsHundred(t *testing.T) {
-	if emojis[6] != "💯" {
-		t.Fatalf("seventh reaction = %q, want 💯", emojis[6])
+// The tray's peeking seventh slot is the white heart, drawn from the red one.
+func TestReactionSeventhIsWhiteHeart(t *testing.T) {
+	img, ok := emojiImage(emojis[6], 64)
+	if emojis[6] != "🤍" || !ok {
+		t.Fatalf("seventh reaction = %q, drawable %v", emojis[6], ok)
 	}
-	if _, ok := emojiImage(emojis[6], 64); !ok {
-		t.Fatal("💯 asset missing from embedded emoji set")
+	if c := color.NRGBAModel.Convert(img.At(32, 32)).(color.NRGBA); c.R != c.G || c.G != c.B || c.R < 200 || c.A != 255 {
+		t.Fatalf("heart center = %v, want near white", c)
+	}
+}
+
+// A sender photo fills the round slot beside the bubble in a group and never
+// appears in a private chat.
+func TestAvatarOnlyInGroup(t *testing.T) {
+	photo := image.NewNRGBA(image.Rect(0, 0, 40, 20))
+	draw.Draw(photo, photo.Bounds(), image.NewUniform(color.NRGBA{G: 255, A: 255}), image.Point{}, draw.Src)
+	count := func(in Input) (n int) {
+		in.Avatar = photo
+		img, err := RenderImage(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < len(img.Pix); i += 4 {
+			if img.Pix[i] == 0 && img.Pix[i+1] == 255 && img.Pix[i+2] == 0 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(Input{Text: "halo", SenderName: "Budi", Group: true}); n < 2000 {
+		t.Fatalf("group photo covers %d pixels", n)
+	}
+	if n := count(Input{Text: "halo"}); n != 0 {
+		t.Fatalf("private chat shows %d photo pixels", n)
 	}
 }
 
@@ -101,7 +130,7 @@ func TestDrawGlassCacheExact(t *testing.T) {
 		r          float64
 	}{
 		{"pill", 0, 0, pillW, pillH, 27 * S},
-		{"menu", 0, pillH + 7*S + 40*S + 7*S, menuW, menuH, 22 * S},
+		{"menu", 0, pillH + 7*S + 40*S + 7*S, menuW, menuHeight(menuRows(true)), menuR},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,8 +268,8 @@ func TestFrameLayoutBounds(t *testing.T) {
 				t.Fatalf("measure: %v", err)
 			}
 			l := frameLayout(m)
-			totalH := pillH + 7*S + m.bubbleH + 7*S + menuH
-			maxClusterW := math.Max(pillW, math.Max(m.bubbleW, menuW))
+			totalH := pillH + 7*S + m.bubbleH + 7*S + menuHeight(m.rows)
+			maxClusterW := m.gutter + math.Max(pillW, math.Max(m.bubbleW, menuW))
 			base := math.Min(stickerScale, math.Min(availH/totalH, availW/maxClusterW))
 
 			if l.fit < base-1e-9 || l.fit > frameZoomCap*base+1e-9 {
@@ -250,8 +279,8 @@ func TestFrameLayoutBounds(t *testing.T) {
 				t.Fatalf("short case did not zoom up: fit %.5f base %.5f", l.fit, base)
 			}
 			// Whole reaction tray (widest element) inside the frame with margin.
-			if l.ox < (float64(canvasSize)-availW)/2-0.5 || l.ox+pillW*l.fit > float64(canvasSize) {
-				t.Fatalf("tray not framed: ox=%.3f right=%.3f", l.ox, l.ox+pillW*l.fit)
+			if l.ox < (float64(canvasSize)-availW)/2-0.5 || l.ox+(m.gutter+pillW)*l.fit > float64(canvasSize) {
+				t.Fatalf("tray not framed: ox=%.3f right=%.3f", l.ox, l.ox+(m.gutter+pillW)*l.fit)
 			}
 			// Tray, bubble and the full Balas capsule stay on canvas.
 			if l.oy < 0 || l.oy+focusHeight(m.bubbleH)*l.fit > float64(canvasSize) {
@@ -283,4 +312,21 @@ func resetGlassCache() {
 	glassCache = map[glassKey]*glassSurface{}
 	glassOrder = nil
 	glassMu.Unlock()
+}
+
+// The plus button is glass: the seventh emoji shows dimly through its left side
+// and nothing darkens the part of the emoji beside it.
+func TestPlusIsGlassOverSeventhEmoji(t *testing.T) {
+	l := layout{fit: 1, ox: 60, oy: 60}
+	img := image.NewNRGBA(image.Rect(0, 0, l.X(pillW)+60, l.Y(pillH)+60))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.NRGBA{R: 20, G: 20, B: 20, A: 255}), image.Point{}, draw.Src)
+	drawPill(img, imaging.Clone(img), l)
+	at := func(x float64) int { return int(img.NRGBAAt(l.X(x), l.Y(pillH/2)).G) }
+	left, right := at(plusX+4*S), at(plusX+plusSize-4*S)
+	if left <= right+8 || left > 150 {
+		t.Fatalf("under the plus: left %d, right %d, want the heart to shine through dimly", left, right)
+	}
+	if heart := at(plusX - 4*S); heart < 220 {
+		t.Fatalf("heart beside the plus = %d, want near white", heart)
+	}
 }
