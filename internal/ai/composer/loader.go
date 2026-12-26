@@ -20,10 +20,10 @@ const (
 	// CoreHeading marks the social-voice contract in persona/SOUL.md. Planning
 	// rounds, which write most replies, see only this section and the samples.
 	CoreHeading  = "## Core"
-	coreCapChars = 3200
+	coreCapChars = 5600
 	loreCapChars = 400
 	// voiceCapChars bounds the sample exchanges.
-	voiceCapChars = 2000
+	voiceCapChars = 3000
 
 	// operatingCoreHeading marks the runtime constraints in AGENTS.md. Only
 	// planning extracts it; full composition already carries the raw AGENTS.

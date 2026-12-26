@@ -329,7 +329,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 		return TurnResult{}, fmt.Errorf("pel: load summary: %w", err)
 	}
 	history := make([]ai.Message, 0, len(rows)+1)
-	for _, row := range rows {
+	for i, row := range rows {
 		// v1 stored assistant turns with role "model" (rhinService.js:346);
 		// normalize to the OpenAI-compatible role at the read boundary so the
 		// provider never receives an unknown role. The stored row is left
@@ -337,7 +337,11 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) (result TurnResul
 		// only when building a provider request, so stored rows stay raw and
 		// compaction can re-insert them verbatim.
 		role := normalizeStoredRole(row.Role)
-		history = append(history, ai.Message{Role: role, Text: attributedHistoryText(req, row.SenderJID, role, row.Content)})
+		text := attributedHistoryText(req, row.SenderJID, role, row.Content)
+		if role == ai.RoleUser && (i == 0 || row.CreatedAt-rows[i-1].CreatedAt >= historyGap.Milliseconds()) {
+			text = historySentAt(row.CreatedAt, now()) + text
+		}
+		history = append(history, ai.Message{Role: role, Text: text})
 	}
 	userMsg := ai.Message{Role: ai.RoleUser, Text: attributedHistoryText(req, req.SenderJID, ai.RoleUser, req.Text), ImageInputs: req.Images}
 	if err := e.DB.AppendAIMessage(turnCtx, req.ChatJID, req.SenderJID, string(ai.RoleUser), req.Text, int64(compaction.EstimateTokens(req.Text))); err != nil {
@@ -1225,6 +1229,20 @@ func attributedText(group bool, sender string, role ai.Role, text string) string
 		return "[speaker unknown]\n" + text
 	}
 	return fmt.Sprintf("[speaker %q]\n%s", sender, text)
+}
+
+// historyGap is the silence after which an earlier message is no longer "just now".
+const historyGap = 3 * time.Hour
+
+// historySentAt marks when a conversation in the history started, so a question
+// from days ago is not answered as if it came just now. Only user messages carry
+// it: the model would copy it from its own.
+func historySentAt(createdAt int64, now time.Time) string {
+	sent := time.UnixMilli(createdAt)
+	if now.Sub(sent) < historyGap {
+		return ""
+	}
+	return "[sent " + sent.In(composer.JakartaLocation).Format("2006-01-02 15:04") + " WIB]\n"
 }
 
 func attributedHistoryText(req TurnRequest, sender string, role ai.Role, text string) string {
