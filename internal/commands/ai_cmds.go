@@ -605,7 +605,7 @@ func aiImageLeaf(env ingest.Envelope) (ingest.Envelope, bool) {
 // aiDocumentLeaf selects a non-image document leaf current-first, then quoted.
 func aiDocumentLeaf(env ingest.Envelope) (ingest.Envelope, ingest.MediaInfo, bool) {
 	pick := func(mi ingest.MediaInfo) bool {
-		return mi.Kind == ingest.MediaDocument && !strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
+		return mi.Kind == ingest.MediaDocument && !isMenuDocument(mi) && !strings.HasPrefix(strings.ToLower(mi.MimeType), "image/")
 	}
 	switch {
 	case pick(env.Media):

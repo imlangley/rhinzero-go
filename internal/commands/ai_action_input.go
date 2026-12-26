@@ -31,6 +31,8 @@ func aiActionMediaKind(media ingest.MediaInfo) string {
 	case ingest.MediaDocument:
 		mime := strings.ToLower(strings.TrimSpace(media.MimeType))
 		switch {
+		case isMenuDocument(media):
+			return ""
 		case strings.HasPrefix(mime, "image/"):
 			return "image"
 		case mime == "application/pdf":

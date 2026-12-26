@@ -573,6 +573,12 @@ const (
 	menuDocumentV1Bytes = "Rhinzero Menu"
 )
 
+// isMenuDocument recognizes the bot's own .menu card, which is labelled PDF but
+// has nothing to read; its caption is the content.
+func isMenuDocument(mi ingest.MediaInfo) bool {
+	return mi.FileName == menuDocumentV1Name && (mi.Size == 0 || mi.Size == uint64(len(menuDocumentV1Bytes)))
+}
+
 // sendMenuDocument sends the v1 document payload. It reports whether the
 // captioned (new) seam delivered the summary. A send error is returned with
 // its cause and never followed by a replay; the legacy captionless seam is the

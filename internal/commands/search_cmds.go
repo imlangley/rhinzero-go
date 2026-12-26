@@ -1121,6 +1121,9 @@ func (sc *searchCmds) pinterestCmd() dispatch.HandlerFunc {
 			if err != nil {
 				return failProvider(cc, "pinterest", "", err)
 			}
+			if len(fetched) == 0 {
+				return &dispatch.UsageError{Message: "ga nemu hasil nih."}
+			}
 			urls = fetched
 			sc.mem.storeList(key, urls)
 		}

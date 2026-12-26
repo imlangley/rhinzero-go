@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,13 +39,18 @@ func (a *App) executeAICommand(ctx context.Context, deps *commands.Deps, dispatc
 		if err != nil {
 			return ai.ToolResult{Terminal: true, IsError: true}, fmt.Errorf("app: resolve action ref: %w", err)
 		}
+		// A wrong ref beside freshly sent media means that media.
+		if !ok && !strings.HasPrefix(req.Ref, "artifact:") &&
+			quoteMediaConsumed(env.Media, func(kind string) bool { return slices.Contains(req.RefConsumes, kind) }) {
+			resolved, ok = aiResolvedRef{useQuote: true}, true
+		}
 		if !ok {
 			return a.aiActionNoWork(ctx, dispatcher, env, "hasil yang lu maksud udah ga ada atau ga cocok buat aksi ini. coba kirim atau balas ulang ya")
 		}
 		switch {
 		case resolved.useQuote:
-			// The quote's own media is the input: the child command re-reads
-			// env.Quoted (same trusted frame). Clear the ref so no payload
+			// The quoted or attached media is the input: the child command re-reads
+			// it from env (same trusted frame). Clear the ref so no payload
 			// rewrite or URL gate applies.
 			req.Ref = ""
 			req.URL = ""

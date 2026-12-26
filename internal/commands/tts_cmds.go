@@ -184,7 +184,7 @@ func (v *voiceCommands) synthesizeAndSend(ctx context.Context, cc *dispatch.Comm
 		}
 		// Provider limit / malformed body / timeout: a real failure. The
 		// dispatcher owns the single failure line and the refund.
-		return fmt.Errorf("voice: %w", err)
+		return providerFailureNote(fmt.Errorf("voice: %w", err))
 	}
 	ptt := isAIVoice(ctx)
 	if ptt {
