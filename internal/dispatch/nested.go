@@ -22,8 +22,9 @@ import (
 const (
 	maxNestedCommandLen = 64
 	maxNestedRawArgs    = 4096
-	maxNestedArgs       = 64
-	maxNestedArgLen     = 512
+	// The most words RawArgs can hold: a long picture prompt is one valid argument.
+	maxNestedArgs   = maxNestedRawArgs / 2
+	maxNestedArgLen = 512
 )
 
 // NestedInvocation is the child command the trusted parent wants to run.
@@ -180,9 +181,6 @@ func nestedEnvelope(parent ingest.Envelope, inv NestedInvocation) (ingest.Envelo
 	}
 	if inv.Args == nil && inv.RawArgs != "" {
 		args = strings.Fields(inv.RawArgs)
-		if len(args) > maxNestedArgs {
-			return ingest.Envelope{}, fmt.Errorf("dispatch: nested args too many")
-		}
 		for _, arg := range args {
 			if len(arg) > maxNestedArgLen {
 				return ingest.Envelope{}, fmt.Errorf("dispatch: nested arg too large")

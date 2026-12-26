@@ -239,14 +239,19 @@ func TestAIParityActionGeneration(t *testing.T) {
 	a, replies, media := bridgeApp(t)
 	provider := &bridgeImageProvider{data: bridgePNG(t)}
 	a.pending.cmdDeps.ImageEditP = provider
+	// A model writes prompts far longer than 64 words; they must reach the provider whole.
+	prompt := strings.TrimSpace(strings.Repeat("orange cat ", 100))
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_text2img",
-		`{"args":"orange cat","gen":{"size":"1024x1024"}}`))
+		`{"args":"`+prompt+`","gen":{"size":"1024x1024"}}`))
 	bridgeDispatch(t, a, dmEvent("gen-1", passiveChat, passiveUser, "bikin gambar kucing"))
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_text2img") {
 		t.Fatalf("provider reqs=%d", len(p.reqs))
 	}
 	if len(provider.reqs) != 1 {
 		t.Fatalf("image provider calls=%d", len(provider.reqs))
+	}
+	if !strings.Contains(provider.reqs[0].Prompt, prompt) {
+		t.Fatalf("prompt was cut: %q", provider.reqs[0].Prompt)
 	}
 	gen := provider.reqs[0].Generation
 	if gen == nil || gen.Size == nil || *gen.Size != "1024x1024" {

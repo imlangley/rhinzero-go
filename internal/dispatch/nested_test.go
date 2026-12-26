@@ -150,9 +150,12 @@ func TestAIParityNestedDerivedArgsBounds(t *testing.T) {
 	ctx := withReplyEnvelope(context.Background(), parentCC.Envelope)
 	ctx = context.WithValue(ctx, commandContextKey{}, parentCC)
 
-	tooMany := strings.TrimSpace(strings.Repeat("a ", maxNestedArgs+1))
-	if res := p.d.ExecuteNested(ctx, NestedInvocation{Command: "paid", RawArgs: tooMany}, time.Now()); res.Result != ResultFailed || res.Err == nil || !strings.Contains(res.Err.Error(), "too many") {
-		t.Fatalf("derived arg count accepted: %+v", res)
+	tooMany := strings.Fields(strings.Repeat("a ", maxNestedArgs+1))
+	if res := p.d.ExecuteNested(ctx, NestedInvocation{Command: "paid", RawArgs: "a", Args: tooMany}, time.Now()); res.Result != ResultFailed || res.Err == nil || !strings.Contains(res.Err.Error(), "too many") {
+		t.Fatalf("explicit arg count accepted: %+v", res)
+	}
+	if res := p.d.ExecuteNested(ctx, NestedInvocation{Command: "paid", RawArgs: strings.Repeat("a ", maxNestedArgs+1)}, time.Now()); res.Result != ResultFailed || res.Err == nil || !strings.Contains(res.Err.Error(), "too large") {
+		t.Fatalf("oversized raw args accepted: %+v", res)
 	}
 	tooLong := strings.Repeat("x", maxNestedArgLen+1)
 	if res := p.d.ExecuteNested(ctx, NestedInvocation{Command: "paid", RawArgs: tooLong}, time.Now()); res.Result != ResultFailed || res.Err == nil || !strings.Contains(res.Err.Error(), "too large") {
