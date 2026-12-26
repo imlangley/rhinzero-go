@@ -17,31 +17,17 @@ var ErrInvalidImageGenerationOptions = errors.New("ai: invalid image generation 
 
 // ImageGenerationOptions is the typed per-request overlay for
 // /images/generations. Source: services/media/rhinImageEdit.js:164-212 and
-// sanitizeImageGenOptions. Nil pointers mean "leave the operator/env default
-// (or omit the wire field)"; explicit false/0 are preserved.
+// sanitizeImageGenOptions. A nil size keeps the operator/env
+// default. RhinAI ignores every other knob, so things to avoid go in the prompt.
 type ImageGenerationOptions struct {
-	Size             *string `json:"size,omitempty"`
-	NegativePrompt   *string `json:"negative_prompt,omitempty"`
-	Seed             *int64  `json:"seed,omitempty"`
-	PromptExtend     *bool   `json:"prompt_extend,omitempty"`
-	Watermark        *bool   `json:"watermark,omitempty"`
-	PromptExtendMode *string `json:"prompt_extend_mode,omitempty"`
-	EnableThinking   *bool   `json:"enable_thinking,omitempty"`
-	ThinkingMode     *bool   `json:"thinking_mode,omitempty"`
+	Size *string `json:"size,omitempty"`
 }
 
 var imageGenerationSizeRe = regexp.MustCompile(`(?i)^\d+\s*[x*×:]\s*\d+$`)
 
-// NormalizeImageGeneration applies the source normalization rules and validates
-// the bounded fields. It returns a nil overlay unchanged. Invalid size, seed or
-// mode returns ErrInvalidImageGenerationOptions with a safe field-only message.
-//
-// Source parity details:
-//   - size: trim, 16-char cap, auto, W:H or WxH (whitespace removed)
-//   - negative_prompt: trim, 500-char cap; empty is omitted
-//   - seed: 0..2147483647
-//   - prompt_extend_mode: direct|agent
-//   - enable_thinking: omitted when prompt_extend is explicitly false
+// NormalizeImageGeneration normalizes the size (trim, 16-char cap, auto, W:H or
+// WxH with whitespace removed). It returns a nil overlay unchanged. An invalid
+// size returns ErrInvalidImageGenerationOptions with a safe field-only message.
 func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptions, error) {
 	if in == nil {
 		return nil, nil
@@ -63,51 +49,6 @@ func NormalizeImageGeneration(in *ImageGenerationOptions) (*ImageGenerationOptio
 		default:
 			return nil, fmt.Errorf("%w: size", ErrInvalidImageGenerationOptions)
 		}
-	}
-
-	if in.NegativePrompt != nil {
-		v := media.CutRunes(strings.TrimSpace(*in.NegativePrompt), 500)
-		if v != "" {
-			out.NegativePrompt = &v
-		}
-	}
-
-	if in.Seed != nil {
-		v := *in.Seed
-		if v < 0 || v > 2147483647 {
-			return nil, fmt.Errorf("%w: seed", ErrInvalidImageGenerationOptions)
-		}
-		out.Seed = &v
-	}
-
-	if in.PromptExtend != nil {
-		v := *in.PromptExtend
-		out.PromptExtend = &v
-	}
-	if in.Watermark != nil {
-		v := *in.Watermark
-		out.Watermark = &v
-	}
-	if in.PromptExtendMode != nil {
-		raw := strings.ToLower(strings.TrimSpace(media.CutRunes(*in.PromptExtendMode, 16)))
-		switch raw {
-		case "":
-		case "direct", "agent":
-			out.PromptExtendMode = &raw
-		default:
-			return nil, fmt.Errorf("%w: prompt_extend_mode", ErrInvalidImageGenerationOptions)
-		}
-	}
-	if in.EnableThinking != nil {
-		// Source drops enable_thinking only on an explicit prompt_extend=false.
-		if in.PromptExtend == nil || *in.PromptExtend {
-			v := *in.EnableThinking
-			out.EnableThinking = &v
-		}
-	}
-	if in.ThinkingMode != nil {
-		v := *in.ThinkingMode
-		out.ThinkingMode = &v
 	}
 	return out, nil
 }

@@ -312,8 +312,7 @@ func TestRhinAPIImageSourceHandling(t *testing.T) {
 	})
 }
 
-// TestRhinAPIImageIncompatibleOptionsSkipFallback proves explicit unsupported
-// generation overlays (including NegativePrompt without explicit anime style)
+// TestRhinAPIImageIncompatibleOptionsSkipFallback proves an explicit size
 // and non-default primary output options skip the fallback and preserve the
 // primary error; invalid options make no request at all.
 func TestRhinAPIImageIncompatibleOptionsSkipFallback(t *testing.T) {
@@ -325,13 +324,6 @@ func TestRhinAPIImageIncompatibleOptionsSkipFallback(t *testing.T) {
 		wantInvalid bool
 	}{
 		{"size", &ai.ImageGenerationOptions{Size: imageGenStringPtr("1024x1024")}, "", nil, false},
-		{"negative prompt", &ai.ImageGenerationOptions{NegativePrompt: imageGenStringPtr("blur")}, "", nil, false},
-		{"seed", &ai.ImageGenerationOptions{Seed: imageGenInt64Ptr(7)}, "", nil, false},
-		{"prompt extend", &ai.ImageGenerationOptions{PromptExtend: imageGenBoolPtr(false)}, "", nil, false},
-		{"watermark", &ai.ImageGenerationOptions{Watermark: imageGenBoolPtr(false)}, "", nil, false},
-		{"prompt extend mode", &ai.ImageGenerationOptions{PromptExtendMode: imageGenStringPtr("direct")}, "", nil, false},
-		{"enable thinking", &ai.ImageGenerationOptions{EnableThinking: imageGenBoolPtr(true)}, "", nil, false},
-		{"thinking mode", &ai.ImageGenerationOptions{ThinkingMode: imageGenBoolPtr(false)}, "", nil, false},
 		{"preset", nil, "style", nil, false},
 		{"invalid size", &ai.ImageGenerationOptions{Size: imageGenStringPtr("huge")}, "", nil, true},
 		{"env codec", nil, "", func(e *config.Env) { e.ImageEditCodec = "jpeg" }, false},

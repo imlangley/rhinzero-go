@@ -27,7 +27,7 @@ func localBenchActionFixtures() map[string]string {
 		"sc": `{"url":"https://soundcloud.com/bench/track","type":"audio"}`,
 
 		// Runtime tools (13 offered of 22; 9 are inventory-only).
-		"text2img":        `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024","seed":42}}`,
+		"text2img":        `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024"}}`,
 		"removebg":        `{}`,
 		"tourl":           `{}`,
 		"transcribe":      `{}`,

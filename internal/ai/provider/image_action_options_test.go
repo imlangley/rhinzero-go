@@ -17,8 +17,6 @@ import (
 )
 
 func imageGenStringPtr(s string) *string { return &s }
-func imageGenBoolPtr(b bool) *bool       { return &b }
-func imageGenInt64Ptr(n int64) *int64    { return &n }
 
 func imageGenServer(t *testing.T, body *atomic.Value) *httptest.Server {
 	t.Helper()
@@ -57,14 +55,7 @@ func TestAIParityImageGenerationPerRequestWire(t *testing.T) {
 	_, err := c.EditImage(context.Background(), ai.ImageEditRequest{
 		Prompt: "p",
 		Generation: &ai.ImageGenerationOptions{
-			Size:             imageGenStringPtr("1024 x 1024"),
-			NegativePrompt:   imageGenStringPtr("  blur  "),
-			Seed:             imageGenInt64Ptr(42),
-			PromptExtend:     imageGenBoolPtr(false),
-			Watermark:        imageGenBoolPtr(true),
-			PromptExtendMode: imageGenStringPtr("AGENT"),
-			EnableThinking:   imageGenBoolPtr(true),
-			ThinkingMode:     imageGenBoolPtr(true),
+			Size: imageGenStringPtr("1024 x 1024"),
 		},
 	})
 	if err != nil {
@@ -72,24 +63,15 @@ func TestAIParityImageGenerationPerRequestWire(t *testing.T) {
 	}
 	req := decodeImageBody(t, body.Load().(string))
 	for k, want := range map[string]string{
-		"size":               `"1024x1024"`,
-		"negative_prompt":    `"blur"`,
-		"seed":               `42`,
-		"prompt_extend":      `false`,
-		"watermark":          `true`,
-		"prompt_extend_mode": `"agent"`,
-		"thinking_mode":      `true`,
-		"quality":            `"high"`,
-		"background":         `"transparent"`,
-		"image_detail":       `"original"`,
-		"codec":              `"jpeg"`,
+		"size":         `"1024x1024"`,
+		"quality":      `"high"`,
+		"background":   `"transparent"`,
+		"image_detail": `"original"`,
+		"codec":        `"jpeg"`,
 	} {
 		if string(req[k]) != want {
 			t.Errorf("%s = %s, want %s", k, req[k], want)
 		}
-	}
-	if _, ok := req["enable_thinking"]; ok {
-		t.Error("enable_thinking must be dropped when prompt_extend is explicitly false")
 	}
 	if _, ok := req["output_compression"]; !ok {
 		t.Error("output_compression missing for jpeg codec")
@@ -103,9 +85,6 @@ func TestAIParityImageGenerationPerRequestWire(t *testing.T) {
 	req = decodeImageBody(t, body.Load().(string))
 	if string(req["size"]) != `"1536x1024"` {
 		t.Errorf("second request size = %s, want env default", req["size"])
-	}
-	if _, ok := req["negative_prompt"]; ok {
-		t.Error("second request leaked per-request negative_prompt")
 	}
 }
 
@@ -130,43 +109,6 @@ func TestAIParityImageGenerationUnsetPreservesEnv(t *testing.T) {
 	}
 	if string(req["watermark"]) != "false" {
 		t.Errorf("watermark = %s, want default false", req["watermark"])
-	}
-}
-
-func TestAIParityImageGenerationExplicitFalseAndZero(t *testing.T) {
-	var body atomic.Value
-	srv := imageGenServer(t, &body)
-	defer srv.Close()
-	env := testEnv(srv.URL)
-
-	_, err := New(env).EditImage(context.Background(), ai.ImageEditRequest{
-		Prompt: "p",
-		Generation: &ai.ImageGenerationOptions{
-			Size:             imageGenStringPtr("16:9"),
-			Seed:             imageGenInt64Ptr(0),
-			PromptExtend:     imageGenBoolPtr(true),
-			Watermark:        imageGenBoolPtr(false),
-			PromptExtendMode: imageGenStringPtr("direct"),
-			EnableThinking:   imageGenBoolPtr(false),
-			ThinkingMode:     imageGenBoolPtr(false),
-		},
-	})
-	if err != nil {
-		t.Fatalf("edit: %v", err)
-	}
-	req := decodeImageBody(t, body.Load().(string))
-	for k, want := range map[string]string{
-		"size":               `"16:9"`,
-		"seed":               `0`,
-		"prompt_extend":      `true`,
-		"watermark":          `false`,
-		"prompt_extend_mode": `"direct"`,
-		"enable_thinking":    `false`,
-		"thinking_mode":      `false`,
-	} {
-		if string(req[k]) != want {
-			t.Errorf("%s = %s, want %s", k, req[k], want)
-		}
 	}
 }
 
@@ -205,7 +147,6 @@ func TestAIParityImageGenerationConcurrentIsolation(t *testing.T) {
 				Prompt: tc.prompt,
 				Generation: &ai.ImageGenerationOptions{
 					Size: imageGenStringPtr(tc.size),
-					Seed: imageGenInt64Ptr(int64(len(tc.prompt))),
 				},
 			})
 			if err != nil {
@@ -245,9 +186,6 @@ func TestAIParityImageGenerationInvalidNoRequest(t *testing.T) {
 		leak string
 	}{
 		{"size", &ai.ImageGenerationOptions{Size: imageGenStringPtr("huge")}, "huge"},
-		{"seed low", &ai.ImageGenerationOptions{Seed: imageGenInt64Ptr(-1)}, "-1"},
-		{"seed high", &ai.ImageGenerationOptions{Seed: imageGenInt64Ptr(2147483648)}, "2147483648"},
-		{"mode", &ai.ImageGenerationOptions{PromptExtendMode: imageGenStringPtr("turbo")}, "turbo"},
 	}
 	for _, tc := range cases {
 		_, err := c.EditImage(context.Background(), ai.ImageEditRequest{
@@ -274,13 +212,12 @@ func TestAIParityImageGenerationVisionContext(t *testing.T) {
 
 	ctx := ai.WithImageGeneration(context.Background(), ai.ImageGenerationOptions{
 		Size: imageGenStringPtr("9:16"),
-		Seed: imageGenInt64Ptr(9),
 	})
 	if _, err := vision.RunImageEdit(ctx, c, "", "cat", nil); err != nil {
 		t.Fatalf("vision edit: %v", err)
 	}
 	req := decodeImageBody(t, body.Load().(string))
-	if string(req["size"]) != `"9:16"` || string(req["seed"]) != `9` {
-		t.Fatalf("vision context body = size %s seed %s", req["size"], req["seed"])
+	if string(req["size"]) != `"9:16"` {
+		t.Fatalf("vision context body = size %s", req["size"])
 	}
 }

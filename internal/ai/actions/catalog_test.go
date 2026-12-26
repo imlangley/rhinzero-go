@@ -179,7 +179,7 @@ func TestAIParityActionBuildFamilies(t *testing.T) {
 		{"sc", `{"url":"https://soundcloud.com/a/b","type":"audio"}`, "soundcloud", "https://soundcloud.com/a/b", "", "https://soundcloud.com/a/b", false},
 		{"sc", `{"url":"https://soundcloud.com/a/b"}`, "soundcloud", "https://soundcloud.com/a/b", "", "https://soundcloud.com/a/b", false},
 		{"tt", `{"url":"https://www.tiktok.com/@a/video/1"}`, "tiktok", "https://www.tiktok.com/@a/video/1", "", "https://www.tiktok.com/@a/video/1", false},
-		{"text2img", `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024","seed":42}}`, "txt2img", "orange cat", "", "", false},
+		{"text2img", `{"args":"orange cat","msg":"bikin","gen":{"size":"1024x1024"}}`, "txt2img", "orange cat", "", "", false},
 		{"imageedit", `{"prompt":"make it anime","confidence":0.9,"gen":{"size":"16:9"}}`, "imageedit", "make it anime", "", "", false},
 		{"videoenhance", `{"msg":"enhance"}`, "vhd", "", "", "", false},
 		{"docask", `{"question":"ringkas","pages":"1-2"}`, "docask", "1-2|ringkas", "", "", false},
@@ -464,7 +464,7 @@ func TestAIParityActionRejectsModelConfirmForEveryQuery(t *testing.T) {
 }
 
 func TestAIParityActionGenerationIsExposed(t *testing.T) {
-	req := mustBuild(t, "text2img", `{"args":"cat","gen":{"size":"1024x1024","seed":2147483647,"negative_prompt":"blur","prompt_extend":true,"watermark":false}}`)
+	req := mustBuild(t, "text2img", `{"args":"cat","gen":{"size":"1024x1024"}}`)
 	if len(req.Gen) == 0 {
 		t.Fatal("text2img gen was silently dropped")
 	}
@@ -472,18 +472,19 @@ func TestAIParityActionGenerationIsExposed(t *testing.T) {
 	if err := json.Unmarshal(req.Gen, &gen); err != nil {
 		t.Fatalf("gen JSON: %v", err)
 	}
-	if gen["size"] != "1024x1024" || gen["negative_prompt"] != "blur" {
+	if gen["size"] != "1024x1024" {
 		t.Errorf("gen = %s", req.Gen)
 	}
-	req = mustBuild(t, "imageedit", `{"prompt":"x","gen":{"size":"9:16","thinking_mode":true}}`)
-	if len(req.Gen) == 0 || !strings.Contains(string(req.Gen), "9:16") || !strings.Contains(string(req.Gen), "thinking_mode") {
+	req = mustBuild(t, "imageedit", `{"prompt":"x","gen":{"size":"9:16"}}`)
+	if len(req.Gen) == 0 || !strings.Contains(string(req.Gen), "9:16") {
 		t.Errorf("imageedit gen = %s", req.Gen)
 	}
 	for _, raw := range []string{
 		`{"args":"cat","gen":{"size":"huge"}}`,
 		`{"args":"cat","gen":{"size":"4K"}}`,
-		`{"args":"cat","gen":{"seed":-1}}`,
-		`{"args":"cat","gen":{"seed":2147483648}}`,
+		// RhinAI ignores these, so they must stay out of the offered controls.
+		`{"args":"cat","gen":{"negative_prompt":"blur"}}`,
+		`{"args":"cat","gen":{"seed":7}}`,
 	} {
 		if _, err := descriptor(t, "text2img").Build(json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted invalid generation %s", raw)

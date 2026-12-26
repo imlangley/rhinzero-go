@@ -240,7 +240,7 @@ func TestAIParityActionGeneration(t *testing.T) {
 	provider := &bridgeImageProvider{data: bridgePNG(t)}
 	a.pending.cmdDeps.ImageEditP = provider
 	p := bridgeWireAction(t, a, bridgeActionCall(t, "action_text2img",
-		`{"args":"orange cat","gen":{"size":"1024x1024","seed":7,"thinking_mode":true}}`))
+		`{"args":"orange cat","gen":{"size":"1024x1024"}}`))
 	bridgeDispatch(t, a, dmEvent("gen-1", passiveChat, passiveUser, "bikin gambar kucing"))
 	if len(p.reqs) != 1 || !offeredTool(p.reqs[0], "action_text2img") {
 		t.Fatalf("provider reqs=%d", len(p.reqs))
@@ -249,8 +249,7 @@ func TestAIParityActionGeneration(t *testing.T) {
 		t.Fatalf("image provider calls=%d", len(provider.reqs))
 	}
 	gen := provider.reqs[0].Generation
-	if gen == nil || gen.Size == nil || *gen.Size != "1024x1024" || gen.Seed == nil || *gen.Seed != 7 ||
-		gen.ThinkingMode == nil || !*gen.ThinkingMode {
+	if gen == nil || gen.Size == nil || *gen.Size != "1024x1024" {
 		t.Fatalf("generation = %+v", gen)
 	}
 	if media.count(func(m *bridgeMedia) int { return m.images }) != 1 {

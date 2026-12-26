@@ -58,25 +58,19 @@ type imageOptions struct {
 // imageRequest is the /images/generations and /images/edits wire body (v1 rhinImageEdit.js:168-212).
 // Only fields the source actually sends are present; no invented keys.
 type imageRequest struct {
-	Model            string  `json:"model"`
-	Prompt           string  `json:"prompt"`
-	N                int     `json:"n"`
-	Size             string  `json:"size"`
-	Quality          string  `json:"quality"`
-	Background       string  `json:"background"`
-	ImageDetail      string  `json:"image_detail"`
-	OutputFmt        string  `json:"output_format"`
-	Codec            string  `json:"codec"`
-	RespFormat       string  `json:"response_format"`
-	Compression      *int    `json:"output_compression,omitempty"`
-	NegativePrompt   *string `json:"negative_prompt,omitempty"`
-	Seed             *int64  `json:"seed,omitempty"`
-	PromptExtend     *bool   `json:"prompt_extend,omitempty"`
-	PromptExtendMode *string `json:"prompt_extend_mode,omitempty"`
-	EnableThinking   *bool   `json:"enable_thinking,omitempty"`
-	ThinkingMode     *bool   `json:"thinking_mode,omitempty"`
-	Watermark        bool    `json:"watermark"`
-	Image            string  `json:"image,omitempty"`
+	Model       string `json:"model"`
+	Prompt      string `json:"prompt"`
+	N           int    `json:"n"`
+	Size        string `json:"size"`
+	Quality     string `json:"quality"`
+	Background  string `json:"background"`
+	ImageDetail string `json:"image_detail"`
+	OutputFmt   string `json:"output_format"`
+	Codec       string `json:"codec"`
+	RespFormat  string `json:"response_format"`
+	Compression *int   `json:"output_compression,omitempty"`
+	Watermark   bool   `json:"watermark"`
+	Image       string `json:"image,omitempty"`
 }
 
 // stableOptions builds the option set once from env, validating each enum to
@@ -129,21 +123,10 @@ func buildImageRequest(model, prompt string, img ai.MediaPart, o imageOptions, g
 		OutputFmt:   o.codec,
 		Codec:       o.codec,
 		RespFormat:  o.responseFmt,
-		Watermark:   false, // v1:167 clean outputs unless explicitly requested
+		Watermark:   false, // v1:167 clean outputs
 	}
-	if gen != nil {
-		if gen.Size != nil {
-			req.Size = *gen.Size
-		}
-		req.NegativePrompt = gen.NegativePrompt
-		req.Seed = gen.Seed
-		req.PromptExtend = gen.PromptExtend
-		req.PromptExtendMode = gen.PromptExtendMode
-		req.EnableThinking = gen.EnableThinking
-		req.ThinkingMode = gen.ThinkingMode
-		if gen.Watermark != nil {
-			req.Watermark = *gen.Watermark
-		}
+	if gen != nil && gen.Size != nil {
+		req.Size = *gen.Size
 	}
 	// v1:179-181 sends output_compression only for a non-PNG codec.
 	if o.codec != "png" {
@@ -449,18 +432,15 @@ func imageFallbackEligible(err error) bool {
 	return false
 }
 
-// rhinAPIImageCompatible keeps the fallback honest: every explicit per-request
-// generation option (including NegativePrompt, which RhinAPI only supports for
-// an explicit anime style we do not have) and every non-default output option
+// rhinAPIImageCompatible keeps the fallback honest: an explicit per-request
+// size and every non-default output option
 // the operator configured for the primary must be honored by the primary, not
 // silently dropped by the fallback.
 func (c *Client) rhinAPIImageCompatible(prompt string, gen *ai.ImageGenerationOptions) bool {
 	if strings.TrimSpace(prompt) == "" {
 		return false
 	}
-	if gen != nil && (gen.Size != nil || gen.NegativePrompt != nil || gen.Seed != nil ||
-		gen.PromptExtend != nil || gen.Watermark != nil || gen.PromptExtendMode != nil ||
-		gen.EnableThinking != nil || gen.ThinkingMode != nil) {
+	if gen != nil && gen.Size != nil {
 		return false
 	}
 	o := c.imageOpts

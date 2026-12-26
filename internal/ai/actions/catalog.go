@@ -325,10 +325,6 @@ func boolField(name, desc string, required bool) Field {
 	return Field{Name: name, Kind: Bool, Description: desc, Required: required}
 }
 
-func intRangeField(name, desc string, required bool, min, max int64) Field {
-	return Field{Name: name, Kind: Int, Description: desc, Required: required, Min: float64(min), Max: float64(max), HasRange: true}
-}
-
 func numberField(name, desc string, required bool, min, max float64) Field {
 	return Field{Name: name, Kind: Number, Description: desc, Required: required, Min: min, Max: max, HasRange: true}
 }
@@ -370,13 +366,6 @@ func urlField(required bool) Field {
 func genField() Field {
 	return objectField("gen", "optional generation controls", false,
 		Field{Name: "size", Kind: String, Description: "only when the user asks for a shape or size: a ratio (for example 16:9, 9:16, 4:5) or exact pixels WxH (for example 1920x1080)", Pattern: `(?i)^(?:auto|[1-9][0-9]?:[1-9][0-9]?|[1-9][0-9]{1,3}x[1-9][0-9]{1,3})$`, MaxLen: 16},
-		boundedText("negative_prompt", "things to avoid", false, 500),
-		intRangeField("seed", "reproducible seed", false, 0, 2147483647),
-		boolField("prompt_extend", "follow upstream prompt extension", false),
-		boolField("watermark", "add provider watermark", false),
-		enumField("prompt_extend_mode", "direct or agent", false, "direct", "agent"),
-		boolField("enable_thinking", "qwen-3.0 thinking mode", false),
-		boolField("thinking_mode", "provider thinking mode", false),
 	)
 }
 

@@ -77,15 +77,7 @@ func BenchmarkLocalPersonalDraftMessage(b *testing.B) {
 
 func BenchmarkLocalNormalizeImageGeneration(b *testing.B) {
 	size := "1024x1024"
-	neg := strings.Repeat("blur, low quality, ", 40)
-	seed := int64(42)
-	extend := true
-	mode := "agent"
-	thinking := true
-	in := &ImageGenerationOptions{
-		Size: &size, NegativePrompt: &neg, Seed: &seed, PromptExtend: &extend,
-		PromptExtendMode: &mode, EnableThinking: &thinking,
-	}
+	in := &ImageGenerationOptions{Size: &size}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
